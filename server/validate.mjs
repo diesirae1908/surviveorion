@@ -68,22 +68,55 @@ export function grazeLimits(mutatorNames) {
 // escalating past minute 3, so a max-throughput observer at m8-10 can
 // legitimately sustain ~11-16 kills/s. 12 was rejecting real skilled runs.
 const MAX_KILLS_PER_SEC = 20;
+const MAX_KILLS_PER_SEC_CAP = 30;
 const MAX_TIME_SECONDS = 4 * 3600;
+
+// Kill-rate scales for high-throughput density/shrapnel mutators, keyed by
+// mutator NAME (matching server/mutator-schedule.json). Mirrors
+// MUTATOR_GRAZE_SCALES: Sunday pairs multiply, capped at 30 kills/s so the
+// Dec 20 THE FLOOD + DEMOLITION DAY double passes legitimately without
+// loosening ordinary days (which stay at 20 kills/s).
+export const MUTATOR_KILL_RATE_SCALES = {
+  "THE FLOOD": 1.25,
+  "DEMOLITION DAY": 1.25,
+};
+
+/**
+ * Per-second kill-rate ceiling for a set of active mutator names.
+ * `null`/undefined/unknown-name input uses the worst-case pair so Classic,
+ * Iron Rain, and unscheduled dates never reject legitimate runs.
+ */
+export function killRateLimit(mutatorNames) {
+  let scale = 1;
+  const known =
+    Array.isArray(mutatorNames) && mutatorNames.length > 0 && mutatorNames.length <= 2;
+  if (known) {
+    for (const name of mutatorNames) {
+      const k = MUTATOR_KILL_RATE_SCALES[name];
+      if (k) scale *= k;
+    }
+  } else {
+    const vals = Object.values(MUTATOR_KILL_RATE_SCALES).sort((a, b) => b - a);
+    scale = (vals[0] ?? 1) * (vals[1] ?? 1);
+  }
+  return Math.min(MAX_KILLS_PER_SEC_CAP, MAX_KILLS_PER_SEC * scale);
+}
 
 // Board modes (one leaderboard each): desktop keyboard, phone touch stick,
 // phone tilt. Scoring config is identical across them, so the ceiling math
 // below applies unchanged.
 export const MODES = ["desktop", "touch", "tilt"];
 
-// Game modes (Classic / Iron Rain) — separate boards, same scoring config,
+// Game modes (Classic / Iron Rain): separate boards, same scoring config,
 // so the ceiling math below applies to both.
 export const GAME_MODES = ["classic", "ironrain"];
 
 /**
  * Returns an error string, or null if the run passes sanity checks.
- * `mutatorNames`: the Daily's mutator names for graze scaling (see
- * grazeLimits); omit/null for Classic, Iron Rain, anonymous runs, or a Daily
- * whose date is not in the schedule (all use the pool worst case).
+ * `mutatorNames`: the Daily's mutator names for graze and kill-rate scaling
+ * (see grazeLimits / killRateLimit); omit/null for Classic, Iron Rain,
+ * anonymous runs, or a Daily whose date is not in the schedule (all use the
+ * pool worst case).
  */
 export function validateRun({ score, timeSurvived, kills, maxMultiplier, mode, gameMode = "classic", mutatorNames = null }) {
   if (!MODES.includes(mode)) return "unknown mode";
@@ -97,7 +130,7 @@ export function validateRun({ score, timeSurvived, kills, maxMultiplier, mode, g
   if (timeSurvived < 3) return "run too short";
   if (timeSurvived > MAX_TIME_SECONDS) return "run too long";
   if (maxMultiplier < 1 || maxMultiplier > MULT_MAX) return "impossible multiplier";
-  if (kills > timeSurvived * MAX_KILLS_PER_SEC) return "impossible kill rate";
+  if (kills > timeSurvived * killRateLimit(mutatorNames)) return "impossible kill rate";
 
   // Upper bound on what this run could have scored: max survival pay the
   // whole time, every kill a max-scaled skill kill at max multiplier and

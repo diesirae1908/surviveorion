@@ -4,46 +4,113 @@
 import {
   dailyLeaderboardCombined,
   dailyRankCombined,
+  getDbDataVersion,
+  getScoresWriteGen,
+  getUserCombinedDailyBest,
+  nextAboveCombinedDaily,
 } from "./db.mjs";
 import { visibleDailyBots } from "./dailyBots.mjs";
+
+const BOARD_CACHE_TTL_MS = 5_000;
+const BOARD_CACHE_MAX = 14;
+const boardCache = new Map();
+
+/** Drop cached merged board for one patrol date (or all dates if omitted). */
+export function invalidateDailyBoard(dailyDate) {
+  if (dailyDate) boardCache.delete(dailyDate);
+  else boardCache.clear();
+}
 
 function mergeDailyEntries(realEntries, bots) {
   const merged = [
     ...realEntries.map((e) => ({ ...e, virtual: false, _submitAt: 0 })),
     ...bots,
   ];
-  merged.sort((a, b) => b.best - a.best || a._submitAt - b._submitAt || (a.callsign < b.callsign ? -1 : 1));
-  return merged.map(({ _submitAt, virtual, ...rest }) => ({ ...rest, virtual: !!virtual }));
+  merged.sort((a, b) => {
+    if (b.best !== a.best) return b.best - a.best;
+    if (!!a.virtual !== !!b.virtual) return a.virtual ? 1 : -1;
+    if (!a.virtual) {
+      const ca = a._createdAt ?? 0;
+      const cb = b._createdAt ?? 0;
+      if (ca !== cb) return ca - cb;
+      if (typeof a.userId === "number" && typeof b.userId === "number" && a.userId !== b.userId) {
+        return a.userId - b.userId;
+      }
+    } else if (a._submitAt !== b._submitAt) {
+      return a._submitAt - b._submitAt;
+    }
+    return a.callsign < b.callsign ? -1 : a.callsign > b.callsign ? 1 : 0;
+  });
+  return merged.map(({ _submitAt, _createdAt, virtual, ...rest }) => ({ ...rest, virtual: !!virtual }));
 }
 
-/** Combined daily board with virtual bots (mode=all / TODAY'S BOARD). */
+/**
+ * Combined daily board with virtual bots (mode=all / TODAY'S BOARD).
+ * Cached per date with a 5s TTL, invalidated immediately on any daily score
+ * write (in-process write gen, explicit invalidateDailyBoard, or external
+ * SQLite data_version bump).
+ */
 export function dailyLeaderboardCombinedWithBots({ dailyDate, limit = 100, nowMs = Date.now() }) {
-  const real = dailyLeaderboardCombined({ dailyDate, limit: 1000 });
+  const fetchLimit = Math.max(limit, 100);
+  const writeGen = getScoresWriteGen();
+  const dataVersion = getDbDataVersion();
+  const cached = boardCache.get(dailyDate);
+  if (
+    cached &&
+    cached.writeGen === writeGen &&
+    cached.dataVersion === dataVersion &&
+    cached.fetchLimit >= fetchLimit &&
+    Math.abs(nowMs - cached.nowMs) < BOARD_CACHE_TTL_MS
+  ) {
+    return cached.entries.slice(0, limit);
+  }
+  const real = dailyLeaderboardCombined({ dailyDate, limit: fetchLimit });
   const bots = visibleDailyBots(dailyDate, nowMs);
-  return mergeDailyEntries(real, bots).slice(0, limit);
+  const entries = mergeDailyEntries(real, bots);
+  if (boardCache.size >= BOARD_CACHE_MAX && !boardCache.has(dailyDate)) {
+    const oldest = boardCache.keys().next().value;
+    boardCache.delete(oldest);
+  }
+  boardCache.set(dailyDate, { nowMs, fetchLimit, writeGen, dataVersion, entries });
+  return entries.slice(0, limit);
 }
 
-/** Viewer rank on the merged board (real pilots only — null if no daily run). */
+/**
+ * Viewer rank on the merged board (real pilots only; null if no daily run).
+ * Computed via fast covering-index SQL count + visible bots strictly above
+ * `myBest` so rank stays exact past 1,000+ real pilots with no board slice.
+ */
 export function dailyRankCombinedWithBots(userId, dailyDate, nowMs = Date.now()) {
   const me = dailyRankCombined(userId, dailyDate);
   if (!me) return null;
-  const board = dailyLeaderboardCombinedWithBots({ dailyDate, limit: 10_000, nowMs });
-  const idx = board.findIndex((e) => e.userId === userId);
-  if (idx >= 0) return { rank: idx + 1, best: me.best, mode: me.mode };
-  const ahead = board.filter((e) => e.best > me.best).length;
-  return { rank: ahead + 1, best: me.best, mode: me.mode };
+  const bots = visibleDailyBots(dailyDate, nowMs);
+  let botsAhead = 0;
+  for (const b of bots) {
+    if (b.best > me.best) botsAhead++;
+  }
+  return { rank: me.rank + botsAhead, best: me.best, mode: me.mode };
 }
 
-/** Nearest pilot above on the merged board (bots count; wingmates stay DB-only). */
-export function nextAboveCombinedDailyWithBots(userId, dailyDate, nowMs = Date.now()) {
-  const me = dailyRankCombined(userId, dailyDate);
-  if (!me) return null;
-  const board = dailyLeaderboardCombinedWithBots({ dailyDate, limit: 10_000, nowMs });
-  let target = null;
-  for (const entry of board) {
-    if (entry.userId === userId) continue;
-    if (entry.best <= me.best) continue;
-    if (!target || entry.best < target.best) target = entry;
+/**
+ * Nearest pilot above on the merged board (bots count; wingmates stay DB-only).
+ * Uses a single covering-index SQL lookup for real pilots + O(bots) scan of
+ * cached visible bots, avoiding full-board materialization.
+ */
+export function nextAboveCombinedDailyWithBots(userId, dailyDate, nowMs = Date.now(), knownBest = null) {
+  const myBest = knownBest ?? getUserCombinedDailyBest(userId, dailyDate);
+  if (!myBest) return null;
+  const realAbove = nextAboveCombinedDaily(userId, dailyDate, myBest);
+  const bots = visibleDailyBots(dailyDate, nowMs);
+  let botAbove = null;
+  for (const b of bots) {
+    if (b.best <= myBest) continue;
+    if (!botAbove || b.best < botAbove.best) botAbove = b;
   }
-  return target ? { callsign: target.callsign, score: target.best } : null;
+  if (!realAbove && !botAbove) return null;
+  if (!realAbove) return { callsign: botAbove.callsign, score: botAbove.best };
+  if (!botAbove) return { callsign: realAbove.callsign, score: realAbove.score };
+  // Real pilots sort ahead of bots on an exact score tie (same as mergeDailyEntries).
+  return realAbove.score <= botAbove.best
+    ? { callsign: realAbove.callsign, score: realAbove.score }
+    : { callsign: botAbove.callsign, score: botAbove.best };
 }

@@ -125,7 +125,7 @@ export function handleResolve({ rawCode, viewer, ip, sw, today, rateLimit, store
 }
 
 /** POST /api/challenge/:code/event. Counters are vanity and approximate. */
-export function handleEvent({ rawCode, body, ip, sw, rateLimit, store }) {
+export function handleEvent({ rawCode, body, ip, sw, rateLimit, store, dayCapPerCodeEvent = null }) {
   if (!rateLimit(`challenge-event:${ip}`, EVENT_RATE_MAX)) {
     return { status: 429, json: { error: "slow down" } };
   }
@@ -135,7 +135,14 @@ export function handleEvent({ rawCode, body, ip, sw, rateLimit, store }) {
     return { status: 400, json: { error: "invalid step" } };
   }
   const code = normalizeCode(rawCode);
-  if (code) store.bumpChallenge(code, CHALLENGE_STEPS[step]);
+  if (code) {
+    if (typeof dayCapPerCodeEvent === "number" && dayCapPerCodeEvent > 0) {
+      if (!rateLimit(`challenge-event-day:${code}:${step}:${ip}`, dayCapPerCodeEvent, 86_400_000)) {
+        return { status: 429, json: { error: "slow down" } };
+      }
+    }
+    store.bumpChallenge(code, CHALLENGE_STEPS[step]);
+  }
   return { status: 200, json: { ok: true } };
 }
 

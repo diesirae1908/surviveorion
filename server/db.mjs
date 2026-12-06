@@ -19,7 +19,11 @@ const dir = path.dirname(fileURLToPath(import.meta.url));
 export const db = new DatabaseSync(process.env.ORION_DB ?? path.join(dir, "orion.db"));
 
 db.exec(`
+  PRAGMA busy_timeout = 5000;
   PRAGMA journal_mode = WAL;
+  PRAGMA synchronous = NORMAL;
+  PRAGMA cache_size = -16000;
+  PRAGMA temp_store = MEMORY;
   PRAGMA foreign_keys = ON;
 
   CREATE TABLE IF NOT EXISTS users (
@@ -252,6 +256,8 @@ for (const stmt of [
   `ALTER TABLE runs ADD COLUMN od_fires INTEGER`,
   `ALTER TABLE flag_versions ADD COLUMN emergency INTEGER NOT NULL DEFAULT 0`,
   `ALTER TABLE users ADD COLUMN cosmetics TEXT`,
+  // 1 = token-verified, 0 = unverified tokenless, NULL = pre-migration or switch off.
+  `ALTER TABLE scores ADD COLUMN verified INTEGER`,
 ]) {
   try {
     db.exec(stmt);
@@ -392,6 +398,90 @@ db.exec(`
   CREATE INDEX IF NOT EXISTS idx_challenge_date ON challenge_links(patrol_date);
 `);
 
+// Scale & anti-griefing floor (Slice 1): covering indexes, nonce replay table,
+// and short-lived daily attempt ledger (keyed on SHA-256 of callsign_lower,
+// auto-pruned after 2 days for Apple deletion privacy compliance).
+db.exec(`
+  CREATE INDEX IF NOT EXISTS idx_scores_daily_board
+    ON scores(daily_date, game_mode, user_id, score DESC, created_at ASC);
+  CREATE INDEX IF NOT EXISTS idx_scores_user_daily
+    ON scores(user_id, daily_date, game_mode, score DESC);
+  CREATE INDEX IF NOT EXISTS idx_scores_mode_board
+    ON scores(game_mode, mode, user_id, score DESC);
+  DROP INDEX IF EXISTS idx_scores_gamemode;
+  CREATE INDEX IF NOT EXISTS idx_sessions_expires ON sessions(expires_at);
+  CREATE INDEX IF NOT EXISTS idx_users_created ON users(created_at);
+
+  CREATE TABLE IF NOT EXISTS run_token_nonces (
+    nonce TEXT PRIMARY KEY,
+    expires_at INTEGER NOT NULL
+  );
+  CREATE INDEX IF NOT EXISTS idx_run_token_nonces_expires ON run_token_nonces(expires_at);
+
+  CREATE TABLE IF NOT EXISTS daily_attempt_ledger (
+    callsign_hash TEXT NOT NULL,
+    daily_date TEXT NOT NULL,
+    count INTEGER NOT NULL DEFAULT 0,
+    expires_at INTEGER NOT NULL,
+    PRIMARY KEY (callsign_hash, daily_date)
+  );
+  CREATE INDEX IF NOT EXISTS idx_daily_attempt_ledger_expires ON daily_attempt_ledger(expires_at);
+`);
+
+// --- transactions & cache coherence ---
+
+let txDepth = 0;
+
+/**
+ * Run a synchronous DB callback inside BEGIN IMMEDIATE ... COMMIT (re-entrant
+ * via savepoints). Rolls back cleanly on any thrown error.
+ */
+export function withTransaction(fn) {
+  if (txDepth > 0) {
+    const sp = `sp_${txDepth}`;
+    db.exec(`SAVEPOINT ${sp}`);
+    txDepth++;
+    try {
+      const out = fn();
+      db.exec(`RELEASE SAVEPOINT ${sp}`);
+      return out;
+    } catch (err) {
+      try {
+        db.exec(`ROLLBACK TO SAVEPOINT ${sp}`);
+        db.exec(`RELEASE SAVEPOINT ${sp}`);
+      } catch {
+        // ignore nested rollback cleanup error
+      }
+      throw err;
+    } finally {
+      txDepth--;
+    }
+  }
+  db.exec("BEGIN IMMEDIATE");
+  txDepth = 1;
+  try {
+    const out = fn();
+    db.exec("COMMIT");
+    return out;
+  } catch (err) {
+    try {
+      db.exec("ROLLBACK");
+    } catch {
+      // ignore rollback cleanup error
+    }
+    throw err;
+  } finally {
+    txDepth = 0;
+  }
+}
+
+let flagVersionsGen = 0;
+let scoresWriteGen = 0;
+
+export const getFlagVersionsGen = () => flagVersionsGen;
+export const getScoresWriteGen = () => scoresWriteGen;
+export const getDbDataVersion = () => db.prepare("PRAGMA data_version").get()?.data_version ?? 0;
+
 // One-time migration to platform-based boards (desktop / touch / tilt). The
 // old modes were flight-physics tags ('classic' = inertia, 'tilt' = direct
 // control); inertia is a flavor setting now, so old rows are refiled by the
@@ -458,15 +548,18 @@ export const getUserByAppleSub = (sub) =>
   db.prepare(`SELECT * FROM users WHERE apple_sub = ?`).get(sub);
 
 export function updateUser(id, { callsign, country, passSalt, passHash }) {
+  let publicChanged = false;
   if (callsign !== undefined) {
     db.prepare(`UPDATE users SET callsign = ?, callsign_lower = ? WHERE id = ?`).run(
       callsign,
       callsign.toLowerCase(),
       id,
     );
+    publicChanged = true;
   }
   if (country !== undefined) {
     db.prepare(`UPDATE users SET country = ? WHERE id = ?`).run(country, id);
+    publicChanged = true;
   }
   if (passSalt !== undefined && passHash !== undefined) {
     db.prepare(`UPDATE users SET pass_salt = ?, pass_hash = ? WHERE id = ?`).run(
@@ -475,6 +568,7 @@ export function updateUser(id, { callsign, country, passSalt, passHash }) {
       id,
     );
   }
+  if (publicChanged) scoresWriteGen++;
   return getUserById(id);
 }
 
@@ -600,6 +694,7 @@ export const deleteSession = (token) => db.prepare(`DELETE FROM sessions WHERE t
  */
 export function deleteUser(id) {
   db.prepare(`DELETE FROM users WHERE id = ?`).run(id);
+  scoresWriteGen++;
 }
 
 // --- challenge links ---
@@ -737,16 +832,97 @@ export const setUserCosmetics = (userId, cosmetics) =>
 export const purgeExpiredSessions = () =>
   db.prepare(`DELETE FROM sessions WHERE expires_at <= ?`).run(Date.now());
 
+// --- run-token nonces & daily attempt ledger (Slice 1 anti-griefing floor) ---
+
+const TWO_DAYS_MS = 2 * 24 * 3600 * 1000;
+
+/**
+ * Record a run-token nonce if unseen. Returns true on first use, false on replay.
+ */
+export function consumeRunTokenNonce(nonce, expiresAt = Date.now() + TWO_DAYS_MS) {
+  const r = db
+    .prepare(`INSERT OR IGNORE INTO run_token_nonces (nonce, expires_at) VALUES (?, ?)`)
+    .run(nonce, expiresAt);
+  return Number(r.changes) > 0;
+}
+
+/** Drop expired run-token nonces. */
+export const purgeExpiredRunTokenNonces = (now = Date.now()) =>
+  db.prepare(`DELETE FROM run_token_nonces WHERE expires_at <= ?`).run(now);
+
+/** Irreversible SHA-256 hash of callsign_lower for the short-lived attempt ledger. */
+export function hashCallsignForLedger(callsign) {
+  return crypto
+    .createHash("sha256")
+    .update(String(callsign ?? "").trim().toLowerCase())
+    .digest("hex");
+}
+
+/** Recorded daily attempt count for a callsign hash on a patrol date (0 if none or expired). */
+export function getDailyAttemptLedgerCount(callsign, dailyDate, now = Date.now()) {
+  const hash = hashCallsignForLedger(callsign);
+  return (
+    db
+      .prepare(
+        `SELECT count FROM daily_attempt_ledger
+         WHERE callsign_hash = ? AND daily_date = ? AND expires_at > ?`,
+      )
+      .get(hash, dailyDate, now)?.count ?? 0
+  );
+}
+
+/** Increment the daily attempt ledger for a callsign hash (2-day automatic expiry). */
+export function bumpDailyAttemptLedger(callsign, dailyDate, now = Date.now()) {
+  const hash = hashCallsignForLedger(callsign);
+  const expiresAt = now + TWO_DAYS_MS;
+  db.prepare(
+    `INSERT INTO daily_attempt_ledger (callsign_hash, daily_date, count, expires_at)
+     VALUES (?, ?, 1, ?)
+     ON CONFLICT(callsign_hash, daily_date) DO UPDATE SET
+       count = CASE WHEN daily_attempt_ledger.expires_at <= ? THEN 1 ELSE daily_attempt_ledger.count + 1 END,
+       expires_at = MAX(daily_attempt_ledger.expires_at, excluded.expires_at)`,
+  ).run(hash, dailyDate, expiresAt, now);
+}
+
+/** Drop expired daily attempt ledger rows (Apple deletion privacy compliance). */
+export const purgeExpiredDailyAttemptLedger = (now = Date.now()) =>
+  db.prepare(`DELETE FROM daily_attempt_ledger WHERE expires_at <= ?`).run(now);
+
 // --- scores ---
 
 export function insertScore(
   userId,
-  { score, timeSurvived, kills, maxMultiplier, mode, gameMode, dailyDate = null, ruleset = null, mutator = null },
+  {
+    score,
+    timeSurvived,
+    kills,
+    maxMultiplier,
+    mode,
+    gameMode,
+    dailyDate = null,
+    ruleset = null,
+    mutator = null,
+    verified = null,
+  },
 ) {
   db.prepare(
-    `INSERT INTO scores (user_id, score, time_survived, kills, max_multiplier, mode, game_mode, daily_date, ruleset, mutator, created_at)
-     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-  ).run(userId, score, timeSurvived, kills, maxMultiplier, mode ?? "desktop", gameMode ?? "classic", dailyDate, ruleset, mutator, Date.now());
+    `INSERT INTO scores (user_id, score, time_survived, kills, max_multiplier, mode, game_mode, daily_date, ruleset, mutator, verified, created_at)
+     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+  ).run(
+    userId,
+    score,
+    timeSurvived,
+    kills,
+    maxMultiplier,
+    mode ?? "desktop",
+    gameMode ?? "classic",
+    dailyDate,
+    ruleset,
+    mutator,
+    verified,
+    Date.now(),
+  );
+  scoresWriteGen++;
 }
 
 export const getUserBest = (userId, mode = "desktop", gameMode = "classic") =>
@@ -895,47 +1071,56 @@ export function dailyLeaderboardCombined({ dailyDate, limit = 100 }) {
          WHERE s.daily_date = ? AND s.game_mode = 'classic'
        )
        SELECT u.id AS userId, u.callsign, u.country,
-              br.score AS best, br.runs AS runs, br.time_survived AS bestTime, br.mode AS mode
+              br.score AS best, br.runs AS runs, br.time_survived AS bestTime, br.mode AS mode,
+              br.created_at AS _createdAt
        FROM best_runs br
        JOIN users u ON u.id = br.user_id
        WHERE br.rn = 1
-       ORDER BY br.score DESC, br.created_at ASC
+       ORDER BY br.score DESC, br.created_at ASC, u.id ASC
        LIMIT ?`,
     )
     .all(dailyDate, limit);
 }
 
+/** Best combined daily score for one user on a patrol date (0 if none). */
+export const getUserCombinedDailyBest = (userId, dailyDate) =>
+  db
+    .prepare(
+      `SELECT MAX(score) AS best FROM scores
+       WHERE user_id = ? AND daily_date = ? AND game_mode = 'classic'`,
+    )
+    .get(userId, dailyDate)?.best ?? 0;
+
 /**
- * Combined daily rank for one user across all device modes — the "me" row
- * for the merged board: 1-based rank, their best score today, and which
- * device it was set on. Null if they haven't flown a daily run today.
+ * Combined daily rank for one user across all device modes: the "me" row
+ * for the merged board (1-based rank, their best score today, and which
+ * device it was set on). Uses the covering index idx_scores_daily_board with
+ * deterministic tie-break on earliest created_at. Null if no daily run today.
  */
 export function dailyRankCombined(userId, dailyDate) {
-  const best =
-    db
-      .prepare(
-        `SELECT MAX(score) AS best FROM scores WHERE user_id = ? AND daily_date = ? AND game_mode = 'classic'`,
-      )
-      .get(userId, dailyDate)?.best ?? 0;
-  if (!best) return null;
-  const mode =
-    db
-      .prepare(
-        `SELECT mode FROM scores
-         WHERE user_id = ? AND daily_date = ? AND game_mode = 'classic' AND score = ?
-         ORDER BY created_at ASC LIMIT 1`,
-      )
-      .get(userId, dailyDate, best)?.mode ?? "desktop";
+  const own = db
+    .prepare(
+      `SELECT score AS best, mode, created_at AS bestCreatedAt
+       FROM scores
+       WHERE user_id = ? AND daily_date = ? AND game_mode = 'classic'
+       ORDER BY score DESC, created_at ASC
+       LIMIT 1`,
+    )
+    .get(userId, dailyDate);
+  if (!own || !own.best) return null;
   const { ahead } = db
     .prepare(
       `SELECT COUNT(*) AS ahead FROM (
-         SELECT user_id, MAX(score) AS b FROM scores
-         WHERE daily_date = ? AND game_mode = 'classic'
+         SELECT user_id, MAX(score) AS b,
+                MIN(CASE WHEN score = ? THEN created_at END) AS tie_at
+         FROM scores
+         WHERE daily_date = ? AND game_mode = 'classic' AND user_id != ?
          GROUP BY user_id
-       ) WHERE b > ?`,
+         HAVING b > ? OR (b = ? AND (tie_at < ? OR (tie_at = ? AND user_id < ?)))
+       )`,
     )
-    .get(dailyDate, best);
-  return { rank: ahead + 1, best, mode };
+    .get(own.best, dailyDate, userId, own.best, own.best, own.bestCreatedAt, own.bestCreatedAt, userId);
+  return { rank: ahead + 1, best: own.best, mode: own.mode ?? "desktop" };
 }
 
 /**
@@ -991,24 +1176,21 @@ export function nextWingmateAbove(userId, mode = "desktop", gameMode = "classic"
  * the one actually leading TODAY'S BOARD / the combined daily hint. Classic
  * and Iron Rain non-daily runs are untouched and keep calling `nextAbove`.
  */
-export function nextAboveCombinedDaily(userId, dailyDate) {
-  const best =
-    db
-      .prepare(
-        `SELECT MAX(score) AS best FROM scores WHERE user_id = ? AND daily_date = ? AND game_mode = 'classic'`,
-      )
-      .get(userId, dailyDate)?.best ?? 0;
+export function nextAboveCombinedDaily(userId, dailyDate, knownBest = null) {
+  const best = knownBest ?? getUserCombinedDailyBest(userId, dailyDate);
   if (!best) return null;
   return (
     db
       .prepare(
-        `SELECT u.callsign, MAX(s.score) AS score
-         FROM users u JOIN scores s ON s.user_id = u.id AND s.daily_date = ? AND s.game_mode = 'classic'
-         WHERE u.id != ?
-         GROUP BY u.id
-         HAVING score > ?
-         ORDER BY score ASC
-         LIMIT 1`,
+        `SELECT u.callsign, sub.score FROM (
+           SELECT user_id, MAX(score) AS score
+           FROM scores
+           WHERE daily_date = ? AND game_mode = 'classic' AND user_id != ?
+           GROUP BY user_id
+           HAVING score > ?
+           ORDER BY score ASC
+           LIMIT 1
+         ) sub JOIN users u ON u.id = sub.user_id`,
       )
       .get(dailyDate, userId, best) ?? null
   );
@@ -1016,13 +1198,8 @@ export function nextAboveCombinedDaily(userId, dailyDate) {
 
 /** Nearest wingmate above a user on the COMBINED daily board (same fix as
  * nextAboveCombinedDaily, scoped to friends, see its doc comment). */
-export function nextWingmateAboveCombinedDaily(userId, dailyDate) {
-  const best =
-    db
-      .prepare(
-        `SELECT MAX(score) AS best FROM scores WHERE user_id = ? AND daily_date = ? AND game_mode = 'classic'`,
-      )
-      .get(userId, dailyDate)?.best ?? 0;
+export function nextWingmateAboveCombinedDaily(userId, dailyDate, knownBest = null) {
+  const best = knownBest ?? getUserCombinedDailyBest(userId, dailyDate);
   if (!best) return null;
   const ids = friendIdsOf(userId);
   if (ids.length === 0) return null;
@@ -1598,6 +1775,7 @@ export function insertFlagVersion({ key, effectiveFrom, enabled, params, paramsH
        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
     )
     .run(key, effectiveFrom, enabled ? 1 : 0, params, paramsHash, note ?? null, actor, createdAt, emergency ? 1 : 0);
+  flagVersionsGen++;
   return Number(r.lastInsertRowid);
 }
 

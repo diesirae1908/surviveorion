@@ -173,8 +173,42 @@ export function requiredGen(dateStr, registry = loadRegistry()) {
 
 export { parseStamp };
 
-/** Normalized rows for one key from the store. */
-export const rowsForKey = (key) => store.listFlagVersions(key).map(normalizeRow);
+/** In-memory cache for normalized flag rows and publicFeatures snapshots. */
+let cachedRowsByKey = null;
+let cachedFlagGen = -1;
+let cachedDataVersion = -1;
+let cachedSnapshot = null; // { todayStr, flagGen, dataVersion, value }
+
+/** Invalidate cached flag rows and public snapshot immediately on any write. */
+export function invalidateFlagsCache() {
+  cachedRowsByKey = null;
+  cachedSnapshot = null;
+}
+
+function ensureRowsCache() {
+  const gen = store.getFlagVersionsGen();
+  const dv = store.getDbDataVersion();
+  if (cachedRowsByKey && cachedFlagGen === gen && cachedDataVersion === dv) {
+    return cachedRowsByKey;
+  }
+  const map = new Map();
+  for (const raw of store.listFlagVersions()) {
+    let list = map.get(raw.key);
+    if (!list) {
+      list = [];
+      map.set(raw.key, list);
+    }
+    list.push(normalizeRow(raw));
+  }
+  cachedRowsByKey = map;
+  cachedFlagGen = gen;
+  cachedDataVersion = dv;
+  cachedSnapshot = null;
+  return cachedRowsByKey;
+}
+
+/** Normalized rows for one key from the cached store. */
+export const rowsForKey = (key) => ensureRowsCache().get(key) ?? [];
 
 /** Ruleset id the server expects for a daily_date. */
 export const serverRulesetFor = (dateStr) => rulesetIdFor(dateStr, rowsForKey("overdrive"));
@@ -189,14 +223,35 @@ export function overlayEntryOn(dateStr, id, rows = rowsForKey("mutators.overlay"
   return !!r && r.enabled && r.params?.entries?.[id]?.on === true;
 }
 
-/** The `features` block of GET /api/config. */
-export function publicFeatures(todayStr) {
+/** Cached snapshot of the `features` block for GET /api/config. */
+export function getFlagsSnapshot(todayStr) {
+  const rowsMap = ensureRowsCache();
+  if (
+    cachedSnapshot &&
+    cachedSnapshot.todayStr === todayStr &&
+    cachedSnapshot.flagGen === cachedFlagGen &&
+    cachedSnapshot.dataVersion === cachedDataVersion
+  ) {
+    return cachedSnapshot.value;
+  }
   const registry = loadRegistry();
   const flags = {};
   for (const [key, def] of Object.entries(registry.flags)) {
-    flags[key] = { kind: def.kind, versions: rowsForKey(key) };
+    flags[key] = { kind: def.kind, versions: rowsMap.get(key) ?? [] };
   }
-  return { schema: registry.schema, today: todayStr, flags };
+  const value = { schema: registry.schema, today: todayStr, flags };
+  cachedSnapshot = {
+    todayStr,
+    flagGen: cachedFlagGen,
+    dataVersion: cachedDataVersion,
+    value,
+  };
+  return value;
+}
+
+/** The `features` block of GET /api/config (cached). */
+export function publicFeatures(todayStr) {
+  return getFlagsSnapshot(todayStr);
 }
 
 function addDays(dateStr, days) {
@@ -246,6 +301,7 @@ export function addFlagVersion(input, todayStr, now = Date.now()) {
     actor: String(actor ?? "admin").slice(0, 80),
     createdAt: now,
   });
+  invalidateFlagsCache();
   return { id, key, from: effectiveFrom, enabled, params: materialized, hash, note: cleanNote || null, emergency, clamped };
 }
 
