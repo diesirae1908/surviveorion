@@ -106,7 +106,7 @@ const src = (f: string): string => readFileSync(new URL(`../${f}`, import.meta.u
 const main = src("src/main.ts");
 const native = src("src/native.ts");
 check("main: shell boots after flagsReady(1500) and posts shellReady or shellFallback", /flagsReady\(SHELL_FLAGS_WAIT_MS\)/.test(main) && /SHELL_FLAGS_WAIT_MS = 1500/.test(main) && /type: "shellReady"/.test(main) && /type: "shellFallback", reason/.test(main));
-check("main: shell skips the tap-to-enter gate", /else if \(isShellHost\(\)\) void bootShellHost\(\);\s*else ui\.showIntroGate/.test(main));
+check("main: shell skips the tap-to-enter gate", /else if \(isShellHost\(\)\) void bootShellHost\(\);[\s\S]{0,180}ui\.showIntroGate/.test(main));
 check("main: lobby allowed = website or shell on, params from the AND-combined decision", /isShellHost\(\) \? shellState\.on : !isAppBinary\(\)/.test(main) && /isShellHost\(\) \? shellState\.lobby : clientFlagsSnapshot\(PREVIEW_FLAGS\)\.lobby/.test(main));
 check("main: briefing context reads the host lobby params", /params: hostLobbyParams\(\),\s*allowed: lobbyHostAllowed\(\)/.test(main));
 check("main: stories narrowed by app.shell.stories", /shellState\.stories/.test(main));

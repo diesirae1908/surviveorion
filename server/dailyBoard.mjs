@@ -9,11 +9,17 @@ import {
   getUserCombinedDailyBest,
   nextAboveCombinedDaily,
 } from "./db.mjs";
-import { visibleDailyBots } from "./dailyBots.mjs";
+import { botsV2CacheTag, visibleDailyBots } from "./dailyBots.mjs";
+import { resolveFlag, rowsForKey } from "./flags.mjs";
 
 const BOARD_CACHE_TTL_MS = 5_000;
 const BOARD_CACHE_MAX = 14;
 const boardCache = new Map();
+
+function botsV2ForDate(dailyDate, override) {
+  if (override !== undefined) return override;
+  return resolveFlag("bots.v2", dailyDate, rowsForKey("bots.v2"));
+}
 
 /** Drop cached merged board for one patrol date (or all dates if omitted). */
 export function invalidateDailyBoard(dailyDate) {
@@ -50,28 +56,36 @@ function mergeDailyEntries(realEntries, bots) {
  * write (in-process write gen, explicit invalidateDailyBoard, or external
  * SQLite data_version bump).
  */
-export function dailyLeaderboardCombinedWithBots({ dailyDate, limit = 100, nowMs = Date.now() }) {
+export function dailyLeaderboardCombinedWithBots({
+  dailyDate,
+  limit = 100,
+  nowMs = Date.now(),
+  botsV2 = undefined,
+}) {
   const fetchLimit = Math.max(limit, 100);
   const writeGen = getScoresWriteGen();
   const dataVersion = getDbDataVersion();
+  const resolvedBots = botsV2ForDate(dailyDate, botsV2);
+  const botsTag = botsV2CacheTag(resolvedBots);
   const cached = boardCache.get(dailyDate);
   if (
     cached &&
     cached.writeGen === writeGen &&
     cached.dataVersion === dataVersion &&
+    cached.botsTag === botsTag &&
     cached.fetchLimit >= fetchLimit &&
     Math.abs(nowMs - cached.nowMs) < BOARD_CACHE_TTL_MS
   ) {
     return cached.entries.slice(0, limit);
   }
   const real = dailyLeaderboardCombined({ dailyDate, limit: fetchLimit });
-  const bots = visibleDailyBots(dailyDate, nowMs);
+  const bots = visibleDailyBots(dailyDate, nowMs, resolvedBots);
   const entries = mergeDailyEntries(real, bots);
   if (boardCache.size >= BOARD_CACHE_MAX && !boardCache.has(dailyDate)) {
     const oldest = boardCache.keys().next().value;
     boardCache.delete(oldest);
   }
-  boardCache.set(dailyDate, { nowMs, fetchLimit, writeGen, dataVersion, entries });
+  boardCache.set(dailyDate, { nowMs, fetchLimit, writeGen, dataVersion, botsTag, entries });
   return entries.slice(0, limit);
 }
 
@@ -80,10 +94,11 @@ export function dailyLeaderboardCombinedWithBots({ dailyDate, limit = 100, nowMs
  * Computed via fast covering-index SQL count + visible bots strictly above
  * `myBest` so rank stays exact past 1,000+ real pilots with no board slice.
  */
-export function dailyRankCombinedWithBots(userId, dailyDate, nowMs = Date.now()) {
+export function dailyRankCombinedWithBots(userId, dailyDate, nowMs = Date.now(), botsV2 = undefined) {
   const me = dailyRankCombined(userId, dailyDate);
   if (!me) return null;
-  const bots = visibleDailyBots(dailyDate, nowMs);
+  const resolvedBots = botsV2ForDate(dailyDate, botsV2);
+  const bots = visibleDailyBots(dailyDate, nowMs, resolvedBots);
   let botsAhead = 0;
   for (const b of bots) {
     if (b.best > me.best) botsAhead++;
@@ -96,11 +111,18 @@ export function dailyRankCombinedWithBots(userId, dailyDate, nowMs = Date.now())
  * Uses a single covering-index SQL lookup for real pilots + O(bots) scan of
  * cached visible bots, avoiding full-board materialization.
  */
-export function nextAboveCombinedDailyWithBots(userId, dailyDate, nowMs = Date.now(), knownBest = null) {
+export function nextAboveCombinedDailyWithBots(
+  userId,
+  dailyDate,
+  nowMs = Date.now(),
+  knownBest = null,
+  botsV2 = undefined,
+) {
   const myBest = knownBest ?? getUserCombinedDailyBest(userId, dailyDate);
   if (!myBest) return null;
   const realAbove = nextAboveCombinedDaily(userId, dailyDate, myBest);
-  const bots = visibleDailyBots(dailyDate, nowMs);
+  const resolvedBots = botsV2ForDate(dailyDate, botsV2);
+  const bots = visibleDailyBots(dailyDate, nowMs, resolvedBots);
   let botAbove = null;
   for (const b of bots) {
     if (b.best <= myBest) continue;

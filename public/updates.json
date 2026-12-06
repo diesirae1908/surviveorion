@@ -1,6 +1,17 @@
 {
   "updates": [
     {
+      "id": "2026-12-06-patrol-readiness",
+      "date": "2026-12-06",
+      "title": "Overdrive & Fair Skies",
+      "body": [
+        "OVERDRIVE upgrades: razor grazes charge faster and smooth heat drain replaces sudden resets.",
+        "Daily Orders, Challenge Links (/c/), and a tapered Golden Flight Ribbon on your hull.",
+        "Fair daily boards: 3 ranked attempts for everyone, plus unlimited unranked replays after attempt 3."
+      ],
+      "link": null
+    },
+    {
       "id": "2026-10-31-rising-gold",
       "date": "2026-10-31",
       "title": "Rising Gold",

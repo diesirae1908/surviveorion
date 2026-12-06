@@ -13,6 +13,8 @@ import {
 import { BADGES, TIER_LABEL, type BadgeProgressStats } from "./badges";
 import { GAME_MODES, GAME_MODE_LABEL, type GameMode } from "./config";
 import { COUNTRIES, countryFlag, countryName, guessCountry } from "./countries";
+import { clientFlagsSnapshot, type FunnelParams } from "./flags";
+import { isCoarsePointerDevice, isInAppWebView } from "./funnel";
 import { isTypingTarget } from "./input";
 import { sanitizePinnedRow } from "./nickname";
 import { dailyResetLabel } from "./ui";
@@ -38,7 +40,7 @@ const MODE_TAB_LABEL: Record<BoardMode, string> = {
   tilt: "Phone tilt",
 };
 
-const isTouchDevice = (): boolean => "ontouchstart" in window || navigator.maxTouchPoints > 0;
+const isTouchDevice = (): boolean => isCoarsePointerDevice();
 
 /** Last-viewed leaderboard tab; defaults to where your own runs score. */
 function loadBoardMode(): BoardMode {
@@ -74,6 +76,8 @@ export class CommunityUi {
   private navDepth = 0;
   /** Tab bar for the WINGMATES tab screen (null = ui.lobby.tabBar is off). Set by main.ts. */
   tabBarFor: ((tab: "wingmates") => HTMLElement | null) | null = null;
+  /** Live ui.funnel params resolver (set by main.ts so preview flags apply). */
+  funnelParamsFor: (() => FunnelParams | null) | null = null;
   /**
    * App shell: sign in, account, sign out and delete live in native Settings. Set by main.ts in
    * the shell only; returns true when it took over (the web screen is then never built), so the
@@ -286,8 +290,11 @@ export class CommunityUi {
       this.el("div", "field-hint center", "Enter the ranks. Your scores join the leaderboard."),
     );
 
-    // Google's web button cannot run in the app's WebView; the app signs in through native Settings.
-    const hasGoogle = Boolean(this.api.googleClientId) && !isAppBinary();
+    // Google's web button cannot run in the app's WebView or social in-app WebViews
+    // (TikTok, Instagram, Facebook, Line, Snapchat return 403 disallowed_useragent).
+    const funnel = this.funnelParamsFor ? this.funnelParamsFor() : clientFlagsSnapshot().funnel;
+    const webViewFallback = funnel?.webViewAuthFallback === true && isInAppWebView();
+    const hasGoogle = Boolean(this.api.googleClientId) && !isAppBinary() && !webViewFallback;
 
     // Primary path: Google's native button (one tap, no passwords, no redirects)
     if (hasGoogle) {
@@ -297,7 +304,8 @@ export class CommunityUi {
       body.appendChild(this.el("div", "field-hint center", "One tap, takes 5 seconds"));
     }
 
-    // Callsign/password path — collapsed behind a link when Google is the primary path.
+    // Callsign/password path: collapsed behind a link when Google is the primary path,
+    // or directly open by default inside in-app WebViews.
     const legacy = this.el("div", "legacy-auth");
     body.appendChild(legacy);
 
@@ -321,6 +329,10 @@ export class CommunityUi {
         reveal.remove();
       });
       body.appendChild(reveal);
+    } else if (webViewFallback && Boolean(this.api.googleClientId)) {
+      body.appendChild(
+        this.el("div", "field-hint center webview-safari-hint", "Open in Safari for Google Sign-In"),
+      );
     }
 
     const renderForm = (): void => {
@@ -363,6 +375,43 @@ export class CommunityUi {
     };
 
     switchMode("login");
+    this.backRow(screen);
+  }
+
+  /**
+   * Prompt a passwordless guest account to add a password (or sign in with a
+   * recoverable account) before starting Stripe Checkout so Gold Patrol can
+   * always be restored across devices or storage clears.
+   */
+  showRecoverableUpgrade(onDone: () => void, onBack: () => void): void {
+    if (this.nativeAccountRoute?.("pilot", onDone)) return;
+    const { screen, body, error } = this.screen("SECURE YOUR ACCOUNT", onBack);
+    const callsign = this.api.user?.callsign ?? "your pilot";
+    body.appendChild(
+      this.el(
+        "div",
+        "field-hint center",
+        `Add a password for <b>${callsign.replace(/[&<>]/g, "")}</b> before subscribing so you can always restore Gold Patrol.`,
+      ),
+    );
+    const password = this.input("Choose a password (6+ chars)", "password");
+    body.appendChild(password);
+    body.appendChild(
+      this.button("Save password & continue", true, () => {
+        void this.guard(error, async () => {
+          await this.api.updateProfile({ password: password.value });
+          this.onAuthChange();
+          onDone();
+        });
+      }),
+    );
+    const switchBtn = this.el(
+      "button",
+      "legacy-auth-link",
+      "Or sign in with Google / another account",
+    );
+    switchBtn.addEventListener("click", () => this.showAuth(onDone));
+    body.appendChild(switchBtn);
     this.backRow(screen);
   }
 

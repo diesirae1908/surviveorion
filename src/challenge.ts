@@ -82,11 +82,29 @@ export const COPY = {
 // --- path parsing ---
 
 const PATH_RE = /^\/c\/([0-9A-Za-z]{7})\/?$/;
+const CODE_RE = /^[0-9A-Za-z]{7}$/;
 
-/** The challenge code (upper-cased, codes are case-insensitive) or null. */
-export function parseChallengePath(pathname: string): string | null {
-  const m = PATH_RE.exec(pathname);
-  return m ? m[1].toUpperCase() : null;
+/**
+ * The challenge code (upper-cased, codes are case-insensitive) or null.
+ * Reads both `/c/<code>` paths and `/?c=<code>` query params (either passed
+ * together in `pathname` or via the optional `search` string). Never matches
+ * `/fullgame` routes.
+ */
+export function parseChallengePath(pathname: string, search = ""): string | null {
+  let pathPart = pathname;
+  let queryPart = search;
+  const qIdx = pathname.indexOf("?");
+  if (qIdx >= 0) {
+    pathPart = pathname.slice(0, qIdx);
+    if (!queryPart) queryPart = pathname.slice(qIdx);
+  }
+  const m = PATH_RE.exec(pathPart);
+  if (m) return m[1].toUpperCase();
+  if ((pathPart === "/" || pathPart === "") && queryPart) {
+    const raw = new URLSearchParams(queryPart).get("c");
+    if (raw && CODE_RE.test(raw)) return raw.toUpperCase();
+  }
+  return null;
 }
 
 // --- storage (injectable so tests need no DOM) ---

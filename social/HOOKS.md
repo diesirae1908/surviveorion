@@ -34,7 +34,7 @@ Close: `{s}s. the daily patrol is undefeated. ▶` / `tomorrow is a new seed` / 
 
 Beat 1:
 - `{score}. one life.`
-- `no gun. just this.`
+- `unarmed. just movement.`
 - `#1 today (for now)`
 - `{score} and every point is dodging`
 - `this run took {m} minutes of not dying`
@@ -48,7 +48,7 @@ Beat 1: `{NAME} DAY` (name Alarm, slammed)
 Beat 2 (subline compressed to <=4 words, per mutator; examples):
 - ARSENAL: `double the pickups.`
 - STARFALL: `it rains meteors today.`
-- THE PIT: `the arena shrank 30%.`
+- THE PIT: `the field shrank 30%.`
 - GIANTS: `every drone is huge.`
 - CRYO WINTER: `everything freezes.`
 - MINEFIELD: `mines. everywhere.`
@@ -57,7 +57,7 @@ CTA: `3 attempts. free. today only.` / `expires at midnight UTC` / `your move, p
 
 ## FLIGHT SCHOOL (occasional)
 
-- `why this game has NO GUN`
+- `why this ship flies UNARMED`
 - `grazing = points. yes really.`
 - `the multiplier explained in 9 seconds`
 - `tilt your phone to fly (really)`

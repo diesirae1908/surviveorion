@@ -200,6 +200,44 @@ export function currentStreak(cells: WeekCell[]): number {
   return n;
 }
 
+/** Lookback cap for full-history lobby streak (matches Pilot Dossier's 400-day count). */
+export const LOBBY_STREAK_LOOKBACK_DAYS = 400;
+
+/**
+ * Consecutive flown patrol days ending today (or yesterday if today is still open),
+ * computed across full local + server history rather than capping at weekStrip's 7 cells.
+ */
+export function fullHistoryStreak(
+  history: DailyDayLog[],
+  todayStr: string,
+  todayAttempts: { used: number; best: DailyBestResult | null },
+  extras: WeekStripExtras = {},
+): number {
+  const flown = new Set<string>();
+  const epochDate = extras.epochDate ?? "2026-07-14";
+  for (const day of history) {
+    if (day.date < epochDate || day.date > todayStr) continue;
+    if (day.attemptsUsed > 0 || !!day.best) flown.add(day.date);
+  }
+  if (extras.server) {
+    for (const [date, entry] of extras.server) {
+      if (date < epochDate || date > todayStr) continue;
+      if (entry && (entry.runs > 0 || entry.best > 0)) flown.add(date);
+    }
+  }
+  if (todayAttempts.used > 0 || !!todayAttempts.best) flown.add(todayStr);
+
+  const startOffset = flown.has(todayStr) ? 0 : -1;
+  let n = 0;
+  for (let i = 0; i < LOBBY_STREAK_LOOKBACK_DAYS; i++) {
+    const date = addCivilDays(todayStr, startOffset - i);
+    if (date < epochDate) break;
+    if (!flown.has(date)) break;
+    n += 1;
+  }
+  return n;
+}
+
 export interface MedalProgress {
   earned: MedalTier | null;
   next: MedalTier | null;

@@ -7,6 +7,9 @@
 // CAPS, lowercase, digit handles, Dofus syllable mashes, two-word sci-fi
 // labels, and real-word pairs that do not make sense together.
 
+import fs from "node:fs";
+import path from "node:path";
+import { fileURLToPath } from "node:url";
 import { isNicknameBlocked, BLOCKED_CALLSIGN_PSEUDONYMS } from "./nickname.mjs";
 import { patrolDayStartMs } from "./patrolDate.mjs";
 
@@ -97,6 +100,40 @@ const FIRST_NAMES = [
   { callsign: "Sami", country: "FI" },
 ];
 
+const FIRST_NAMES_V2 = [
+  ...FIRST_NAMES,
+  { callsign: "Bram", country: "NL" },
+  { callsign: "Camille", country: "FR" },
+  { callsign: "Devon", country: "US" },
+  { callsign: "Ewan", country: "GB" },
+  { callsign: "Freya", country: "SE" },
+  { callsign: "Gael", country: "FR" },
+  { callsign: "Ida", country: "NO" },
+  { callsign: "Kieran", country: "IE" },
+  { callsign: "Lukas", country: "DE" },
+  { callsign: "Maia", country: "NZ" },
+  { callsign: "Nadia", country: "CA" },
+  { callsign: "Oscar", country: "DK" },
+  { callsign: "Paloma", country: "ES" },
+  { callsign: "Rafael", country: "BR" },
+  { callsign: "Sora", country: "JP" },
+  { callsign: "Tessa", country: "NL" },
+  { callsign: "Uma", country: "IN" },
+  { callsign: "Viktor", country: "CZ" },
+  { callsign: "Wren", country: "US" },
+  { callsign: "Yuki", country: "JP" },
+  { callsign: "Zara", country: "GB" },
+  { callsign: "Bruno", country: "PT" },
+  { callsign: "Celine", country: "BE" },
+  { callsign: "Dante", country: "IT" },
+  { callsign: "Esme", country: "GB" },
+  { callsign: "Felix", country: "DE" },
+  { callsign: "Greta", country: "SE" },
+  { callsign: "Ilya", country: "FI" },
+  { callsign: "Juno", country: "CA" },
+  { callsign: "Kamil", country: "PL" },
+];
+
 const ONE_WORD = [
   "Driftfox", "Patchwork", "Wardencraft", "Glint", "Beacon", "Onyx",
   "Quill", "Skipper", "Finch", "Lark", "Reef", "Ember", "Nimbus",
@@ -104,13 +141,29 @@ const ONE_WORD = [
   "Byte", "Orca", "Piston", "Wick", "Halo", "Brine", "Cinder",
 ];
 
+const ONE_WORD_V2 = [
+  ...ONE_WORD,
+  "Vesper", "Kestrel", "Sable", "Cobalt", "Boreal", "Solstice",
+  "Stratos", "Quasar", "Aether", "Flint", "Vector", "Helix",
+  "Cairn", "Zephyr", "Spire", "Thistle", "Beryl", "Slate",
+  "Crest", "Rift", "Prism", "Gale", "Loom", "Silt",
+];
+
 const SCI_LEFT = [
   "Nova", "Quiet", "Pulse", "Kestrel", "Canyon", "Dusk", "Vapor",
   "Yarrow", "Talon", "Rim", "Meteor", "Solar", "Ion", "Drift", "Ash",
 ];
+const SCI_LEFT_V2 = [
+  ...SCI_LEFT,
+  "Apex", "Zenith", "Orbit", "Star", "Vega", "Flux", "Comet", "Arc", "Lunar", "Chrono",
+];
 const SCI_RIGHT = [
   "Ranger", "Burn", "Skipper", "Wing", "Drift", "Tracer", "Trace",
   "Dash", "Vector", "Runner", "Courier", "Patch", "Falcon", "Sparrow",
+];
+const SCI_RIGHT_V2 = [
+  ...SCI_RIGHT,
+  "Pilot", "Glider", "Hawk", "Scout", "Spark", "Seeker", "Drifter", "Rider", "Chaser", "Liner",
 ];
 
 const ODD_LEFT = [
@@ -118,10 +171,18 @@ const ODD_LEFT = [
   "Dusty", "Rapid", "Silver", "Frozen", "Modest", "Hollow", "Warm",
   "Lucky", "Crooked", "Honest", "Idle", "Brisk", "Plain",
 ];
+const ODD_LEFT_V2 = [
+  ...ODD_LEFT,
+  "Crisp", "Quiet", "Tame", "Briny", "Plaid", "Mint", "Rusty", "Cautious", "Fuzzy", "Tiny",
+];
 const ODD_RIGHT = [
   "Spoon", "Brick", "Ladder", "Anchor", "Potato", "Kettle", "Comet",
   "Hammer", "Piano", "Onion", "Elbow", "Wallet", "Rocket", "Button",
   "Socket", "Pebble", "Magnet", "Harbor", "Blanket", "Turnip",
+];
+const ODD_RIGHT_V2 = [
+  ...ODD_RIGHT,
+  "Teapot", "Biscuit", "Crayon", "Trowel", "Canteen", "Compass", "Mitten", "Pretzel", "Lantern", "Acorn",
 ];
 
 const START = [
@@ -194,8 +255,8 @@ function stylesForCount(rng, count) {
   return shuffle(rng, bag).slice(0, count);
 }
 
-function pickFirst(rng) {
-  return pick(rng, FIRST_NAMES);
+function pickFirst(rng, expanded = false) {
+  return pick(rng, expanded ? FIRST_NAMES_V2 : FIRST_NAMES);
 }
 
 function pairFrom(rng, left, right) {
@@ -266,35 +327,41 @@ function withDigits(rng, base) {
   return name.length <= 20 ? name : `${base}${n % 10}`;
 }
 
-function rollStyle(rng, style) {
-  if (style === "normal") return pickFirst(rng).callsign;
+function rollStyle(rng, style, expanded = false) {
+  const oneWord = expanded ? ONE_WORD_V2 : ONE_WORD;
+  const sciLeft = expanded ? SCI_LEFT_V2 : SCI_LEFT;
+  const sciRight = expanded ? SCI_RIGHT_V2 : SCI_RIGHT;
+  const oddLeft = expanded ? ODD_LEFT_V2 : ODD_LEFT;
+  const oddRight = expanded ? ODD_RIGHT_V2 : ODD_RIGHT;
+  if (style === "normal") return pickFirst(rng, expanded).callsign;
   if (style === "typo") {
-    const base = rng() < 0.7 ? pickFirst(rng).callsign : pick(rng, ONE_WORD);
+    const base = rng() < 0.7 ? pickFirst(rng, expanded).callsign : pick(rng, oneWord);
     return typoName(rng, base);
   }
   if (style === "caps") {
-    const base = rng() < 0.55 ? pickFirst(rng).callsign : pick(rng, ONE_WORD);
+    const base = rng() < 0.55 ? pickFirst(rng, expanded).callsign : pick(rng, oneWord);
     return base.toUpperCase();
   }
   if (style === "lower") {
-    const base = rng() < 0.55 ? pickFirst(rng).callsign : pick(rng, ONE_WORD);
+    const base = rng() < 0.55 ? pickFirst(rng, expanded).callsign : pick(rng, oneWord);
     return base.toLowerCase();
   }
   if (style === "digits") {
-    const base = rng() < 0.6 ? pickFirst(rng).callsign : pick(rng, ONE_WORD);
+    const base = rng() < 0.6 ? pickFirst(rng, expanded).callsign : pick(rng, oneWord);
     const folded = rng() < 0.45 ? base.toLowerCase() : base;
     return withDigits(rng, folded);
   }
   if (style === "dofus") return rollDofus(rng);
-  if (style === "twoWord") return pairFrom(rng, SCI_LEFT, SCI_RIGHT);
-  if (style === "nonsense") return pairFrom(rng, ODD_LEFT, ODD_RIGHT);
-  if (style === "oneWord") return pick(rng, ONE_WORD);
-  return pickFirst(rng).callsign;
+  if (style === "twoWord") return pairFrom(rng, sciLeft, sciRight);
+  if (style === "nonsense") return pairFrom(rng, oddLeft, oddRight);
+  if (style === "oneWord") return pick(rng, oneWord);
+  return pickFirst(rng, expanded).callsign;
 }
 
-function countryForName(name, rng) {
+function countryForName(name, rng, expanded = false) {
   const folded = name.toLowerCase().replace(/[0-9_ -]/g, "");
-  const hit = FIRST_NAMES.find((p) => p.callsign.toLowerCase() === folded);
+  const pool = expanded ? FIRST_NAMES_V2 : FIRST_NAMES;
+  const hit = pool.find((p) => p.callsign.toLowerCase() === folded);
   if (hit) return hit.country;
   return pick(rng, DAILY_BOT_COUNTRIES);
 }
@@ -314,12 +381,13 @@ export function isUsableGamePseudo(name, used) {
 }
 
 /** Deterministic melting-pot callsign. Mutates `used` with the folded name. */
-export function generateGamePseudo(rng, used = new Set(), style) {
+export function generateGamePseudo(rng, used = new Set(), style, opts = {}) {
+  const expanded = opts?.expanded === true;
   const order = style
     ? [style, ...shuffle(rng, CALLSIGN_STYLES.filter((s) => s !== style))]
     : shuffle(rng, CALLSIGN_STYLES.slice());
   for (let attempt = 0; attempt < 64; attempt++) {
-    const name = rollStyle(rng, order[attempt % order.length]);
+    const name = rollStyle(rng, order[attempt % order.length], expanded);
     if (!isUsableGamePseudo(name, used)) continue;
     used.add(name.toLowerCase());
     return name;
@@ -336,7 +404,80 @@ export function generateGamePseudo(rng, used = new Set(), style) {
 
 const BOT_MODES = ["desktop", "touch", "tilt"];
 
-/** Hash-picked bot count for a patrol date (20–40 inclusive). */
+// Score-ceiling multipliers mirrored from src/mutators.ts `combinedMedalV2Factor`,
+// keyed by mutator NAME from server/mutator-schedule.json. High-scoring days
+// scale bots above the legacy 330k cap; hard/starved days scale bots down.
+export const MUTATOR_BOT_SCORE_FACTORS = Object.freeze({
+  BLACKOUT: 0.909,
+  "RED ALERT": 0.952,
+  "THE FLOOD": 1.053,
+  "GREAT WALL": 0.85,
+  "YEAR OF THE SERPENT": 0.8,
+  MENAGERIE: 1.053,
+  "LANCER DOCTRINE": 1.053,
+  WHEELHOUSE: 1.0,
+  "HUNTING PARTY": 0.75,
+  "DEMOLITION DAY": 1.111,
+  TITANFALL: 0.909,
+  ARSENAL: 1.176,
+  OVERCHARGE: 1.25,
+  "CRYO WINTER": 1.111,
+  "IRON BARRAGE": 1.053,
+  SINGULARITY: 1.176,
+  STARFALL: 1.25,
+  "THE PIT": 0.833,
+  GIANTS: 1.0,
+  MINEFIELD: 0.909,
+  "SOLAR WIND": 0.909,
+  "MAGNETIC FIELD": 1.176,
+  "RAM RAID": 0.87,
+  "GOLD DASH": 1.176,
+  "THE LIGHTHOUSE": 0.952,
+  "GRAZE PROTOCOL": 1.25,
+  RAZOR: 1.111,
+  THUNDER: 1.176,
+  CLOAK: 1.111,
+  "BAIT SHOT": 1.176,
+  ION: 1.176,
+  HOWLERS: 1.176,
+  "THE PASSAGE": 1.053,
+});
+
+let scheduleCache = null;
+function loadMutatorSchedule() {
+  if (scheduleCache) return scheduleCache;
+  const dir = path.dirname(fileURLToPath(import.meta.url));
+  const candidates = [
+    path.join(dir, "mutator-schedule.json"),
+    path.join(dir, "..", "ios", "App", "App", "Resources", "mutator-schedule.json"),
+  ];
+  for (const file of candidates) {
+    try {
+      if (fs.existsSync(file)) {
+        scheduleCache = JSON.parse(fs.readFileSync(file, "utf8"));
+        return scheduleCache;
+      }
+    } catch {
+      // try next
+    }
+  }
+  scheduleCache = {};
+  return scheduleCache;
+}
+
+/** Combined mutator score scale for a patrol date from server/mutator-schedule.json. */
+export function mutatorScoreFactorForDate(dailyDate) {
+  const rows = loadMutatorSchedule()[dailyDate];
+  if (!Array.isArray(rows) || rows.length === 0) return 1;
+  let factor = 1;
+  for (const row of rows) {
+    const f = MUTATOR_BOT_SCORE_FACTORS[row?.name];
+    if (typeof f === "number" && Number.isFinite(f)) factor *= f;
+  }
+  return Math.max(0.6, Math.min(1.65, factor));
+}
+
+/** Hash-picked bot count for a patrol date (20-40 inclusive). */
 export function dailyBotCount(dailyDate) {
   const rng = mulberry32(hashString(`orion-daily-bots-count-${dailyDate}`));
   return 20 + Math.floor(rng() * 21);
@@ -352,17 +493,56 @@ function botScore(rng) {
   return Math.floor(300000 + rng() * 30000);
 }
 
-const BOT_CACHE_MAX = 14;
+/** Realistic survival time (35s..170s) proportional to score on a log scale. */
+export function realisticBotTime(score, roll01) {
+  const norm = Math.max(
+    0,
+    Math.min(1, Math.log10(Math.max(3000, score) / 3000) / Math.log10(350000 / 3000)),
+  );
+  const baseTime = 35 + norm * 125;
+  const jitter = (roll01 - 0.5) * 18;
+  return Math.max(35, Math.min(170, Math.round(baseTime + jitter)));
+}
+
+/** Cache key component for a resolved bots.v2 switch (empty string when OFF). */
+export function botsV2CacheTag(botsV2) {
+  if (!botsV2 || botsV2.enabled !== true) return "legacy";
+  const ver = botsV2.versionId ?? "d";
+  const hash = botsV2.hash ?? JSON.stringify(botsV2.params ?? {});
+  return `v2:${ver}:${hash}`;
+}
+
+const BOT_CACHE_MAX = 28;
 const botCache = new Map();
+
+export function clearDailyBotCache() {
+  botCache.clear();
+}
 
 /**
  * All bots scheduled for a patrol day (including not-yet-arrived). Each bot
  * carries `_submitAt` for merge tie-breaks and time-gating at read time.
- * Cached per patrol date in a bounded Map (last 14 dates).
+ * When `botsV2` is null or disabled, produces 100% byte-identical legacy bots
+ * so past archived boards never rewrite retroactively.
+ * Cached per (patrolDate, bots.v2 tag) in a bounded Map.
  */
-export function allDailyBotsForDate(dailyDate) {
-  const cached = botCache.get(dailyDate);
+export function allDailyBotsForDate(dailyDate, botsV2 = null) {
+  const tag = botsV2CacheTag(botsV2);
+  const cacheKey = `${dailyDate}|${tag}`;
+  const cached = botCache.get(cacheKey);
   if (cached) return cached;
+
+  const isV2 = botsV2?.enabled === true;
+  const params = isV2 && botsV2.params && typeof botsV2.params === "object" ? botsV2.params : {};
+  const useExpanded = isV2 && params.expandedNames === true;
+  const useScale = isV2 && params.scaleByMutator === true;
+  const useRealisticTimes = isV2 && params.realisticTimes === true;
+  const tiltRatioPct =
+    isV2 && typeof params.tiltRatioPct === "number" && Number.isFinite(params.tiltRatioPct)
+      ? Math.max(0, Math.min(50, params.tiltRatioPct))
+      : 10;
+  const mutFactor = useScale ? mutatorScoreFactorForDate(dailyDate) : 1;
+
   const count = dailyBotCount(dailyDate);
   const dayStart = patrolDayStartMs(dailyDate);
   const daySpan = 86_400_000;
@@ -375,15 +555,31 @@ export function allDailyBotsForDate(dailyDate) {
     const botRng = mulberry32(hashString(`orion-daily-bot-${dailyDate}-${i}`));
     const submitFrac = botRng();
     const submitAt = dayStart + Math.floor(submitFrac * (daySpan - 1));
-    const callsign = generateGamePseudo(nameRng, used, styles[i]);
+    const callsign = generateGamePseudo(nameRng, used, styles[i], { expanded: useExpanded });
+    const country = countryForName(callsign, botRng, useExpanded);
+    const rawBest = botScore(botRng);
+    const best = useScale ? Math.max(3000, Math.round(rawBest * mutFactor)) : rawBest;
+    const timeRoll = botRng();
+    const bestTime = useRealisticTimes
+      ? realisticBotTime(best, timeRoll)
+      : 60 + Math.floor(timeRoll * 420);
+    const modeRoll = botRng();
+    let mode;
+    if (isV2) {
+      const pct = modeRoll * 100;
+      if (pct < tiltRatioPct) mode = "tilt";
+      else mode = pct - tiltRatioPct < (100 - tiltRatioPct) * 0.5 ? "desktop" : "touch";
+    } else {
+      mode = BOT_MODES[Math.floor(modeRoll * BOT_MODES.length)];
+    }
     bots.push({
       userId: `bot:${dailyDate}:${i}`,
       callsign,
-      country: countryForName(callsign, botRng),
-      best: botScore(botRng),
+      country,
+      best,
       runs: 1,
-      bestTime: 60 + Math.floor(botRng() * 420),
-      mode: BOT_MODES[Math.floor(botRng() * BOT_MODES.length)],
+      bestTime,
+      mode,
       virtual: true,
       _submitAt: submitAt,
     });
@@ -392,11 +588,11 @@ export function allDailyBotsForDate(dailyDate) {
     const oldest = botCache.keys().next().value;
     botCache.delete(oldest);
   }
-  botCache.set(dailyDate, bots);
+  botCache.set(cacheKey, bots);
   return bots;
 }
 
 /** Bots whose hash-seeded submit time has passed (patrol day fills in over time). */
-export function visibleDailyBots(dailyDate, nowMs = Date.now()) {
-  return allDailyBotsForDate(dailyDate).filter((b) => b._submitAt <= nowMs);
+export function visibleDailyBots(dailyDate, nowMs = Date.now(), botsV2 = null) {
+  return allDailyBotsForDate(dailyDate, botsV2).filter((b) => b._submitAt <= nowMs);
 }

@@ -42,6 +42,7 @@ import {
   invalidateDailyBoard,
   nextAboveCombinedDailyWithBots,
 } from "./dailyBoard.mjs";
+import { hashString as botHashString } from "./dailyBots.mjs";
 import { clerkEnabled, clerkPublishableKey, verifyClerkToken, clerkUserProfile } from "./clerk.mjs";
 import { verifyAppleToken } from "./apple.mjs";
 import { patrolDateStr } from "./patrolDate.mjs";
@@ -51,11 +52,14 @@ import { applyCors, isAppOrigin, isCorsPreflight } from "./cors.mjs";
 import { userTier, resolveDailySubmit, clampMutatorRange, dailyAttemptBlocked, dailyFairnessLimit, PREMIUM_PRODUCTS } from "./tier.mjs";
 import { verifyPremiumTransaction, sandboxTrustAllowed, entitlementFromPayload, decodeJws } from "./apple-iap.mjs";
 import {
+  RECOVERABLE_ACCOUNT_CODE,
+  RECOVERABLE_ACCOUNT_ERROR,
   billingConfigured,
   billingPublicConfig,
   createCheckoutSession,
   createPortalSession,
   getStripe,
+  isRecoverableAccount,
   applyStripeWebhookEvent,
   verifyWebhookSignature,
   syncUserBillingFromStripe,
@@ -575,13 +579,25 @@ function meOrdersFields(user) {
 /** Ladder summary for a total Merit. */
 const ladderOf = (merit) => ({ tier: ordersLib.tierForMerit(merit), merit });
 
-/** Add `ladder: { tier }` to board rows that have a numeric user id (bots get none). */
-function withLadder(list) {
+/**
+ * Add `ladder: { tier }` to board rows that have a numeric user id.
+ * When `bots.v2` is ON for `dailyDate`, virtual rows also receive a deterministic
+ * cosmetic tier (1..4) so real vs virtual rows are not trivially split by missing badges.
+ */
+function withLadder(list, dailyDate = patrolToday()) {
   if (!ordersContext(patrolToday())) return list;
   const merits = store.meritForUsers(list.map((e) => e.userId));
-  return list.map((e) =>
-    Number.isInteger(e.userId) ? { ...e, ladder: { tier: ordersLib.tierForMerit(merits.get(e.userId) ?? 0) } } : e,
-  );
+  const botsV2On = flags.resolveFlag("bots.v2", dailyDate, flags.rowsForKey("bots.v2"))?.enabled === true;
+  return list.map((e) => {
+    if (Number.isInteger(e.userId)) {
+      return { ...e, ladder: { tier: ordersLib.tierForMerit(merits.get(e.userId) ?? 0) } };
+    }
+    if (e.virtual && botsV2On) {
+      const tier = 1 + (botHashString(`orion-bot-ladder-${dailyDate}-${e.callsign}`) % 4);
+      return { ...e, ladder: { tier } };
+    }
+    return e;
+  });
 }
 
 /** Credit today's daily run against the date's orders. Returns the response block. */
@@ -1041,6 +1057,9 @@ const routes = {
     if (isAppOrigin(req.headers.origin)) return json(res, 403, { error: "checkout is not available in the app", code: "APP_CHECKOUT" });
     if (!user) return json(res, 401, { error: "not signed in" });
     if (!billingConfigured()) return json(res, 503, { error: "billing not configured" });
+    if (!isRecoverableAccount(user)) {
+      return json(res, 403, { error: RECOVERABLE_ACCOUNT_ERROR, code: RECOVERABLE_ACCOUNT_CODE });
+    }
     if (!rateLimit(`billing-checkout:${user.id}`, 12)) return json(res, 429, { error: "slow down" });
     const stripe = getStripe();
     if (!stripe) return json(res, 503, { error: "billing not configured" });
@@ -1556,7 +1575,9 @@ const routes = {
     const dailyDate = patrolToday();
     const limit = Math.min(100, Math.max(1, Number(url.searchParams.get("limit") ?? 50)));
     if (mode === "all") {
-      const entries = sanitizeEntries(withLadder(dailyLeaderboardCombinedWithBots({ dailyDate, limit })));
+      const entries = sanitizeEntries(
+        withLadder(dailyLeaderboardCombinedWithBots({ dailyDate, limit }), dailyDate),
+      );
       const me = user ? dailyRankCombinedWithBots(user.id, dailyDate) : null;
       return json(res, 200, { date: dailyDate, entries, me });
     }

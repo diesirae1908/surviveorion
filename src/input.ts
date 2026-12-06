@@ -40,6 +40,8 @@ export interface TouchStickView {
 
 const STICK_RANGE_PX = 60;
 const STICK_DEADZONE_PX = 10;
+/** Ignore touches starting in the narrow left-edge WebView swipe-back zone. */
+export const EDGE_SWIPE_GUARD_PX = 16;
 
 /** True when the key event is headed for a text field (input/textarea/etc.). */
 export function isTypingTarget(target: EventTarget | null): boolean {
@@ -162,9 +164,9 @@ export class Input {
     this.touchUsed = true;
     if (this.tiltActive) return;
     this.reconcileStick(e);
-    // the stick spawns wherever the first finger lands — anywhere on screen
+    // the stick spawns wherever the first non-edge finger lands, anywhere on screen
     for (const t of Array.from(e.changedTouches)) {
-      if (this.stickTouchId === null) {
+      if (this.stickTouchId === null && t.clientX >= EDGE_SWIPE_GUARD_PX) {
         this.stickTouchId = t.identifier;
         this.stickOrigin = { x: t.clientX, y: t.clientY };
         this.stickPos = { x: t.clientX, y: t.clientY };
@@ -175,6 +177,15 @@ export class Input {
   private onTouchMove = (e: TouchEvent): void => {
     e.preventDefault();
     this.reconcileStick(e);
+    // If the tracked touch vanished silently while another finger is active, hand off cleanly.
+    if (this.stickTouchId === null && !this.tiltActive) {
+      const fallback = Array.from(e.touches).find((t) => t.clientX >= EDGE_SWIPE_GUARD_PX);
+      if (fallback) {
+        this.stickTouchId = fallback.identifier;
+        this.stickOrigin = { x: fallback.clientX, y: fallback.clientY };
+        this.stickPos = { x: fallback.clientX, y: fallback.clientY };
+      }
+    }
     for (const t of Array.from(e.changedTouches)) {
       if (t.identifier === this.stickTouchId) {
         this.stickPos = { x: t.clientX, y: t.clientY };
@@ -196,8 +207,22 @@ export class Input {
 
   private onTouchEnd = (e: TouchEvent): void => {
     e.preventDefault();
+    let endedStick = false;
     for (const t of Array.from(e.changedTouches)) {
-      if (t.identifier === this.stickTouchId) this.stickTouchId = null;
+      if (t.identifier === this.stickTouchId) {
+        this.stickTouchId = null;
+        endedStick = true;
+      }
+    }
+    this.reconcileStick(e);
+    if (endedStick && this.stickTouchId === null && !this.tiltActive) {
+      // Hand off cleanly to another active non-edge touch so thumb/palm lift never deadlocks.
+      const next = Array.from(e.touches).find((t) => t.clientX >= EDGE_SWIPE_GUARD_PX);
+      if (next) {
+        this.stickTouchId = next.identifier;
+        this.stickOrigin = { x: next.clientX, y: next.clientY };
+        this.stickPos = { x: next.clientX, y: next.clientY };
+      }
     }
   };
 

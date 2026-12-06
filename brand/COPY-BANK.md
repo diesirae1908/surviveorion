@@ -23,7 +23,7 @@ new and approved for use. Nothing here claims a feature that is not live as of 2
 ## Elevator descriptions
 
 **One sentence**
-> ORION is a daily dodging game: no gun, escalating drone swarms, three attempts a day, and
+> ORION is a daily dodging game: unarmed ship, escalating drone swarms, three attempts a day, and
 > the same run for every pilot on earth.
 
 **Meta description (live)**
@@ -54,7 +54,7 @@ new and approved for use. Nothing here claims a feature that is not live as of 2
 
 **Launch post opener (The Log)**
 > ORION is live at surviveorion.com. It is a daily dodging game: one shared seed a day,
-> three attempts, no gun. You dodge.
+> three attempts, unarmed flight. You dodge.
 
 **Daily mutator post (Mission Control)**
 > Today's patrol: STARFALL. Shield-only drops and a seeded meteor rain. Three attempts. Same
@@ -79,7 +79,7 @@ new and approved for use. Nothing here claims a feature that is not live as of 2
 > Every UTC day gets one seed and one named mutator. Every pilot flies the same conditions.
 > You get three attempts. Your best one goes on the board.
 
-**Why there is no gun**
+**Why you fly unarmed**
 > Because rank should be earned by flying. Powers are defensive: shields, cryo fields, vortexes,
 > the occasional missile swarm you did not ask for. Skill is the only cheat code.
 

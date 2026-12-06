@@ -15,6 +15,20 @@ export const STRIPE_PRODUCT_IDS = {
   yearly: "stripe.gold_patrol.yearly",
 };
 
+export const RECOVERABLE_ACCOUNT_CODE = "RECOVERABLE_ACCOUNT_REQUIRED";
+export const RECOVERABLE_ACCOUNT_ERROR =
+  "Add a password or sign in with Google/Apple before subscribing so you can always restore Gold Patrol.";
+
+/**
+ * True when a user account has at least one recoverable credential (password,
+ * Google, Apple, or Clerk). Passwordless device-locked guests return false and
+ * are refused Stripe checkout until they attach a recoverable login.
+ */
+export function isRecoverableAccount(user) {
+  if (!user || typeof user !== "object") return false;
+  return Boolean(user.pass_hash || user.google_sub || user.apple_sub || user.clerk_sub);
+}
+
 let stripeClient = null;
 
 export function billingConfigured(env = process.env) {

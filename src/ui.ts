@@ -14,7 +14,7 @@ import { getMutatorsForDate, type Mutator } from "./mutators";
 import { glyphSvg } from "./mutatorGlyphs";
 import {
   boardNeighborhood,
-  currentStreak,
+  fullHistoryStreak,
   insertGuestRank,
   lobbyPhase,
   nextMedalProgress,
@@ -23,6 +23,7 @@ import {
   type LobbyPhase,
   type WeekCell,
 } from "./lobbyState";
+import { isCoarsePointerDevice, shouldShowLobbyActivateChip } from "./funnel";
 import { provisionalRank } from "./gameOverGoal";
 import { buildChallengeLine, buildResultTop, GOLD_CARD_BELOW, SLIDE_MS } from "./resultView";
 import type { BannerModel, ChallengeResultModel } from "./challenge";
@@ -497,7 +498,7 @@ function fmtScoreShort(n: number): string {
 }
 
 function isTouchDevice(): boolean {
-  return typeof window !== "undefined" && "ontouchstart" in window;
+  return isCoarsePointerDevice();
 }
 
 function medalIconHtml(tier: MedalTier): string {
@@ -569,6 +570,13 @@ export class Ui {
     });
     btn.id = "challenge-back-btn";
     return btn;
+  }
+
+  /** Disable or re-enable Share buttons briefly while a freshly claimed guest mints /c/<code>. */
+  setShareButtonsDisabled(disabled: boolean): void {
+    for (const btn of this.root.querySelectorAll<HTMLButtonElement>("button.share-btn")) {
+      btn.disabled = disabled;
+    }
   }
 
   /** Disable the send-back button (label kept) while the link mints. No-op if absent. */
@@ -709,7 +717,12 @@ export class Ui {
    * Chamfered PATROL COMPLETE overlay. Does not wipe the screen underneath
    * (lobby or game-over). Primary dismisses. Secondary is the App Store CTA.
    */
-  showPatrolComplete(opts?: { isGold?: boolean; fairness?: boolean; unrankedOpen?: boolean }): void {
+  showPatrolComplete(opts?: {
+    isGold?: boolean;
+    fairness?: boolean;
+    unrankedOpen?: boolean;
+    showGoldOffer?: boolean;
+  }): void {
     this.hidePatrolComplete();
     const fairness = this.isGoldFairness(opts?.fairness);
     const catcher = this.el("div", "patrol-complete-catcher", "");
@@ -728,11 +741,12 @@ export class Ui {
     const primary = this.button("See You Tomorrow", true, () => this.hidePatrolComplete());
     primary.classList.add("chamfer");
     card.appendChild(primary);
-    if (!opts?.isGold && this.cb.onUnlockGoldPatrol) {
+    if (!opts?.isGold && opts?.showGoldOffer !== false && this.cb.onUnlockGoldPatrol) {
       const unlock = this.button("Unlock Gold Patrol", false, () => this.cb.onUnlockGoldPatrol?.("patrol_complete"));
       unlock.classList.add("small-btn", "chamfer", "patrol-complete-unlock");
       card.appendChild(unlock);
-    } else if (!opts?.isGold && appStoreCtaLive()) {
+    }
+    if (!opts?.isGold && appStoreCtaLive() && !isAppBinary()) {
       const store = document.createElement("a");
       store.className = "patrol-complete-store chamfer";
       store.href = APP_STORE_URL;
@@ -787,7 +801,7 @@ export class Ui {
       : [
           ["∞", "Unlimited Daily Patrol runs today"],
           ["↻", "Replay any past Daily Patrol with full scores"],
-          ["▤", "Full history: attempts, medals, streaks, trends"],
+          ["▤", "Full history: attempts, medals, and streaks"],
         ];
     for (const [icon, text] of benefitLines) {
       const row = this.el("div", "paywall-benefit", "");
@@ -797,11 +811,16 @@ export class Ui {
     }
     screen.appendChild(benefits);
 
+    const errorEl = this.el("div", "form-error paywall-error", "");
+    errorEl.id = "paywall-error";
+    screen.appendChild(errorEl);
+
     const plans = this.el("div", "paywall-plans", "");
     const monthlyPlan = document.createElement("button");
     monthlyPlan.type = "button";
     monthlyPlan.className = "paywall-plan chamfer";
     monthlyPlan.dataset.plan = "monthly";
+    monthlyPlan.dataset.origSub = "per month";
     monthlyPlan.appendChild(this.el("span", "paywall-plan-price", prices.monthly));
     monthlyPlan.appendChild(this.el("span", "paywall-plan-sub", "per month"));
     monthlyPlan.addEventListener("click", () => onSelect("monthly"));
@@ -809,6 +828,7 @@ export class Ui {
     yearlyPlan.type = "button";
     yearlyPlan.className = "paywall-plan chamfer featured";
     yearlyPlan.dataset.plan = "yearly";
+    yearlyPlan.dataset.origSub = "per year, save 37%";
     yearlyPlan.appendChild(this.el("span", "paywall-plan-badge", "BEST VALUE"));
     yearlyPlan.appendChild(this.el("span", "paywall-plan-price", prices.yearly));
     yearlyPlan.appendChild(this.el("span", "paywall-plan-sub", "per year, save 37%"));
@@ -841,6 +861,37 @@ export class Ui {
     screen.appendChild(footer);
 
     this.root.appendChild(screen);
+  }
+
+  /** Update web Gold Patrol paywall plan loading state and inline error banner (replaces window.alert). */
+  setPaywallState(opts: { loadingPlan?: "monthly" | "yearly" | null; error?: string | null }): void {
+    const screen = this.root.querySelector(".gold-patrol-paywall");
+    if (!screen) return;
+    if (opts.loadingPlan !== undefined) {
+      const btns = screen.querySelectorAll<HTMLButtonElement>("button.paywall-plan");
+      for (const btn of btns) {
+        const sub = btn.querySelector<HTMLElement>(".paywall-plan-sub");
+        if (opts.loadingPlan) {
+          btn.disabled = true;
+          if (sub) {
+            sub.textContent =
+              btn.dataset.plan === opts.loadingPlan
+                ? "Redirecting to Stripe..."
+                : (btn.dataset.origSub ?? sub.textContent ?? "");
+          }
+        } else {
+          btn.disabled = false;
+          if (sub && btn.dataset.origSub) sub.textContent = btn.dataset.origSub;
+        }
+      }
+    }
+    if (opts.error !== undefined) {
+      const err = screen.querySelector<HTMLElement>("#paywall-error");
+      if (err) {
+        err.textContent = opts.error ?? "";
+        if (opts.error) err.scrollIntoView({ block: "nearest" });
+      }
+    }
   }
 
   /**
@@ -1327,14 +1378,21 @@ export class Ui {
     return btn;
   }
 
-  /** STORY button (ui.result.stories, file share only): shares the 1080x1920 card. */
+  /** STORY button (ui.result.stories): shares the 1080x1920 card, or downloads PNG if file share is unavailable. */
   private storyButton(): HTMLButtonElement {
     const btn = this.button("Story", false, () => {
       btn.disabled = true;
+      const downloadFallback = !isAppBinary() && !canShareFiles();
       void (this.cb.onShareStory?.() ?? Promise.resolve("failed" as const)).then((outcome) => {
         btn.disabled = false;
         btn.textContent =
-          outcome === "copied" ? "Copied!" : outcome === "shared" ? "Shared!" : "Couldn't share";
+          outcome === "copied"
+            ? "Copied!"
+            : outcome === "shared"
+              ? downloadFallback
+                ? "Saved PNG!"
+                : "Shared!"
+              : "Couldn't share";
         setTimeout(() => (btn.textContent = "Story"), 1600);
       });
     });
@@ -1569,11 +1627,10 @@ export class Ui {
   /** Lobby v3 (ui.lobby): one hero, a launch slab, a podium board, a flight log and the tab bar. */
   private showDailyLobbyV3(info: DailyLobbyInfo): void {
     const params = this.lobbyParams;
-    const cells = this.weekCells(info);
     const ladderTier = ladderTierToday();
     const model = lobbyV3Model(info, params, {
       width: typeof window !== "undefined" ? window.innerWidth : 0,
-      streak: currentStreak(cells),
+      streak: this.lobbyStreak(info),
       phase: lobbyPhase(info, loadRunCount()),
       patrolDate: patrolDateStr(),
       ...(ladderTier !== null ? { ladder: { tier: ladderTier } } : {}),
@@ -1655,23 +1712,26 @@ export class Ui {
     header.appendChild(id);
     const right = this.el("div", "v3-header-right", "");
     if (info.creator) right.appendChild(this.recordingModeIconBtn());
-    // a zero streak shows no chip at all (the async week fill can still reveal it)
+    // Subtle visible Day-1 streak nudge when streak === 0; full day count otherwise.
     const streakChip = this.el(
       "span",
       `v3-streak chamfer${model.header.streak === 0 ? " zero" : ""}`,
-      `<b>${model.header.streak}</b> DAY STREAK`,
+      model.header.streak === 0
+        ? "START STREAK"
+        : `<b>${model.header.streak}</b> DAY STREAK`,
     );
-    streakChip.hidden = model.header.streak === 0;
     right.appendChild(streakChip);
     if (model.hamburger) {
       const lobbyTier: "free" | "premium" | "admin" = info.tier ?? (info.unlimitedDaily ? "premium" : "free");
-      right.appendChild(
-        this.buildTierChip(
-          lobbyTier,
-          () => this.cb.onUnlockGoldPatrol?.("guest_activate"),
-          () => this.openLobbySettings(info),
-        ),
-      );
+      if (shouldShowLobbyActivateChip(lobbyTier, loadRunCount())) {
+        right.appendChild(
+          this.buildTierChip(
+            lobbyTier,
+            () => this.cb.onUnlockGoldPatrol?.("guest_activate"),
+            () => this.openLobbySettings(info),
+          ),
+        );
+      }
       right.appendChild(this.lobbyMenuButton(info));
     }
     header.appendChild(right);
@@ -1764,7 +1824,16 @@ export class Ui {
     return row;
   }
 
-  /** The seven week cells (shared by the flight log and the header streak). */
+  /** Full-history consecutive flown-day streak (not capped at weekStrip's 7 cells). */
+  private lobbyStreak(info: DailyLobbyInfo): number {
+    return fullHistoryStreak(loadDailyHistory(), patrolDateStr(), loadDailyAttempts(), {
+      signedIn: !!info.callsign,
+      server: this.lobbyWeekServer,
+      epochDate: DAILY_EPOCH_DATE,
+    });
+  }
+
+  /** The seven week cells (shared by the flight log). */
   private weekCells(info: DailyLobbyInfo): WeekCell[] {
     const attempts = loadDailyAttempts();
     const today = patrolDateStr();
@@ -1840,13 +1909,15 @@ export class Ui {
     if (info.creator) icons.appendChild(this.recordingModeIconBtn());
     const lobbyTier: "free" | "premium" | "admin" =
       info.tier ?? (info.unlimitedDaily ? "premium" : "free");
-    icons.appendChild(
-      this.buildTierChip(
-        lobbyTier,
-        () => this.cb.onUnlockGoldPatrol?.("guest_activate"),
-        () => this.openLobbySettings(info),
-      ),
-    );
+    if (shouldShowLobbyActivateChip(lobbyTier, loadRunCount())) {
+      icons.appendChild(
+        this.buildTierChip(
+          lobbyTier,
+          () => this.cb.onUnlockGoldPatrol?.("guest_activate"),
+          () => this.openLobbySettings(info),
+        ),
+      );
+    }
     icons.appendChild(this.lobbyIdentityBtn(info));
     icons.appendChild(this.lobbyMenuButton(info));
     header.appendChild(icons);
@@ -2299,6 +2370,9 @@ export class Ui {
       train.textContent = "OR WARM UP IN TRAINING GROUND ›";
       train.addEventListener("click", () => this.cb.onTraining());
       wrap.appendChild(train);
+      if (appStoreCtaLive() && !isAppBinary() && isTouchDevice()) {
+        wrap.appendChild(this.appStoreBadge());
+      }
       return wrap;
     }
 
@@ -2621,10 +2695,10 @@ export class Ui {
       card?.replaceWith(this.lobbyPatrolsCard(this.lobbyInfo, v3));
       const chip = this.root.querySelector<HTMLElement>(".v3-streak");
       if (v3 && chip) {
-        const n = currentStreak(this.weekCells(this.lobbyInfo));
-        chip.innerHTML = `<b>${n}</b> DAY STREAK`;
+        const n = this.lobbyStreak(this.lobbyInfo);
+        chip.innerHTML = n === 0 ? "START STREAK" : `<b>${n}</b> DAY STREAK`;
         chip.classList.toggle("zero", n === 0);
-        chip.hidden = n === 0;
+        chip.hidden = false;
       }
     }
   }
@@ -2650,7 +2724,7 @@ export class Ui {
     card.appendChild(week);
     if (v3) return card;
 
-    const streak = currentStreak(cells);
+    const streak = this.lobbyStreak(info);
     const medals = cells.filter((c) => c.state === "gold" || c.state === "silver" || c.state === "copper").length;
     const streakRow = this.el("div", "lobby-streak", "");
     if (streak === 0 && cells.every((c) => c.state === "today" || c.state === "missed" || c.state === "future")) {
@@ -3729,9 +3803,8 @@ export class Ui {
       recal.classList.add("small-btn");
       screen.appendChild(recal);
     }
-    // Native play only: switch Touch ↔ Tilt without restarting the run.
-    // Website pause stays as it was (recalibrate when already on tilt).
-    if (isNativePlay() && this.cb.getControls().tiltSupported) {
+    // Native play and mobile web: switch Touch <-> Tilt without restarting the run.
+    if ((isNativePlay() || isTouchDevice()) && this.cb.getControls().tiltSupported) {
       if (this.cb.getControls().mode === "tilt") {
         const toTouch = this.button("Switch to touch", false, () => {
           void this.cb.onControlModeChange("stick").then(() => this.showPause());
@@ -3847,8 +3920,8 @@ export class Ui {
     this.root.appendChild(skip);
   }
 
-  /** First Flight overlay: same hint strip + Skip as Flight School. */
-  showFirstFlightHud(onSkip: () => void): void {
+  /** First Flight overlay: hint strip + immediate 1-click SKIP button to launch Today's Patrol. */
+  showFirstFlightHud(onSkip: () => void, opts?: { skippable?: boolean }): void {
     this.clear();
     this.pauseBtn.style.display = "none";
 
@@ -3856,8 +3929,9 @@ export class Ui {
     hint.id = "tutorial-hint";
     this.root.appendChild(hint);
 
-    const skip = this.button("Skip", false, onSkip);
-    skip.className = "tutorial-skip";
+    const skip = this.button(opts?.skippable ? "SKIP" : "Skip", false, onSkip);
+    skip.className = opts?.skippable ? "tutorial-skip first-flight-skip chamfer" : "tutorial-skip";
+    skip.dataset.action = "skip-first-flight";
     this.root.appendChild(skip);
   }
 
@@ -4083,7 +4157,7 @@ export class Ui {
       const share = this.shareButton();
       share.classList.add("small-btn");
       navRow.appendChild(share);
-      if (stats.stories && this.cb.onShareStory && canShareFiles()) {
+      if (stats.stories && this.cb.onShareStory) {
         const story = this.storyButton();
         story.classList.add("small-btn");
         navRow.appendChild(story);
@@ -4236,6 +4310,13 @@ export class Ui {
     }
     // GOLD_CARD_BELOW (resultView.ts): false puts the card right under FLY AGAIN
     if (!GOLD_CARD_BELOW && stats.showGoldPatrolCta) actions.appendChild(this.goldPatrolPitch(stats.fairnessGoldCopy));
+    // Place #rank-line (guest callsign save prompt & rank board) ABOVE SHARE so
+    // unsigned pilots claim a callsign and mint a /c/<code> link before sharing.
+    if (!stats.preview && !stats.unranked) {
+      const rank = this.el("div", "rank-line", `<div class="field-hint center dim">Scoring…</div>`);
+      rank.id = "rank-line";
+      actions.appendChild(rank);
+    }
     const challengeBtn = this.challengeBackButton(stats.challenge);
     if (challengeBtn) actions.appendChild(challengeBtn);
     const navRow = this.el("div", "gameover-row", "");
@@ -4243,7 +4324,7 @@ export class Ui {
       const share = this.shareButton();
       share.classList.add("small-btn");
       navRow.appendChild(share);
-      if (stats.stories && this.cb.onShareStory && canShareFiles()) {
+      if (stats.stories && this.cb.onShareStory) {
         const story = this.storyButton();
         story.classList.add("small-btn");
         navRow.appendChild(story);
@@ -4258,11 +4339,6 @@ export class Ui {
     }
     this.appendGameOverClipControls(actions, stats);
     actions.appendChild(this.gameOverDetailsToggle(stats));
-    if (!stats.preview && !stats.unranked) {
-      const rank = this.el("div", "rank-line", `<div class="field-hint center dim">Scoring…</div>`);
-      rank.id = "rank-line";
-      actions.appendChild(rank);
-    }
     // GOLD_CARD_BELOW (resultView.ts): true = below the actions, the chips and the board
     if (GOLD_CARD_BELOW && stats.showGoldPatrolCta) actions.appendChild(this.goldPatrolPitch(stats.fairnessGoldCopy));
     if (stats.showAnalyticsLink && this.cb.onNativeAnalytics) {

@@ -4,6 +4,7 @@
 // portrait and landscape both steer correctly.
 
 import { TILT } from "./config";
+import { isCoarsePointerDevice } from "./funnel";
 import type { Vec2 } from "./math";
 
 export interface TiltReading {
@@ -32,7 +33,9 @@ export class TiltControl {
   maxTiltDeg = TILT.maxTiltDeg;
 
   static supported(): boolean {
-    return typeof DeviceOrientationEvent !== "undefined" || !!nativeMotionBridge();
+    if (nativeMotionBridge()) return true;
+    if (typeof DeviceOrientationEvent === "undefined") return false;
+    return isCoarsePointerDevice();
   }
 
   /** iOS 13+ gates motion sensors behind an explicit permission dialog. */

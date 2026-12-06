@@ -48,7 +48,7 @@ assert.match(main, /PHONE_LANDING/);
 assert.match(main, /showPhoneLanding/);
 assert.match(
   main,
-  /if \(!IS_NATIVE_PLAY\) \{\s*if \(PHONE_LANDING\) ui\.showPhoneLanding\(\);\s*else if \(isShellHost\(\)\) void bootShellHost\(\);\s*else ui\.showIntroGate/s,
+  /if \(!IS_NATIVE_PLAY\) \{\s*if \(PHONE_LANDING\) ui\.showPhoneLanding\(\);\s*else if \(isShellHost\(\)\) void bootShellHost\(\);[\s\S]{0,180}ui\.showIntroGate/s,
 );
 assert.match(main, /nativePlay: IS_NATIVE_PLAY/);
 assert.match(main, /beginLaunch\(!training/);

@@ -139,7 +139,7 @@ check("guard: challengeAllowed excludes the whole app binary", /!isAppBinary\(\)
 const count = (code: string, re: RegExp): number => (code.match(re) ?? []).length;
 check("callers: openWebGoldPatrolPaywall is called only by the router", count(main, /openWebGoldPatrolPaywall\(/g) === 2, `${count(main, /openWebGoldPatrolPaywall\(/g)} (definition + router)`);
 check("callers: startStripePortal is called only by manageGoldPatrol", count(main, /startStripePortal\(/g) === 2);
-check("callers: startStripeCheckout is the paywall runCheckout + the ui callback + definition", count(main, /startStripeCheckout\(/g) === 5, `${count(main, /startStripeCheckout\(/g)}`);
+check("callers: startStripeCheckout is the paywall runCheckout + the ui callback + definition", count(main, /startStripeCheckout\(/g) === 4, `${count(main, /startStripeCheckout\(/g)}`);
 check("callers: no module outside main/api names the Stripe entry points", !/startStripeCheckout|openStripePortal|startStripePortal/.test(ui + community + src("src/share.ts") + src("src/native.ts")));
 check("callers: location.assign only in the two guarded Stripe functions", count(main, /location\.assign\(/g) === 2);
 check("no isNativeApp() left in a billing condition in main.ts", !/(webStripeBilling|stripeBilling|showWebGoldPatrol|showGoldPatrolCta)[^;\n]*isNativeApp\(/.test(main));

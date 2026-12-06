@@ -33,7 +33,7 @@ The daily dodging game. Plenty of games make you dodge; none of them give every 
 - **Daily mutators**: date-hash-derived config overrides, same for all pilots per UTC day; Sundays get two. Mutator access beyond daily-assigned ones is a paid feature (planned).
 - **Free tier**: 3 attempts per UTC day, today's active mutators only.
 - **Paid tier (planned, ~$1–$1.99/mo)**: unlimited daily attempts + all mutators unlocked.
-- **Community**: global leaderboard, pilot profiles, badges (17 milestones), arenas (private codes), wingmates (mutual-accept friends), daily share card.
+- **Community**: global leaderboard, pilot profiles, badges (17 milestones), private boards (invite codes), wingmates (mutual-accept friends), daily share card.
 - **Auth**: Google one-tap, callsign + password, guest (passwordless device-locked).
 - **Tech stack**: TypeScript + HTML5 Canvas (zero runtime dependencies), Vite 8, Node.js 22.5+, SQLite (built-in), no npm backend deps.
 - **Scoring**: kill multiplier (up to ×10), danger pay, grazing, skill bonuses.

@@ -12,7 +12,7 @@ alongside it.
 
 ## 1. What ORION is
 
-A daily dodging game. Drone swarms close in, you have no gun, and the only thing that keeps
+A daily dodging game. Drone swarms close in, your ship carries no cannons, and the only thing that keeps
 you alive is moving well. Everyone gets the same run on the same day: same seed, same mutator,
 same conditions, three attempts per UTC day.
 
@@ -31,7 +31,7 @@ them give every player the same run on the same day and put the results on one b
 
 Three things. If a design or a line of copy does not sit inside one of them, it does not ship.
 
-### 1. No gun. You dodge.
+### 1. Unarmed. You dodge.
 
 Survival is movement, not firepower. Powers are defensive. So: show near-misses, not
 massacres. Never use power-fantasy imagery or "unleash your power" language. The hero

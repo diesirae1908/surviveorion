@@ -193,6 +193,23 @@ export function nextMonthOf({ year, month }: MonthKey): MonthKey {
   return month === 11 ? { year: year + 1, month: 0 } : { year, month: month + 1 };
 }
 
+/**
+ * [earliest, latest] navigable calendar months: always reaches back to the
+ * Daily Patrol epoch (2026-07-14), never clamped by a pilot's account join date,
+ * so signed-in and Gold Patrol pilots can browse the full archive.
+ */
+export function patrolCalendarBoundsFor(
+  todayStr: string,
+  epochDate = "2026-07-14",
+): { min: MonthKey; max: MonthKey } {
+  const [ty, tm] = todayStr.split("-").map(Number);
+  const epochD = new Date(`${epochDate}T00:00:00.000Z`);
+  return {
+    min: { year: epochD.getUTCFullYear(), month: epochD.getUTCMonth() },
+    max: { year: ty, month: tm - 1 },
+  };
+}
+
 /** Past calendar days that may show Fly (Gold) or Unlock (free) in patrol history.
  * Includes pre-account archive days (`before-launch`) without treating them as MISSED. */
 export function patrolDayEligibleForArchiveCalendarAction(

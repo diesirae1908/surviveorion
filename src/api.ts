@@ -188,7 +188,11 @@ export interface DailyHistoryEntry {
 }
 
 export class ApiError extends Error {
-  constructor(message: string, readonly status: number) {
+  constructor(
+    message: string,
+    readonly status: number,
+    readonly code?: string,
+  ) {
     super(message);
   }
 }
@@ -213,6 +217,8 @@ export class Api {
   joinedAt: number | null = null;
   /** False for guest accounts until they set one from the profile screen. */
   hasPassword = true;
+  /** True for passwordless/unlinked guest accounts (no password, Google, Apple, or Clerk). */
+  isGuest = false;
   /** Lucas-only clip inbox + future-day rehearsal. Set from GET /api/me. */
   clipInbox = false;
   tier: "free" | "premium" | "admin" = "free";
@@ -261,7 +267,13 @@ export class Api {
 
     const data = await res.json().catch(() => ({}));
     if (res.status === 401 && this.token) this.onSessionRejected?.();
-    if (!res.ok) throw new ApiError(data.error ?? `request failed (${res.status})`, res.status);
+    if (!res.ok) {
+      throw new ApiError(
+        data.error ?? `request failed (${res.status})`,
+        res.status,
+        typeof data.code === "string" ? data.code : undefined,
+      );
+    }
     return data as T;
   }
 
@@ -381,6 +393,7 @@ export class Api {
         this.user = me.user;
         this.pendingFriends = me.pendingFriends ?? 0;
         this.hasPassword = me.hasPassword ?? true;
+        this.isGuest = me.guest === true;
         this.joinedAt = me.joinedAt ?? null;
         this.applyMeFields(me);
         if (me.guest && !localStorage.getItem(GUEST_SECRET_KEY)) {
@@ -407,6 +420,7 @@ export class Api {
     });
     this.setSession(r.token, r.user);
     this.hasPassword = true;
+    this.isGuest = false;
     await this.refreshClipInbox();
   }
 
@@ -417,12 +431,13 @@ export class Api {
     });
     this.setSession(r.token, r.user);
     this.hasPassword = true;
+    this.isGuest = false;
     await this.refreshClipInbox();
   }
 
   /**
    * Game-over quick save: a callsign creates a real passwordless account,
-   * device-locked via a secret the server hands out (kept in localStorage —
+   * device-locked via a secret the server hands out (kept in localStorage,
    * reclaiming the name later requires it). Returns true when the name
    * already existed as this device's guest pilot (scores merge into it).
    * A name owned by another device rejects with a 409.
@@ -441,6 +456,7 @@ export class Api {
     this.setSession(r.token, r.user);
     if (r.guestSecret) localStorage.setItem(GUEST_SECRET_KEY, r.guestSecret);
     this.hasPassword = false;
+    this.isGuest = true;
     await this.refreshClipInbox();
     return !!r.existing;
   }
@@ -453,6 +469,7 @@ export class Api {
     );
     this.setSession(r.token, r.user);
     this.hasPassword = false; // Google accounts sign in via Google, no password
+    this.isGuest = false;
     await this.refreshClipInbox();
     return r.isNew;
   }
@@ -475,6 +492,7 @@ export class Api {
     this.premiumSource = null;
     this.stripeCustomer = false;
     this.hasPassword = true;
+    this.isGuest = false;
     this.joinedAt = null;
     this.pendingFriends = 0;
     this.dailyToday = null;
@@ -501,6 +519,7 @@ export class Api {
         user: UserInfo;
         pendingFriends?: number;
         hasPassword?: boolean;
+        guest?: boolean;
         joinedAt?: number;
         clipInbox?: boolean;
         tier?: "free" | "premium" | "admin";
@@ -512,6 +531,7 @@ export class Api {
       this.user = me.user;
       this.pendingFriends = me.pendingFriends ?? 0;
       this.hasPassword = me.hasPassword ?? true;
+      this.isGuest = me.guest === true;
       this.joinedAt = me.joinedAt ?? null;
       this.applyMeFields(me);
     } catch {
@@ -624,7 +644,10 @@ export class Api {
     const r = await this.request<{ user: UserInfo; cosmetics?: { trail?: string | null } }>("PATCH", "/api/me", patch);
     this.user = r.user;
     if (r.cosmetics && this.me) this.me = { ...this.me, cosmetics: r.cosmetics };
-    if (patch.password !== undefined) this.hasPassword = true;
+    if (patch.password !== undefined) {
+      this.hasPassword = true;
+      this.isGuest = false;
+    }
   }
 
   /**

@@ -1636,7 +1636,7 @@ a.share-btn:active {
   background: rgba(26, 26, 42, 0.85);
   border: 1px solid var(--orion-bronze);
   color: var(--orion-flare);
-  font-size: 15px;
+  font-size: 16px;
   padding: 12px 14px;
   outline: none;
   width: 100%;
@@ -2197,6 +2197,25 @@ button.link-btn:active {
   pointer-events: auto;
   opacity: 0.85;
   z-index: 6;
+}
+
+.first-flight-skip {
+  opacity: 1;
+  border-color: var(--orion-gold);
+  color: var(--orion-gold);
+  background: rgba(10, 10, 18, 0.9);
+  font-weight: 700;
+  letter-spacing: var(--orion-tracking-label);
+}
+
+.paywall-error {
+  min-height: 18px;
+  margin-bottom: 4px;
+}
+
+.paywall-plan:disabled {
+  opacity: 0.65;
+  cursor: wait;
 }
 
 /* blocking tutorial message: world pauses behind it, tap anywhere to dismiss */

@@ -84,7 +84,7 @@ export class AudioSystem {
     const a = new Audio(`${base}music/${file}`);
     a.loop = true;
     a.volume = volume;
-    a.preload = "auto";
+    a.preload = "none";
     return a;
   }
 

@@ -10,7 +10,7 @@ engines in EDITING.md still apply as machinery, used more sparingly.*
 1. **One persistent tagline, top of frame, whole video.** Set on the `tagline-plate.png`
    pill (or bare with heavy shadow), Rajdhani Bold, one line, never changes, never moves.
    It IS the joke's setup. From `TAGLINES.md`.
-2. **The game plays WIDE.** Open showing the full arena (fit the source width, gentle
+2. **The game plays WIDE.** Open showing the full field (fit the source width, gentle
    scale so gameplay fills ~70 percent of frame height; mild slow drift, never static).
    The viewer should watch the actual game, not a crop of it.
 3. **One camera move.** A single slow push-in that tracks toward where the bit will land

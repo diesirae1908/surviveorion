@@ -62,7 +62,7 @@ Legend: [W] WASTED machinery · [F] FREEZE machinery · [NB] NEW BEST machinery 
 ## B. The daily connection (ORION's Wordle loop, ~7 slots) — validated by #4, NEW in v2
 
 8. **TODAY'S PATROL reveal** [G] REPEATABLE x22 mutators. Same UTC day so the CTA is live:
-   "it rains meteors today. everyone." (STARFALL), "the arena shrank 30% overnight"
+   "it rains meteors today. everyone." (STARFALL), "the field shrank 30% overnight"
    (THE PIT), "mines. everywhere. good luck." (MINEFIELD), "today the game has a black
    hole. because why not." (SINGULARITY).
 9. **Sunday double special** [G] REPEATABLE weekly. "Sundays the game runs TWO mutators.
@@ -98,7 +98,7 @@ Legend: [W] WASTED machinery · [F] FREEZE machinery · [NB] NEW BEST machinery 
 
 ## D. The lore (educational, searched and saved, ~5 slots) — validated by #8
 
-19. **Why this game has NO GUN** [G]. 12s of pure dodging: "no gun. that's the whole idea.
+19. **Why this ship flies UNARMED** [G]. 12s of pure dodging: "unarmed. that's the whole idea.
     you dodge or you die."
 20. **Grazing explained** [G]. Graze sparks + multiplier climbing: "touching death =
     points. yes really."

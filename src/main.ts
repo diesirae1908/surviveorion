@@ -197,7 +197,14 @@ import type { FxContext, World } from "./types";
 import { deriveGameOverRank, Ui, type CalendarCell, type MenuCommunity, type PatrolCalendarMonth } from "./ui";
 import type { DailyLobbyInfo } from "./ui";
 import { buildPilotDossier, pilotDossierModel, type PilotDossierCallbacks, type PilotDossierData } from "./lobby/pilotView";
-import { DAILY_HISTORY_MAX_SPAN_DAYS } from "./dailyHistory";
+import { DAILY_HISTORY_MAX_SPAN_DAYS, patrolCalendarBoundsFor } from "./dailyHistory";
+import {
+  isCoarsePointerDevice,
+  shouldShowControlModal,
+  shouldShowGoldPatrolOnResult,
+  shouldSkipFirstFlightForChallenge,
+  shouldSkipIntroGate,
+} from "./funnel";
 import { consumeWebOverride, shouldShowPhoneLanding } from "./webGate";
 
 type AppState =
@@ -365,29 +372,50 @@ async function startStripePortal(): Promise<void> {
 function openWebGoldPatrolPaywall(source: PaywallSource = paywallSource): void {
   if (isAppBinary()) return;
   trackPaywall("open", source);
+  let checkoutInFlight = false;
   const onDismiss = (): void => {
     trackPaywall("dismiss");
     showMenu();
   };
+  const showPaywallAgain = (): void => {
+    ui.showGoldPatrolPaywall(webGoldPatrolPrices(), runCheckout, onDismiss);
+  };
   const runCheckout = (plan: "monthly" | "yearly"): void => {
+    if (checkoutInFlight) return;
     trackPaywall(plan === "monthly" ? "plan_monthly" : "plan_yearly");
     void (async () => {
       try {
         if (!api.signedIn) {
           trackPaywall("auth_prompt");
           community.showAuth(() => {
-            ui.showGoldPatrolPaywall(webGoldPatrolPrices(), runCheckout, onDismiss);
-            void startStripeCheckout(plan).catch((e) => {
-              const msg = e instanceof ApiError ? e.message : "Checkout failed";
-              window.alert(msg);
-            });
+            showPaywallAgain();
+            runCheckout(plan);
           });
           return;
         }
+        if (api.isGuest) {
+          trackPaywall("auth_prompt");
+          community.showRecoverableUpgrade(() => {
+            showPaywallAgain();
+            runCheckout(plan);
+          }, showPaywallAgain);
+          return;
+        }
+        checkoutInFlight = true;
+        ui.setPaywallState({ loadingPlan: plan, error: null });
         await startStripeCheckout(plan);
       } catch (e) {
-        const msg = e instanceof ApiError ? e.message : "Checkout failed";
-        window.alert(msg);
+        checkoutInFlight = false;
+        if (e instanceof ApiError && e.code === "RECOVERABLE_ACCOUNT_REQUIRED") {
+          api.isGuest = true;
+          community.showRecoverableUpgrade(() => {
+            showPaywallAgain();
+            runCheckout(plan);
+          }, showPaywallAgain);
+          return;
+        }
+        const msg = e instanceof ApiError ? e.message : "Checkout failed. Please try again.";
+        ui.setPaywallState({ loadingPlan: null, error: msg });
       }
     })();
   };
@@ -414,7 +442,7 @@ function manageGoldPatrol(): void {
       await startStripePortal();
     } catch (e) {
       const msg = e instanceof ApiError ? e.message : "Could not open billing portal";
-      window.alert(msg);
+      ui.toast(msg);
     }
   })();
 }
@@ -1197,7 +1225,7 @@ const ui = new Ui(settings, {
         await startStripeCheckout(plan);
       } catch (e) {
         const msg = e instanceof ApiError ? e.message : "Checkout failed";
-        window.alert(msg);
+        ui.toast(msg);
       }
     })();
   },
@@ -1284,6 +1312,7 @@ const community = new CommunityUi(
 );
 
 community.tabBarFor = (tab) => ui.tabBarFor(tab);
+community.funnelParamsFor = () => clientFlagsSnapshot(PREVIEW_FLAGS).funnel;
 
 /** Manage-subscription row: website = a Stripe customer (portal); shell = any Gold subscriber (native Manage Gold covers Apple and Stripe). */
 function manageGoldRow(): boolean {
@@ -1356,7 +1385,6 @@ function showMenu(): void {
     ui.setChallengeBanner(currentChallengeBanner());
     prefetchChallengeMint();
     ui.showDailyLobby(dailyLobbyInfo());
-    fillDailyHint();
     fillDailyBoard();
     fillLobbyWeek();
     maybeShowPatrolComplete(false);
@@ -1493,12 +1521,28 @@ function fillDailyBoard(): void {
 function fillLobbyWeek(): void {
   if (!api.signedIn || !api.online) return;
   const today = patrolDateStr();
-  const [y, m, d] = today.split("-").map(Number);
-  const from = new Date(Date.UTC(y, m - 1, d - 6)).toISOString().slice(0, 10);
-  void api
-    .dailyHistory(from, today)
-    .then((r) => ui.setLobbyWeekServer(r.entries))
-    .catch(() => {});
+  const shiftDate = (dateStr: string, days: number): string => {
+    const [y, m, d] = dateStr.split("-").map(Number);
+    return new Date(Date.UTC(y, m - 1, d + days)).toISOString().slice(0, 10);
+  };
+  const all: DailyHistoryEntry[] = [];
+  const fetchChunk = (to: string, depth: number): void => {
+    const from = shiftDate(to, -(DAILY_HISTORY_MAX_SPAN_DAYS - 1));
+    const clampedFrom = from < DAILY_EPOCH_DATE ? DAILY_EPOCH_DATE : from;
+    void api
+      .dailyHistory(clampedFrom, to)
+      .then((r) => {
+        all.push(...r.entries);
+        ui.setLobbyWeekServer(all);
+        // Only fetch an earlier chunk if the pilot's streak actually reaches the boundary.
+        const hitsBoundary = r.entries.some((e) => e.date === clampedFrom);
+        if (hitsBoundary && clampedFrom > DAILY_EPOCH_DATE && depth < 6) {
+          fetchChunk(shiftDate(clampedFrom, -1), depth + 1);
+        }
+      })
+      .catch(() => {});
+  };
+  fetchChunk(today, 0);
 }
 
 // --- Patrol history calendar ---
@@ -1531,20 +1575,9 @@ function monthKeyStr({ year, month }: MonthKey): string {
   return `${year}-${String(month + 1).padStart(2, "0")}`;
 }
 
-/** [earliest, latest] navigable months: never before the feature's epoch
- * (or this pilot's join date, if later and signed in), never after today. */
+/** [earliest, latest] navigable months: always reaches back to DAILY_EPOCH_DATE (2026-07-14). */
 function patrolCalendarBounds(): { min: MonthKey; max: MonthKey } {
-  const todayStr = patrolDateStr();
-  const [ty, tm] = todayStr.split("-").map(Number);
-  const epochDate =
-    api.signedIn && api.joinedAt
-      ? maxDateStr(DAILY_EPOCH_DATE, new Date(api.joinedAt).toISOString().slice(0, 10))
-      : DAILY_EPOCH_DATE;
-  const epochD = new Date(`${epochDate}T00:00:00.000Z`);
-  return {
-    min: { year: epochD.getUTCFullYear(), month: epochD.getUTCMonth() },
-    max: { year: ty, month: tm - 1 },
-  };
+  return patrolCalendarBoundsFor(patrolDateStr(), DAILY_EPOCH_DATE);
 }
 
 /** This device's local history, as a date -> log map (dayInfoFor wants
@@ -1735,6 +1768,11 @@ function beginLaunch(daily: boolean, gameMode: GameMode = "classic", training = 
     quitToMenu();
     return;
   }
+  const funnel = clientFlagsSnapshot(PREVIEW_FLAGS).funnel;
+  const hasChallenge =
+    activeChallengeTarget() !== null ||
+    loadChallengeContext(sessionStorage) !== null ||
+    arrivalChallengeCode !== null;
   let firstFlight = false;
   if (
     daily &&
@@ -1743,6 +1781,7 @@ function beginLaunch(daily: boolean, gameMode: GameMode = "classic", training = 
     !PREVIEW_ACTIVE &&
     !webArchiveDate &&
     !NATIVE_ARCHIVE &&
+    !shouldSkipFirstFlightForChallenge(funnel, hasChallenge) &&
     shouldStartFirstFlight(loadRunCount(), loadFirstFlightDone(), IS_NATIVE_PLAY)
   ) {
     firstFlight = true;
@@ -1774,11 +1813,22 @@ function beginLaunch(daily: boolean, gameMode: GameMode = "classic", training = 
     );
     return;
   }
-  if (isTouchDevice() && TiltControl.supported()) {
+  const touch = isTouchDevice();
+  const tiltSupported = TiltControl.supported();
+  if (
+    shouldShowControlModal({
+      touch,
+      tiltSupported,
+      tiltPromptSeen: controls.tiltPromptSeen,
+      funnel,
+    })
+  ) {
     ui.showModeSelect(controls.mode, (mode) => {
+      controls.tiltPromptSeen = true;
+      saveControlPrefs(controls);
       if (mode === "tilt") {
         void enableTilt().then((r) => {
-          if (r !== "ok") failTiltToStick(r); // permission denied → fly with the stick
+          if (r !== "ok") failTiltToStick(r); // permission denied -> fly with the stick
           doLaunch();
         });
       } else {
@@ -1787,6 +1837,20 @@ function beginLaunch(daily: boolean, gameMode: GameMode = "classic", training = 
       }
     });
     return;
+  }
+  if (touch && tiltSupported) {
+    if (!controls.tiltPromptSeen) {
+      controls.tiltPromptSeen = true;
+      saveControlPrefs(controls);
+    }
+    if (controls.mode === "tilt" && !input.tilt.ready) {
+      void enableTilt().then((r) => {
+        if (r !== "ok") failTiltToStick(r);
+        doLaunch();
+      });
+      return;
+    }
+    if (controls.mode !== "tilt") setStickMode();
   }
   doLaunch();
 }
@@ -2078,7 +2142,9 @@ function startRun(): void {
   ui.hideAll();
   if (runIsFirstFlight) {
     lastFirstFlightHint = firstFlightHint(0, isTouchDevice(), world.rules.overdrive !== null);
-    ui.showFirstFlightHud(() => skipFirstFlight());
+    ui.showFirstFlightHud(() => skipFirstFlight(), {
+      skippable: clientFlagsSnapshot(PREVIEW_FLAGS).funnel?.skippableFirstFlight === true,
+    });
     ui.setTutorialHint(lastFirstFlightHint);
   }
   audio.playTrack(runIsTraining ? "training" : "game");
@@ -2107,7 +2173,7 @@ function skipFirstFlight(): void {
   pendingDaily = true;
   pendingTraining = false;
   pendingFirstFlight = false;
-  doLaunch();
+  doLaunch(true);
 }
 
 function launchDailyAfterFirstFlight(): void {
@@ -2196,7 +2262,9 @@ function resume(): void {
   state = "playing";
   ui.hideAll();
   if (runIsFirstFlight) {
-    ui.showFirstFlightHud(() => skipFirstFlight());
+    ui.showFirstFlightHud(() => skipFirstFlight(), {
+      skippable: clientFlagsSnapshot(PREVIEW_FLAGS).funnel?.skippableFirstFlight === true,
+    });
     ui.setTutorialHint(lastFirstFlightHint || firstFlightHint(world.time, isTouchDevice(), world.rules.overdrive !== null));
   }
   audio.resumeMusic();
@@ -2503,7 +2571,13 @@ function showGameOverUi(): void {
     clipCapped: lastClipCapped,
     clipInbox: api.clipInbox,
     patrolDate: archivePatrolDate() ?? undefined,
-    showGoldPatrolCta: !gold && (IS_NATIVE_PLAY || goldOfferAvailable()),
+    showGoldPatrolCta: shouldShowGoldPatrolOnResult({
+      isGold: gold,
+      offerAvailable: IS_NATIVE_PLAY || goldOfferAvailable(),
+      cappedDaily,
+      isArchive: isArchiveRun(),
+      dailyAttemptsUsed: loadDailyAttempts().used,
+    }),
     showAnalyticsLink: (IS_NATIVE_PLAY || isShellHost()) && gold,
   });
   submitRun();
@@ -2516,11 +2590,13 @@ function showGameOverUi(): void {
       refunded: runRefunded,
     });
   }
+  // Do not obscure Run 3's Result screen with Patrol Complete: let the pilot
+  // read their score, rank, Share, and Fly Unranked first; Patrol Complete shows
+  // cleanly when returning to the lobby (showMenu).
   if (IS_NATIVE_PLAY) void emitNativePlayGameOver(dailyMedal?.tier ?? null);
-  else maybeShowPatrolComplete(true);
 }
 
-/** Once-per-day PATROL COMPLETE overlay. Game-over path only after a daily that spent the last attempt. */
+/** Once-per-day PATROL COMPLETE overlay (shown cleanly on the lobby after Run 3). */
 function maybeShowPatrolComplete(fromGameOver: boolean): void {
   if (!DAILY_ONLY || PREVIEW_ACTIVE || IS_NATIVE_PLAY) return;
   if (fromGameOver && (!runIsDaily || runRefunded || runIsTraining || runIsUnranked)) return;
@@ -2530,6 +2606,7 @@ function maybeShowPatrolComplete(fromGameOver: boolean): void {
     isGold: isGoldPatrol(),
     fairness: todayFairness()?.enforceForGold === true,
     unrankedOpen: unrankedDailyUnlocked(),
+    showGoldOffer: goldOfferAvailable(),
   });
 }
 
@@ -2549,10 +2626,14 @@ function renderRankResult(r: SubmitResult): void {
     // plain share), so a tap cannot go out without the link. The share never awaits in its handler.
     if (challengeAllowed()) {
       const score = lastChallengeScore;
+      const holdGuestShare =
+        api.isGuest && clientFlagsSnapshot(PREVIEW_FLAGS).funnel?.guestChallengeMint === true;
       ui.holdChallengeBack();
+      if (holdGuestShare) ui.setShareButtonsDisabled(true);
       const cap = new Promise<void>((res) => setTimeout(res, MINT_HOLD_MAX_MS));
       void Promise.race([prefetchChallengeMint(true), cap]).then(() => {
         if (state !== "gameover") return;
+        if (holdGuestShare) ui.setShareButtonsDisabled(false);
         ui.replaceChallengeBack(challengeResultFor(score, false));
       });
     }
@@ -2697,7 +2778,7 @@ window.visualViewport?.addEventListener("resize", handleResize);
 window.addEventListener("orientationchange", () => setTimeout(handleResize, 100));
 
 function isTouchDevice(): boolean {
-  return input.touchUsed || "ontouchstart" in window;
+  return input.touchUsed || isCoarsePointerDevice();
 }
 
 /** Wall-clock time (uiTime seconds) until which sim ticks are held. */
@@ -3118,6 +3199,10 @@ const SHELL_FLAGS_WAIT_MS = 1500;
 const SHELL_FORCE_WAIT_MS = 4000;
 let shellSignedOutPosted = false;
 let shellAudioArmed = false;
+let webAudioNeedsArm = false;
+let webAudioArmed = false;
+/** Raw challenge code parsed from arrival URL before api.init resolves fresh flags. */
+const arrivalChallengeCode = parseChallengePath(location.pathname, location.search);
 /** A native sign-in the web asked for (showAuth in the shell): run its follow-up once, on the same screen. */
 let pendingNativeAuth: { done: () => void; state: AppState } | null = null;
 
@@ -3178,15 +3263,33 @@ async function bootShellHost(): Promise<void> {
   if (shellState.on) showMenu();
 }
 
+function armLazyWebAudio(): void {
+  if (!webAudioNeedsArm || webAudioArmed) return;
+  webAudioArmed = true;
+  audio.unlock();
+  if (state === "menu") audio.playTrack("menu");
+}
+
+function enterSkippedGateLobby(): void {
+  state = "menu";
+  webAudioNeedsArm = true;
+  showMenu();
+}
+
 if (!IS_NATIVE_PLAY) {
   if (PHONE_LANDING) ui.showPhoneLanding();
   else if (isShellHost()) void bootShellHost();
-  else ui.showIntroGate(enterFromGate);
+  else if (shouldSkipIntroGate(clientFlagsSnapshot(PREVIEW_FLAGS).funnel, DAILY_ONLY, false)) {
+    enterSkippedGateLobby();
+  } else {
+    ui.showIntroGate(enterFromGate);
+  }
 }
 // keyboard players can enter with any key; any input after a short beat skips
 window.addEventListener("keydown", (e) => {
   if (e.repeat) return;
   if (isTypingTarget(e.target)) return; // don't hijack keys typed into a form field
+  armLazyWebAudio();
   if (state === "gate" && !PHONE_LANDING) {
     ui.clearScreens();
     enterFromGate();
@@ -3201,6 +3304,7 @@ window.addEventListener("keydown", (e) => {
 });
 window.addEventListener("pointerdown", () => {
   audio.resume();
+  armLazyWebAudio();
   if (isShellHost() && !shellAudioArmed) {
     shellAudioArmed = true;
     audio.unlock();
@@ -3217,17 +3321,16 @@ window.addEventListener("orion-open-gold-patrol-paywall", (e: Event) => {
   openGoldPatrol(asPaywallSource(raw, "wingmates"));
 });
 
-// ui.challenge arrival (/c/<code>): stash the code for this session and put the URL back to the
-// site root so refresh, PWA and /fullgame detection behave as today. Web daily only; a preview
-// session leaves the URL alone, and so does a switch that is off (nothing is stored or rewritten).
-// Runs at boot (cached flags) and again after api.init (fresh flags); the second call is a no-op
-// once the URL is the site root. The code is resolved after api.init.
+// ui.challenge arrival (/c/<code> or /?c=<code>): stash the code for this session
+// while keeping the arrival URL intact in the address bar so "Open in Safari"
+// from in-app WebViews (TikTok/IG) preserves the challenge link. The raw code is
+// captured at boot into `arrivalChallengeCode` before api.init resolves fresh
+// flags, fixing the cold-start race when cached flags do not yet have ui.challenge ON.
 function captureChallengeArrival(): void {
   if (!challengeAllowed()) return;
-  const arrival = parseChallengePath(location.pathname);
+  const arrival = arrivalChallengeCode ?? parseChallengePath(location.pathname, location.search);
   if (!arrival) return;
   storeChallengeContext(sessionStorage, arrival);
-  history.replaceState(null, "", `/${location.search}${location.hash}`);
 }
 captureChallengeArrival();
 
@@ -3236,18 +3339,25 @@ void apiInit.then(async () => {
   captureChallengeArrival();
   void loadChallengeTarget();
   const billingReturn = new URLSearchParams(location.search).get("billing");
-  if (billingReturn === "success") {
+  if (billingReturn === "success" || billingReturn === "cancel") {
     const clean = new URL(location.href);
     clean.searchParams.delete("billing");
     history.replaceState({}, "", `${clean.pathname}${clean.search}${clean.hash}`);
-    if (api.stripeBilling) {
-      try {
-        await api.syncStripeBilling();
-      } catch {
-        /* refreshAccount still runs */
+    if (billingReturn === "success") {
+      if (api.stripeBilling) {
+        try {
+          await api.syncStripeBilling();
+        } catch {
+          /* refreshAccount still runs */
+        }
       }
+      await api.refreshAccount();
+      ui.toast(
+        isGoldPatrol()
+          ? "Gold Patrol active. Welcome aboard, pilot."
+          : "Checkout complete. Your Gold Patrol status will update shortly.",
+      );
     }
-    await api.refreshAccount();
   }
   if (IS_NATIVE_PLAY) {
     const training = NATIVE_PLAY === "training";
@@ -3259,6 +3369,14 @@ void apiInit.then(async () => {
     return;
   }
   if (PHONE_LANDING) return;
+  if (
+    state === "gate" &&
+    !isShellHost() &&
+    shouldSkipIntroGate(clientFlagsSnapshot(PREVIEW_FLAGS).funnel, DAILY_ONLY, false)
+  ) {
+    enterSkippedGateLobby();
+    return;
+  }
   if (state === "menu") showMenu();
 });
 if (!IS_NATIVE_PLAY) void bootNativeShell();

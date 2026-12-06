@@ -333,6 +333,43 @@ async function pngToBase64(png: Blob | null | undefined): Promise<string | null>
   });
 }
 
+/**
+ * Build the `navigator.share` payload without duplicating `url` when `text`
+ * already includes the link (iOS Messages / WhatsApp / Slack otherwise print
+ * the URL twice).
+ */
+export function buildNavigatorShareData(
+  text: string,
+  url: string,
+  files?: File[],
+): ShareData {
+  const hasUrlInText = (url && text.includes(url)) || text.includes(SHARE_URL);
+  const data: ShareData = hasUrlInText ? { text } : { text, url };
+  if (files && files.length > 0) data.files = files;
+  return data;
+}
+
+/** Direct browser PNG download fallback (used for 9:16 Story cards when Web Share files are unsupported). */
+export function downloadSharePng(png: Blob, filename = "orion-patrol-story.png"): boolean {
+  if (typeof document === "undefined" || typeof URL === "undefined" || typeof URL.createObjectURL !== "function") {
+    return false;
+  }
+  try {
+    const href = URL.createObjectURL(png);
+    const a = document.createElement("a");
+    a.href = href;
+    a.download = filename;
+    a.style.display = "none";
+    document.body.appendChild(a);
+    a.click();
+    a.remove();
+    setTimeout(() => URL.revokeObjectURL(href), 1500);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
 export async function shareText(
   text: string,
   preferNative: boolean,
@@ -353,11 +390,8 @@ export async function shareText(
         png && typeof File !== "undefined"
           ? [new File([png], "orion-patrol.png", { type: "image/png" })]
           : undefined;
-      if (files && navigator.canShare?.({ files })) {
-        await navigator.share({ text, url, files });
-      } else {
-        await navigator.share({ text, url });
-      }
+      const canFiles = Boolean(files && navigator.canShare?.({ files }));
+      await navigator.share(buildNavigatorShareData(text, url, canFiles ? files : undefined));
       return "shared";
     } catch (e) {
       if (e instanceof DOMException && e.name === "AbortError") return "shared";
@@ -378,5 +412,9 @@ export async function sharePatrol(
 ): Promise<ShareOutcome> {
   const text = buildShareText(stats);
   const png = await renderShareCardPng(stats, format);
+  if (format === "story" && !isAppBinary() && !canShareFiles() && png) {
+    const filename = `orion-patrol-${stats.dayNumber}-story.png`;
+    if (downloadSharePng(png, filename)) return "shared";
+  }
   return shareText(text, preferNative, png, stats.challengeUrl || SHARE_URL);
 }
