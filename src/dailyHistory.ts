@@ -99,9 +99,11 @@ export function dayInfoFor(dateStr: string, opts: DayInfoOpts): DayInfo {
 
   const mutators = getMutatorsForDate(new Date(`${dateStr}T00:00:00.000Z`));
   if (dateStr === opts.today) return { date: dateStr, status: "today", mutators };
-  if (dateStr < opts.epochDate) return { date: dateStr, status: "before-launch", mutators };
-
   const { local, server, signedIn } = opts;
+  const hasPreEpochCompletion = (signedIn && !!server) || !!local?.best;
+  if (dateStr < opts.epochDate && !hasPreEpochCompletion) {
+    return { date: dateStr, status: "before-launch", mutators };
+  }
 
   if (signedIn) {
     if (server) {

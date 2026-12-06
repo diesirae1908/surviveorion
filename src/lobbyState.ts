@@ -217,15 +217,15 @@ export function fullHistoryStreak(
   const epochDate = extras.epochDate ?? "2026-07-14";
   for (const day of history) {
     if (day.date < epochDate || day.date > todayStr) continue;
-    if (day.attemptsUsed > 0 || !!day.best) flown.add(day.date);
+    if (day.best) flown.add(day.date);
   }
   if (extras.server) {
     for (const [date, entry] of extras.server) {
       if (date < epochDate || date > todayStr) continue;
-      if (entry && (entry.runs > 0 || entry.best > 0)) flown.add(date);
+      if (entry && entry.best > 0) flown.add(date);
     }
   }
-  if (todayAttempts.used > 0 || !!todayAttempts.best) flown.add(todayStr);
+  if (todayAttempts.best) flown.add(todayStr);
 
   const startOffset = flown.has(todayStr) ? 0 : -1;
   let n = 0;

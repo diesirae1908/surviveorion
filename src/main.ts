@@ -2173,7 +2173,8 @@ function skipFirstFlight(): void {
   pendingDaily = true;
   pendingTraining = false;
   pendingFirstFlight = false;
-  doLaunch(true);
+  const quick = clientFlagsSnapshot(PREVIEW_FLAGS).funnel?.skippableFirstFlight === true;
+  doLaunch(quick);
 }
 
 function launchDailyAfterFirstFlight(): void {
@@ -3264,10 +3265,17 @@ async function bootShellHost(): Promise<void> {
 }
 
 function armLazyWebAudio(): void {
-  if (!webAudioNeedsArm || webAudioArmed) return;
-  webAudioArmed = true;
-  audio.unlock();
-  if (state === "menu") audio.playTrack("menu");
+  if (!webAudioNeedsArm) return;
+  if (!webAudioArmed) {
+    webAudioArmed = true;
+    audio.unlock();
+    if (state === "menu") audio.playTrack("menu");
+  } else if (state === "menu" && !audio.isMusicPlaying()) {
+    // iOS Safari can reject HTMLAudioElement.play() on pointerdown/scroll;
+    // retry cleanly on the next click/touchend while still on the lobby.
+    audio.unlock();
+    audio.resumeMusic();
+  }
 }
 
 function enterSkippedGateLobby(): void {
@@ -3301,6 +3309,14 @@ window.addEventListener("keydown", (e) => {
   } else {
     skipDeathCinematic();
   }
+});
+window.addEventListener("click", () => {
+  audio.resume();
+  armLazyWebAudio();
+});
+window.addEventListener("touchend", () => {
+  audio.resume();
+  armLazyWebAudio();
 });
 window.addEventListener("pointerdown", () => {
   audio.resume();

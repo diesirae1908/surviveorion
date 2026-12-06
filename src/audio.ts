@@ -272,6 +272,12 @@ export class AudioSystem {
     void this.currentFileEl()?.play().catch(() => {});
   }
 
+  /** True when the active music track's audio element is currently playing. */
+  isMusicPlaying(): boolean {
+    const el = this.currentFileEl();
+    return !!el && !el.paused && !el.ended;
+  }
+
   pauseMusic(): void {
     this.currentFileEl()?.pause();
   }
