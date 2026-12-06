@@ -25,6 +25,7 @@ import http from "node:http";
 import crypto from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
+import { promisify } from "node:util";
 import { fileURLToPath } from "node:url";
 import "./env.mjs"; // loads server/.env before other modules read process.env
 import * as store from "./db.mjs";
@@ -38,6 +39,7 @@ import * as ordersLib from "./orders.mjs";
 import {
   dailyLeaderboardCombinedWithBots,
   dailyRankCombinedWithBots,
+  invalidateDailyBoard,
   nextAboveCombinedDailyWithBots,
 } from "./dailyBoard.mjs";
 import { clerkEnabled, clerkPublishableKey, verifyClerkToken, clerkUserProfile } from "./clerk.mjs";
@@ -99,33 +101,61 @@ const json = (res, status, body) => {
 const readBody = (req) =>
   new Promise((resolve, reject) => {
     let size = 0;
+    let settled = false;
     const chunks = [];
     req.on("data", (c) => {
+      if (settled) return;
       size += c.length;
-      if (size > 64 * 1024) reject(new Error("body too large"));
-      else chunks.push(c);
+      if (size > 64 * 1024) {
+        settled = true;
+        req.destroy();
+        reject(new Error("body too large"));
+      } else {
+        chunks.push(c);
+      }
     });
     req.on("end", () => {
+      if (settled) return;
+      settled = true;
       try {
         resolve(chunks.length ? JSON.parse(Buffer.concat(chunks).toString()) : {});
       } catch {
         reject(new Error("invalid json"));
       }
     });
-    req.on("error", reject);
+    req.on("error", (err) => {
+      if (settled) return;
+      settled = true;
+      reject(err);
+    });
   });
 
 const readRawBody = (req, max = 256 * 1024) =>
   new Promise((resolve, reject) => {
     let size = 0;
+    let settled = false;
     const chunks = [];
     req.on("data", (c) => {
+      if (settled) return;
       size += c.length;
-      if (size > max) reject(new Error("body too large"));
-      else chunks.push(c);
+      if (size > max) {
+        settled = true;
+        req.destroy();
+        reject(new Error("body too large"));
+      } else {
+        chunks.push(c);
+      }
     });
-    req.on("end", () => resolve(Buffer.concat(chunks)));
-    req.on("error", reject);
+    req.on("end", () => {
+      if (settled) return;
+      settled = true;
+      resolve(Buffer.concat(chunks));
+    });
+    req.on("error", (err) => {
+      if (settled) return;
+      settled = true;
+      reject(err);
+    });
   });
 
 const authUser = (req) => {
@@ -133,22 +163,28 @@ const authUser = (req) => {
   return m ? store.getSessionUser(m[1]) : null;
 };
 
+function cfSecretMatches(req) {
+  const expected = process.env.ORION_CF_ORIGIN_SECRET;
+  if (!expected) return false;
+  const given = req.headers["x-orion-cf-secret"];
+  if (typeof given !== "string") return false;
+  const a = Buffer.from(given, "utf8");
+  const b = Buffer.from(expected, "utf8");
+  return a.length === b.length && crypto.timingSafeEqual(a, b);
+}
+
 /**
- * Real client IP, spoof-resistant. Cloudflare (which fronts Render) always
- * overwrites cf-connecting-ip at its edge — unlike X-Forwarded-For (or
- * true-client-ip on non-Enterprise zones), a client can't forge it. Failing
- * that, take the RIGHTMOST X-Forwarded-For hop (appended by the proxy in
- * front of us; earlier entries are client-controlled), then the raw socket.
+ * Hardened client IP: trust cf-connecting-ip ONLY when ORION_CF_ORIGIN_SECRET
+ * is configured and matches x-orion-cf-secret (constant-time compare).
+ * Otherwise fall back safely to the raw socket remoteAddress (never trust
+ * spoofable x-forwarded-for or cf-ray on direct-origin requests).
  */
 function clientIp(req) {
-  const cf = req.headers["cf-connecting-ip"];
-  if (cf) return String(cf).trim();
-  const xff = req.headers["x-forwarded-for"];
-  if (xff) {
-    const hops = String(xff).split(",");
-    return hops[hops.length - 1].trim();
+  if (cfSecretMatches(req)) {
+    const cf = req.headers["cf-connecting-ip"];
+    if (typeof cf === "string" && cf.trim()) return cf.trim();
   }
-  return req.socket.remoteAddress ?? "?";
+  return req.socket?.remoteAddress ?? "?";
 }
 
 /**
@@ -262,26 +298,115 @@ const isAdmin = (req) => {
     crypto.timingSafeEqual(Buffer.from(given), Buffer.from(ADMIN_KEY));
 };
 
-// --- rate limiting (in-memory, per key) ---
+// --- rate limiting (in-memory, per key, auto-swept + bounded) ---
 
+const BUCKETS_MAX_SIZE = 50_000;
 const buckets = new Map();
-function rateLimit(key, maxPerMinute) {
+function rateLimit(key, maxInWindow, windowMs = 60_000) {
   const now = Date.now();
-  const bucket = buckets.get(key)?.filter((t) => now - t < 60_000) ?? [];
-  if (bucket.length >= maxPerMinute) return false;
-  bucket.push(now);
-  buckets.set(key, bucket);
+  const entry = buckets.get(key);
+  const times = entry ? entry.times.filter((t) => now - t < windowMs) : [];
+  if (times.length >= maxInWindow) {
+    if (entry) {
+      entry.times = times;
+      entry.lastSeen = now;
+      entry.windowMs = windowMs;
+    }
+    return false;
+  }
+  times.push(now);
+  if (!entry && buckets.size >= BUCKETS_MAX_SIZE) {
+    let dropped = 0;
+    for (const [k, v] of buckets) {
+      if (now - v.lastSeen >= v.windowMs || dropped < 1000) {
+        buckets.delete(k);
+        dropped++;
+      }
+      if (buckets.size < BUCKETS_MAX_SIZE) break;
+    }
+  }
+  buckets.set(key, { times, windowMs, lastSeen: now });
   return true;
+}
+
+setInterval(() => {
+  const now = Date.now();
+  for (const [k, v] of buckets) {
+    if (now - v.lastSeen >= v.windowMs) buckets.delete(k);
+  }
+}, 60_000).unref();
+
+// --- anticheat switch & run tokens (Slice 1 anti-griefing floor) ---
+
+const RUN_TOKEN_NONCE_TTL_MS = 2 * 24 * 3600 * 1000;
+
+function anticheatState() {
+  try {
+    const r = flags.resolveFlag("anticheat", patrolToday(), flags.rowsForKey("anticheat"));
+    if (!r || !r.enabled) return { on: false, params: null };
+    return { on: true, params: r.params && typeof r.params === "object" ? r.params : {} };
+  } catch {
+    return { on: false, params: null };
+  }
+}
+
+function authRateLimitOk(ip, fallbackKey, fallbackMax) {
+  const ac = anticheatState();
+  if (!ac.on) return rateLimit(`${fallbackKey}:${ip}`, fallbackMax);
+  const perMin = typeof ac.params.authPerMinIp === "number" ? ac.params.authPerMinIp : 30;
+  const perHr = typeof ac.params.authPerHourIp === "number" ? ac.params.authPerHourIp : 200;
+  return (
+    rateLimit(`auth-min:${ip}`, perMin, 60_000) &&
+    rateLimit(`auth-hr:${ip}`, perHr, 3_600_000)
+  );
+}
+
+function extractDeviceHash(body) {
+  const fromId = store.hashDeviceId(body?.deviceId);
+  if (fromId) return fromId;
+  if (typeof body?.deviceHash === "string" && /^[0-9a-f]{16}$/i.test(body.deviceHash)) {
+    return body.deviceHash.toLowerCase();
+  }
+  return "";
+}
+
+function signRunToken(payload, secret) {
+  const data = Buffer.from(JSON.stringify(payload), "utf8").toString("base64url");
+  const sig = crypto.createHmac("sha256", secret).update(data).digest("base64url");
+  return `${data}.${sig}`;
+}
+
+function verifyRunTokenSignature(token, secret) {
+  if (typeof token !== "string" || token.length < 20 || token.length > 512) return null;
+  const dot = token.indexOf(".");
+  if (dot <= 0 || dot !== token.lastIndexOf(".")) return null;
+  const data = token.slice(0, dot);
+  const sig = token.slice(dot + 1);
+  const expected = crypto.createHmac("sha256", secret).update(data).digest("base64url");
+  const a = Buffer.from(sig, "utf8");
+  const b = Buffer.from(expected, "utf8");
+  if (a.length !== b.length || !crypto.timingSafeEqual(a, b)) return null;
+  try {
+    const parsed = JSON.parse(Buffer.from(data, "base64url").toString("utf8"));
+    if (!parsed || typeof parsed !== "object") return null;
+    if (typeof parsed.d !== "string" || typeof parsed.t !== "number" || !Number.isFinite(parsed.t)) return null;
+    if (typeof parsed.n !== "string" || !/^[0-9a-f]{32}$/.test(parsed.n)) return null;
+    if (typeof parsed.dh !== "string") return null;
+    return parsed;
+  } catch {
+    return null;
+  }
 }
 
 // --- auth primitives ---
 
-// scrypt work scales with input size — cap passwords so a huge one can't
+// scrypt work scales with input size: cap passwords so a huge one can't
 // stall the event loop. Anything longer than this is rejected up front.
 const MAX_PASSWORD_LENGTH = 200;
 
-const hashPassword = (password, salt) =>
-  crypto.scryptSync(password, salt, 32).toString("hex");
+const scryptAsync = promisify(crypto.scrypt);
+const hashPassword = async (password, salt) =>
+  (await scryptAsync(password, salt, 32)).toString("hex");
 
 /**
  * Guest device secrets: a 256-bit random value handed out once at guest
@@ -364,9 +489,17 @@ function readIndexHtml() {
   }
 }
 
-/** GET/HEAD /c/<code>. Never 404s or 429s a human: any miss serves the plain page. */
+/** GET/HEAD /c/<code>. Rate-limited cleanly (429) so floods cannot trigger unthrottled static reads. */
 function serveChallengePage(req, res, rawCode) {
-  const og = challenge.challengeOgFor({ ...challengeDeps(), rawCode, ip: clientIp(req) });
+  const ip = clientIp(req);
+  if (!rateLimit(`challenge-page:${ip}`, challenge.OG_RATE_MAX)) {
+    if (req.method === "HEAD") {
+      res.writeHead(429);
+      return res.end();
+    }
+    return json(res, 429, { error: "slow down" });
+  }
+  const og = challenge.challengeOgFor({ ...challengeDeps(), rawCode, ip });
   const html = og ? readIndexHtml() : null;
   if (!og || html === null) return serveStatic(req, res, "/", DIST);
   const body = Buffer.from(challenge.withOgBlock(html, challenge.challengeOgBlock(og)), "utf8");
@@ -587,24 +720,72 @@ const arenaCode = () => {
   return Array.from(crypto.randomBytes(6), (b) => chars[b % chars.length]).join("");
 };
 
+// --- cached /api/config payload (invalidated on admin flag write or day rollover) ---
+
+let configCache = null; // { today, flagGen, dataVersion, buf }
+function invalidateConfigCache() {
+  configCache = null;
+}
+
+function getConfigBuffer() {
+  const today = patrolToday();
+  const flagGen = store.getFlagVersionsGen();
+  const dataVersion = store.getDbDataVersion();
+  if (
+    configCache &&
+    configCache.today === today &&
+    configCache.flagGen === flagGen &&
+    configCache.dataVersion === dataVersion
+  ) {
+    return configCache.buf;
+  }
+  const payload = {
+    googleClientId: GOOGLE_CLIENT_ID,
+    googleIosClientId: GOOGLE_IOS_CLIENT_ID,
+    clerkPublishableKey: clerkPublishableKey(),
+    billing: billingPublicConfig(),
+    // Switch registry; a failure here must never break the boot path.
+    features: (() => {
+      try {
+        return flags.getFlagsSnapshot(today);
+      } catch {
+        return null;
+      }
+    })(),
+  };
+  const buf = Buffer.from(JSON.stringify(payload), "utf8");
+  configCache = { today, flagGen, dataVersion, buf };
+  return buf;
+}
+
 // --- routes ---
 
 const routes = {
   "GET /api/config": (req, res) => {
-    json(res, 200, {
-      googleClientId: GOOGLE_CLIENT_ID,
-      googleIosClientId: GOOGLE_IOS_CLIENT_ID,
-      clerkPublishableKey: clerkPublishableKey(),
-      billing: billingPublicConfig(),
-      // Switch registry; a failure here must never break the boot path.
-      features: (() => {
-        try {
-          return flags.publicFeatures(patrolToday());
-        } catch {
-          return null;
-        }
-      })(),
+    const buf = getConfigBuffer();
+    res.writeHead(200, {
+      "Content-Type": "application/json",
+      "Content-Length": buf.length,
     });
+    res.end(buf);
+  },
+
+  // Mint a short-lived HMAC-signed run token on run launch (never blocks
+  // launch client-side; returns { token: null } when ORION_RUN_SECRET is unset).
+  "POST /api/run-token": async (req, res) => {
+    if (!rateLimit(`run-token:${clientIp(req)}`, 60)) {
+      return json(res, 429, { error: "slow down" });
+    }
+    const secret = process.env.ORION_RUN_SECRET || "";
+    if (!secret) return json(res, 200, { token: null });
+    const body = await readBody(req);
+    const payload = {
+      dh: extractDeviceHash(body),
+      d: patrolToday(),
+      t: Date.now(),
+      n: crypto.randomBytes(16).toString("hex"),
+    };
+    json(res, 200, { token: signRunToken(payload, secret) });
   },
 
   "GET /api/billing/config": (req, res) => {
@@ -612,7 +793,7 @@ const routes = {
   },
 
   "POST /api/auth/register": async (req, res) => {
-    if (!rateLimit(`reg:${clientIp(req)}`, 10)) return json(res, 429, { error: "slow down" });
+    if (!authRateLimitOk(clientIp(req), "reg", 10)) return json(res, 429, { error: "slow down" });
     const { callsign, password, country = "" } = await readBody(req);
     if (typeof callsign !== "string" || !CALLSIGN_RE.test(callsign.trim()))
       return json(res, 400, { error: "callsign must be 3-20 letters, digits, - or _" });
@@ -625,27 +806,36 @@ const routes = {
       return json(res, 409, { error: "callsign already taken" });
 
     const salt = crypto.randomBytes(16).toString("hex");
-    const user = store.createUser({
-      callsign: callsign.trim(),
-      passSalt: salt,
-      passHash: hashPassword(password, salt),
-      country,
-    });
+    const passHash = await hashPassword(password, salt);
+    let user;
+    try {
+      user = store.createUser({
+        callsign: callsign.trim(),
+        passSalt: salt,
+        passHash,
+        country,
+      });
+    } catch (e) {
+      if (String(e?.message ?? "").includes("UNIQUE")) {
+        return json(res, 409, { error: "callsign already taken" });
+      }
+      throw e;
+    }
     json(res, 200, { token: issueSession(user.id), user: publicUser(user) });
   },
 
   // Quick save from the game-over screen: a name is enough to get on the
-  // boards. Creates a real (passwordless) account — the device stays signed
+  // boards. Creates a real (passwordless) account: the device stays signed
   // in, and a password can be added later from the profile screen.
   // Guest accounts are DEVICE-LOCKED: creation hands the client a random
   // secret (kept in localStorage), and reclaiming an existing guest callsign
-  // requires that secret — a stranger typing the same name gets a 409, not
+  // requires that secret: a stranger typing the same name gets a 409, not
   // that pilot's session. Pre-lock guests (no stored hash) bind a secret
   // only when the request carries a valid session for that same user id.
   // Names protected by a password, Google, or Clerk stay locked to their
   // owner as before.
   "POST /api/auth/guest": async (req, res, user) => {
-    if (!rateLimit(`guest:${clientIp(req)}`, 10)) return json(res, 429, { error: "slow down" });
+    if (!authRateLimitOk(clientIp(req), "guest", 10)) return json(res, 429, { error: "slow down" });
     const { callsign, country = "", guestSecret } = await readBody(req);
     if (typeof callsign !== "string" || !CALLSIGN_RE.test(callsign.trim()))
       return json(res, 400, { error: "callsign must be 3-20 letters, digits, - or _" });
@@ -707,7 +897,7 @@ const routes = {
     const user = typeof callsign === "string" ? store.getUserByCallsign(callsign.trim()) : null;
     if (!user?.pass_hash || typeof password !== "string" || password.length > MAX_PASSWORD_LENGTH)
       return json(res, 401, { error: "unknown callsign or wrong password" });
-    const hash = hashPassword(password, user.pass_salt);
+    const hash = await hashPassword(password, user.pass_salt);
     if (!crypto.timingSafeEqual(Buffer.from(hash), Buffer.from(user.pass_hash)))
       return json(res, 401, { error: "unknown callsign or wrong password" });
     json(res, 200, { token: issueSession(user.id), user: publicUser(user) });
@@ -980,7 +1170,7 @@ const routes = {
       if (typeof password !== "string" || password.length < 6 || password.length > MAX_PASSWORD_LENGTH)
         return json(res, 400, { error: "password must be 6-200 characters" });
       patch.passSalt = crypto.randomBytes(16).toString("hex");
-      patch.passHash = hashPassword(password, patch.passSalt);
+      patch.passHash = await hashPassword(password, patch.passSalt);
     }
     if (cosmetics !== undefined) store.setUserCosmetics(user.id, { trail: trailToSave });
     json(res, 200, {
@@ -1002,7 +1192,7 @@ const routes = {
     if (!user) return json(res, 401, { error: "not signed in" });
     if (!rateLimit(`score:${user.id}`, 6)) return json(res, 429, { error: "too many submissions" });
     const body = await readBody(req);
-    // Daily Patrol is always Classic — the server enforces it.
+    // Daily Patrol is always Classic: the server enforces it.
     const gameMode = body.daily === true ? "classic" : bodyGameMode(body);
     const run = {
       score: body.score,
@@ -1012,87 +1202,166 @@ const routes = {
       mode: boardMode(body),
       gameMode,
     };
-    // Graze ceilings follow the Daily's actual mutators (GRAZE PROTOCOL pays 8x).
-    // Date permissions are enforced right after; this only loosens the ceiling.
+    // Graze and kill-rate ceilings follow the Daily's actual mutators.
+    // Date permissions are enforced right after; this only scales ceilings.
     run.mutatorNames = body.daily === true ? scheduledMutatorNames(body.dailyDate) : null;
     const err = validateRun(run);
     delete run.mutatorNames;
     if (err) return json(res, 422, { error: err });
 
+    const today = patrolToday();
+    const ac = anticheatState();
+    const now = Date.now();
+    if (ac.on && body.daily === true) {
+      const maxSec = typeof ac.params.maxRankedSeconds === "number" ? ac.params.maxRankedSeconds : 1200;
+      if (run.timeSurvived > maxSec) return json(res, 422, { error: "run too long" });
+    }
+
+    // Run-token verification when anticheat + runToken + ORION_RUN_SECRET are active.
+    let verified = null;
+    let tokenNonce = null;
+    const runSecret = process.env.ORION_RUN_SECRET || "";
+    if (ac.on && ac.params.runToken === true && runSecret) {
+      const rawToken = body.runToken;
+      if (rawToken !== undefined && rawToken !== null && rawToken !== "" && typeof rawToken !== "string") {
+        return json(res, 422, { error: "invalid run token" });
+      }
+      const hasToken = typeof rawToken === "string" && rawToken.length > 0;
+      if (hasToken) {
+        const parsed = verifyRunTokenSignature(rawToken, runSecret);
+        if (!parsed) return json(res, 422, { error: "invalid run token" });
+        const yesterday = shiftYmd(today, -1);
+        if (parsed.d !== today && parsed.d !== yesterday) {
+          return json(res, 422, { error: "run token expired" });
+        }
+        const reqDeviceHash = extractDeviceHash(body);
+        if (parsed.dh && parsed.dh !== reqDeviceHash) {
+          return json(res, 422, { error: "run token device mismatch" });
+        }
+        const minRatio = typeof ac.params.minWallClockRatio === "number" ? ac.params.minWallClockRatio : 0.85;
+        const elapsedSec = (now - parsed.t) / 1000;
+        if (elapsedSec < run.timeSurvived * minRatio) {
+          return json(res, 422, { error: "invalid run timing" });
+        }
+        verified = 1;
+        tokenNonce = parsed.n;
+      } else {
+        // Legacy clients (e.g. iOS 1.1) or failed background token fetch: never
+        // decided by spoofable platform === "ios". Governed strictly by switch params.
+        if (ac.params.allowLegacyTokenless !== true) {
+          return json(res, 422, { error: "run token required" });
+        }
+        const maxUnverified =
+          typeof ac.params.tokenlessMaxScore === "number" ? ac.params.tokenlessMaxScore : 250000;
+        if (run.score > maxUnverified) {
+          return json(res, 422, { error: "score exceeds unverified ceiling" });
+        }
+        verified = 0;
+      }
+    }
+
     // Daily Patrol: today is always stampable. Past-day full scores need
     // Gold Patrol (premium/admin). Future/rehearsal dates need Crew.
-    const dated = resolveDailySubmit(body, user, patrolToday());
+    const dated = resolveDailySubmit(body, user, today);
     if (dated.error) return json(res, dated.error.status, dated.error);
     const dailyDate = dated.dailyDate;
-    // The 3-attempts-per-day budget is enforced HERE for free pilots, not just
-    // in the client's localStorage — a forged client can't flood the daily board.
-    // Gold Patrol / admin skip the cap (unlimited Daily runs today). Refunded
-    // <15s deaths never submit as daily, so legit free players can't hit this.
-    if (dailyDate && dailyAttemptBlocked(user, store.countDailyScores(user.id, dailyDate), DAILY_MAX_ATTEMPTS))
-      return json(res, 429, { error: "daily attempt limit reached, next patrol at midnight Pacific" });
 
     const ruleset = bodyRuleset(body);
     const mutator = bodyMutator(body);
-    store.insertScore(user.id, { ...run, dailyDate, ruleset, mutator });
-    // Daily Orders: today's daily only (never archive, Classic, or anonymous),
-    // credited from the validated fields above. The score is never affected.
-    let ordersResult;
-    if (body.daily === true && dailyDate && dailyDate === patrolToday()) {
-      try {
-        ordersResult = creditOrders({
-          user,
-          body,
-          run,
-          dailyDate,
-          filedBefore: store.countDailyScores(user.id, dailyDate) - 1,
-        });
-      } catch (e) {
-        console.error("orders credit failed:", e?.message ?? e);
+    const deviceHash = bodyDeviceHash(body);
+    const runIndex = bodyRunIndex(body);
+    const platform = cleanPlatform(body.platform);
+    const odHot = bodyOdCount(body.odHot);
+    const odFires = bodyOdCount(body.odFires);
+
+    const txResult = store.withTransaction(() => {
+      // Server-enforced 3-attempts-per-day budget for free pilots. Count max of
+      // filed scores and daily_attempt_ledger so DELETE /api/me + recreate same
+      // callsign cannot reset attempts on the same day.
+      let filedBefore = 0;
+      if (dailyDate) {
+        const filedScores = store.countDailyScores(user.id, dailyDate);
+        const ledgerCount = store.getDailyAttemptLedgerCount(user.callsign, dailyDate, now);
+        filedBefore = Math.max(filedScores, ledgerCount);
+        if (dailyAttemptBlocked(user, filedBefore, DAILY_MAX_ATTEMPTS)) {
+          return {
+            errorStatus: 429,
+            errorBody: { error: "daily attempt limit reached, next patrol at midnight Pacific" },
+          };
+        }
       }
-    }
-    store.insertRun(user.id, {
-      ...run,
-      platform: cleanPlatform(body.platform),
-      deviceHash: bodyDeviceHash(body),
-      runIndex: bodyRunIndex(body),
-      ruleset,
-      mutator,
-      odHot: bodyOdCount(body.odHot),
-      odFires: bodyOdCount(body.odFires),
+
+      if (tokenNonce) {
+        if (!store.consumeRunTokenNonce(tokenNonce, now + RUN_TOKEN_NONCE_TTL_MS)) {
+          return { errorStatus: 422, errorBody: { error: "run token already used" } };
+        }
+      }
+
+      store.insertScore(user.id, { ...run, dailyDate, ruleset, mutator, verified });
+      if (dailyDate) store.bumpDailyAttemptLedger(user.callsign, dailyDate, now);
+
+      // Daily Orders: today's daily only (never archive, Classic, or anonymous),
+      // credited from the validated fields above. The score is never affected.
+      let ordersResult;
+      if (body.daily === true && dailyDate && dailyDate === today) {
+        try {
+          ordersResult = creditOrders({
+            user,
+            body,
+            run,
+            dailyDate,
+            filedBefore,
+          });
+        } catch (e) {
+          console.error("orders credit failed:", e?.message ?? e);
+        }
+      }
+
+      store.insertRun(user.id, {
+        ...run,
+        platform,
+        deviceHash,
+        runIndex,
+        ruleset,
+        mutator,
+        odHot,
+        odFires,
+      });
+
+      // Skip all-time full-history worldRank scan on Daily Patrol submissions.
+      const worldRank = dailyDate ? null : store.rankOf(user.id, { mode: run.mode, gameMode });
+      const career = store.userCareer(user.id);
+      const newBadges = qualifyingBadges(run, career, worldRank).filter((id) =>
+        store.awardBadge(user.id, id),
+      );
+      const best = store.getUserBest(user.id, run.mode, gameMode);
+      return { errorStatus: 0, worldRank, newBadges, ordersResult, best };
     });
 
-    const worldRank = store.rankOf(user.id, { mode: run.mode, gameMode });
-    // badge sweep: qualifying badges the pilot doesn't have yet
-    const career = store.userCareer(user.id);
-    const newBadges = qualifyingBadges(run, career, worldRank).filter((id) =>
-      store.awardBadge(user.id, id),
-    );
+    if (txResult.errorStatus) return json(res, txResult.errorStatus, txResult.errorBody);
 
-    // Daily Patrol's rank and gap-to-goal target are the COMBINED daily
-    // board (every device merged, same ranking TODAY'S BOARD and the lobby
-    // hint use), not the per-device daily rank, and not the world all-time
-    // board. Fixes a 2026-08-18 bug where a desktop pilot's game-over screen
-    // chased their own device's daily-leader/world-leader, a different (and
-    // lower) score than the actual combined-board leader. Classic and Iron
-    // Rain (dailyDate is null for both) are untouched: they keep the world
-    // all-time board below, per-device as before.
+    if (dailyDate) invalidateDailyBoard(dailyDate);
+    const { worldRank, newBadges, ordersResult, best } = txResult;
+    const dailyRankInfo = dailyDate ? dailyRankCombinedWithBots(user.id, dailyDate, now) : null;
+
+    // Daily Patrol returns combined daily rank and skips all-time worldRank /
+    // countryRank scans; non-daily Classic and Iron Rain keep all-time ranks.
     json(res, 200, {
-      best: store.getUserBest(user.id, run.mode, gameMode),
+      best,
       worldRank,
-      countryRank: user.country
-        ? store.rankOf(user.id, { country: user.country, mode: run.mode, gameMode })
-        : null,
-      dailyRank: dailyDate
-        ? (dailyRankCombinedWithBots(user.id, dailyDate)?.rank ?? null)
-        : null,
+      countryRank:
+        !dailyDate && user.country
+          ? store.rankOf(user.id, { country: user.country, mode: run.mode, gameMode })
+          : null,
+      dailyRank: dailyRankInfo?.rank ?? null,
       nextAbove: sanitizeEntry(
         dailyDate
-          ? nextAboveCombinedDailyWithBots(user.id, dailyDate)
+          ? nextAboveCombinedDailyWithBots(user.id, dailyDate, now, dailyRankInfo?.best ?? null)
           : store.nextAbove(user.id, run.mode, gameMode),
       ),
       nextWingmate: sanitizeEntry(
         dailyDate
-          ? store.nextWingmateAboveCombinedDaily(user.id, dailyDate)
+          ? store.nextWingmateAboveCombinedDaily(user.id, dailyDate, dailyRankInfo?.best ?? null)
           : store.nextWingmateAbove(user.id, run.mode, gameMode),
       ),
       newBadges,
@@ -1101,7 +1370,7 @@ const routes = {
   },
 
   // Anonymous visit beacon (one per browser session, fired at boot): powers
-  // the Traffic section on /admin. First-party and cookie-less — the IP is
+  // the Traffic section on /admin. First-party and cookie-less: the IP is
   // stored only as a truncated hash for unique-visitor counting. Country
   // comes from Cloudflare's cf-ipcountry edge header when present, falling
   // back to the client's locale/timezone guess.
@@ -1116,15 +1385,17 @@ const routes = {
     try {
       if (typeof body.ref === "string" && body.ref) ref = new URL(body.ref).hostname.slice(0, 100);
     } catch {
-      // unparsable referrer — drop it
+      // unparsable referrer: drop it
     }
-    store.addVisit({
-      ipHash: crypto.createHash("sha256").update(ip).digest("hex").slice(0, 16),
-      country: /^[A-Z]{2}$/.test(headerCountry) ? headerCountry : clientCountry,
-      ref,
-      path: body.path === "fullgame" ? "fullgame" : "daily",
-      platform: cleanPlatform(body.platform),
-      deviceHash: bodyDeviceHash(body),
+    store.withTransaction(() => {
+      store.addVisit({
+        ipHash: crypto.createHash("sha256").update(ip).digest("hex").slice(0, 16),
+        country: /^[A-Z]{2}$/.test(headerCountry) ? headerCountry : clientCountry,
+        ref,
+        path: body.path === "fullgame" ? "fullgame" : "daily",
+        platform: cleanPlatform(body.platform),
+        deviceHash: bodyDeviceHash(body),
+      });
     });
     json(res, 200, { ok: true });
   },
@@ -1158,7 +1429,7 @@ const routes = {
   },
 
   // Anonymous run telemetry (signed-in runs are logged via POST /api/scores).
-  // Analytics only — never touches the leaderboards.
+  // Analytics only: never touches the leaderboards.
   "POST /api/runs": async (req, res) => {
     if (!rateLimit(`runs:${clientIp(req)}`, 10)) return json(res, 429, { error: "slow down" });
     const body = await readBody(req);
@@ -1172,15 +1443,17 @@ const routes = {
     };
     const err = validateRun(run);
     if (err) return json(res, 422, { error: err });
-    store.insertRun(null, {
-      ...run,
-      platform: cleanPlatform(body.platform),
-      deviceHash: bodyDeviceHash(body),
-      runIndex: bodyRunIndex(body),
-      ruleset: bodyRuleset(body),
-      mutator: bodyMutator(body),
-      odHot: bodyOdCount(body.odHot),
-      odFires: bodyOdCount(body.odFires),
+    store.withTransaction(() => {
+      store.insertRun(null, {
+        ...run,
+        platform: cleanPlatform(body.platform),
+        deviceHash: bodyDeviceHash(body),
+        runIndex: bodyRunIndex(body),
+        ruleset: bodyRuleset(body),
+        mutator: bodyMutator(body),
+        odHot: bodyOdCount(body.odHot),
+        odFires: bodyOdCount(body.odFires),
+      });
     });
     json(res, 200, { ok: true });
   },
@@ -1499,6 +1772,8 @@ const routes = {
     const body = await readBody(req);
     try {
       const row = flags.addFlagVersion({ ...body, actor: "admin" }, patrolToday());
+      flags.invalidateFlagsCache();
+      invalidateConfigCache();
       json(res, 200, { ok: true, row });
     } catch (e) {
       json(res, 400, { error: e?.message ?? "bad request" });
@@ -1544,9 +1819,10 @@ const routes = {
   },
 };
 
-// GET /api/players/:callsign — public pilot profile (stats + badges).
+// GET /api/players/:callsign: public pilot profile (stats + badges).
 // When the viewer is signed in, includes their friendship with this pilot.
 function playerProfile(req, res, user, callsign) {
+  if (!rateLimit(`player:${clientIp(req)}`, 30)) return json(res, 429, { error: "slow down" });
   const target = store.getUserByCallsign(callsign);
   if (!target) return json(res, 404, { error: "pilot not found" });
   // A masked (blocked legacy) callsign cannot be looked up by its original
@@ -1704,11 +1980,18 @@ const server = http.createServer(async (req, res) => {
     }
     const chEvent = /^\/api\/challenge\/([^/]+)\/event$/.exec(url.pathname);
     if (req.method === "POST" && chEvent) {
+      const ac = anticheatState();
+      const dayCapPerCodeEvent = ac.on
+        ? (typeof ac.params.challengeEventCapPerIpDay === "number"
+            ? ac.params.challengeEventCapPerIpDay
+            : 20)
+        : null;
       const r = challenge.handleEvent({
         ...challengeDeps(),
         rawCode: chEvent[1],
         body: await readBody(req),
         ip: clientIp(req),
+        dayCapPerCodeEvent,
       });
       return json(res, r.status, r.json);
     }
@@ -1725,14 +2008,21 @@ const server = http.createServer(async (req, res) => {
     }
     json(res, 404, { error: "not found" });
   } catch (e) {
-    json(res, 400, { error: e?.message ?? "bad request" });
+    if (!res.writableEnded && !res.destroyed) {
+      json(res, 400, { error: e?.message ?? "bad request" });
+    }
   }
 });
 
-// Expired sessions are invisible to reads but still take up rows — sweep
-// them on boot and once a day so the table doesn't grow forever.
-store.purgeExpiredSessions();
-setInterval(() => store.purgeExpiredSessions(), 24 * 3600 * 1000).unref();
+// Expired sessions, run-token nonces, and daily attempt ledger rows are swept
+// on boot and once a day (Apple deletion privacy compliance + table hygiene).
+function runDailyPurge() {
+  store.purgeExpiredSessions();
+  store.purgeExpiredRunTokenNonces();
+  store.purgeExpiredDailyAttemptLedger();
+}
+runDailyPurge();
+setInterval(runDailyPurge, 24 * 3600 * 1000).unref();
 
 server.listen(PORT, () => {
   console.log(`Orion server on http://localhost:${PORT}`);

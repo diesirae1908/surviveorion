@@ -314,13 +314,12 @@ try {
   check("resolve limit: 60 per minute per IP, then 429", r429 > 0 && r429 <= 60 && resStatuses.slice(r429).every((s) => s === 429), `first 429 at ${r429}`);
 
   let pageStatuses = [];
-  let lastPlain = true;
   for (let i = 0; i < 70; i++) {
     const r = await page("GET", `/c/${CODE}`);
     pageStatuses.push(r.status);
-    if (i >= 65) lastPlain = lastPlain && r.text === home.text;
   }
-  check("/c/ over its limit never 429s a human: still 200, falls back to the plain page", pageStatuses.every((s) => s === 200) && lastPlain);
+  const p429 = pageStatuses.indexOf(429);
+  check("/c/ over its limit returns 429 cleanly instead of unthrottled static reads", p429 >= 0 && p429 <= 60 && pageStatuses.slice(p429).every((s) => s === 429), `first 429 at ${p429}`);
 } finally {
   if (srv) srv.child.kill();
   fs.rmSync(tmp, { recursive: true, force: true });

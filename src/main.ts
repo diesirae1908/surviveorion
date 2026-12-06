@@ -779,6 +779,9 @@ let lastFirstFlightHint = "";
 let cachedCombinedDaily: { callsign: string; score: number }[] | null = null;
 /** Daily death inside the free-death window: the attempt was returned. */
 let runRefunded = false;
+/** Server-signed run token requested asynchronously on run launch (never blocks start). */
+let activeRunToken: string | null = null;
+let activeRunTokenSeq = 0;
 /** Opt-in local recording of the run in progress (see recorder.ts), if any. */
 let activeRecording: RecordingHandle | null = null;
 /** CREW recording mode: tab capture that keeps running through menus / game over. */
@@ -1911,6 +1914,13 @@ function startRun(): void {
   // counts) — a preview run is sandboxed from the budget entirely
   if (DAILY_ONLY && runIsDaily && !PREVIEW_ACTIVE && !isArchiveRun()) useDailyAttempt();
   runRefunded = false;
+  activeRunToken = null;
+  const tokenSeq = ++activeRunTokenSeq;
+  if (!runIsTraining && !runIsFirstFlight && !PREVIEW_ACTIVE && api.online) {
+    void api.requestRunToken().then((tok) => {
+      if (activeRunTokenSeq === tokenSeq) activeRunToken = tok;
+    });
+  }
   // PBs are per game mode — the NEW RECORD beat compares like-for-like
   bestScore = loadBestScore(runGameMode);
   bestTime = loadBestTime(runGameMode);
@@ -2491,6 +2501,7 @@ function submitRun(): void {
     odHot: world.overdrive.hotCount,
     odFires: world.overdrive.fires,
     orderStats: orders.runStats() ?? undefined,
+    runToken: activeRunToken ?? undefined,
   };
   if (!api.signedIn) {
     void api.logRun(run).catch(() => {}); // analytics only, fire-and-forget

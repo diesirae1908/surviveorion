@@ -30,11 +30,8 @@ import {
 } from "../src/overdrive";
 import { activatePower, detonateShield, ionConeRadius, spawnBlast, thunderRayWidth } from "../src/powers";
 import type { World } from "../src/types";
-import { validateRun } from "../server/validate.mjs";
+import { killRateLimit, validateRun } from "../server/validate.mjs";
 import registry from "../server/flags-registry.json";
-
-/** Mirrors server/validate.mjs MAX_KILLS_PER_SEC (not exported there; validate.mjs stays untouched). */
-const MAX_KILLS_PER_SEC = 20;
 
 let failures = 0;
 function check(name: string, ok: boolean, detail = ""): void {
@@ -1091,7 +1088,8 @@ if (!process.env.OD_SKIP_OBSERVER) {
     }
     if (offHead >= 1.1) {
       // the bot itself is not over the cap with the switch OFF, so the cap is ours to hold
-      if (bReal.kills > bReal.time * MAX_KILLS_PER_SEC) boundsFail.push(`${s.label} kills ${bReal.kills} > ${(bReal.time * MAX_KILLS_PER_SEC).toFixed(0)}`);
+      const killCap = killRateLimit(s.names.length ? s.names : null);
+      if (bReal.kills > bReal.time * killCap) boundsFail.push(`${s.label} kills ${bReal.kills} > ${(bReal.time * killCap).toFixed(0)}`);
       if (bHead < 1.1) boundsFail.push(`${s.label} headroom x${bHead.toFixed(2)}`);
       if (bAvg > bMaxAvg) {
         bMaxAvg = bAvg;
@@ -1121,8 +1119,8 @@ if (!process.env.OD_SKIP_OBSERVER) {
   check("observer stress: Overdrive adds at most 35% average kills/s over OFF (same seed, pinned Math.random)", stressRegress.length === 0, stressRegress.join(", "));
   check("observer realistic cadence: ON average kills/s at most 1.10x OFF (+0.01 run noise)", realRate.length === 0, realRate.join(", "));
   check("observer realistic cadence: ON stays valid with 10% headroom wherever OFF does", realRegress.length === 0, realRegress.join(", "));
-  check("observer exempt list is pinned (a new set cannot be skipped silently)", bSkipped.join(",") === "sunday-3:the-flood+demolition-day", bSkipped.join(","));
-  check("observer upper bounds: realistic kills <= time * MAX_KILLS_PER_SEC and validateRun passes with 10% score headroom, wherever OFF does", boundsFail.length === 0, boundsFail.join(", "));
+  check("observer exempt list is pinned (zero exempt sets now that THE FLOOD + DEMOLITION DAY scales cleanly)", bSkipped.length === 0, bSkipped.join(","));
+  check("observer upper bounds: realistic kills <= time * killRateLimit and validateRun passes with 10% score headroom, wherever OFF does", boundsFail.length === 0, boundsFail.join(", "));
 }
 
 

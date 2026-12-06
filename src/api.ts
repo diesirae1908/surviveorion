@@ -606,6 +606,27 @@ export class Api {
     if (patch.password !== undefined) this.hasPassword = true;
   }
 
+  /**
+   * Request a server-signed run token asynchronously at run launch. Never
+   * throws and never blocks launch; returns null offline or when unconfigured.
+   */
+  async requestRunToken(deviceHash?: string | null): Promise<string | null> {
+    if (!this.online) return null;
+    try {
+      const raw = deviceHash ?? loadDeviceId();
+      const body =
+        raw && /^[0-9a-f]{16}$/i.test(raw)
+          ? { deviceHash: raw }
+          : raw
+            ? { deviceId: raw }
+            : {};
+      const r = await this.request<{ token: string | null }>("POST", "/api/run-token", body);
+      return typeof r.token === "string" && r.token.length > 0 ? r.token : null;
+    } catch {
+      return null;
+    }
+  }
+
   submitScore(run: {
     score: number;
     timeSurvived: number;
@@ -627,6 +648,8 @@ export class Api {
     odFires?: number;
     /** Run-side counters the server may use to credit Daily Orders (WS-O1). Ignored by older servers. */
     orderStats?: { grazes: number };
+    /** Server-signed run token requested asynchronously on run launch. */
+    runToken?: string;
   }): Promise<SubmitResult> {
     return this.request<SubmitResult>("POST", "/api/scores", {
       ...run,

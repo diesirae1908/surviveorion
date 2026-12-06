@@ -12,6 +12,8 @@ export const STATIC_MIME = {
   ".png": "image/png",
   ".svg": "image/svg+xml",
   ".json": "application/json",
+  ".webmanifest": "application/manifest+json",
+  ".ttf": "font/ttf",
 };
 
 export function isStaticMethod(method) {
@@ -51,7 +53,6 @@ export function serveStatic(req, res, pathname, dist) {
   res.writeHead(200, {
     "Content-Type": STATIC_MIME[ext] ?? "application/octet-stream",
     "Content-Length": stat.size,
-    "Accept-Ranges": "bytes",
     "Cache-Control": cacheControl,
     "Last-Modified": lastModified,
   });

@@ -352,11 +352,17 @@ function botScore(rng) {
   return Math.floor(300000 + rng() * 30000);
 }
 
+const BOT_CACHE_MAX = 14;
+const botCache = new Map();
+
 /**
  * All bots scheduled for a patrol day (including not-yet-arrived). Each bot
  * carries `_submitAt` for merge tie-breaks and time-gating at read time.
+ * Cached per patrol date in a bounded Map (last 14 dates).
  */
 export function allDailyBotsForDate(dailyDate) {
+  const cached = botCache.get(dailyDate);
+  if (cached) return cached;
   const count = dailyBotCount(dailyDate);
   const dayStart = patrolDayStartMs(dailyDate);
   const daySpan = 86_400_000;
@@ -382,6 +388,11 @@ export function allDailyBotsForDate(dailyDate) {
       _submitAt: submitAt,
     });
   }
+  if (botCache.size >= BOT_CACHE_MAX) {
+    const oldest = botCache.keys().next().value;
+    botCache.delete(oldest);
+  }
+  botCache.set(dailyDate, bots);
   return bots;
 }
 
