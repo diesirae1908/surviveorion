@@ -786,6 +786,14 @@ try {
       mintCh.status === 200 && evStatuses.slice(0, 5).every((s) => s === 200) && evStatuses[5] === 429,
       evStatuses.join(","),
     );
+
+    // Oversized JSON body returns clean HTTP 413 instead of ECONNRESET
+    const huge = await fetch(`${srv.origin}/api/visit`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ pad: "x".repeat(70 * 1024) }),
+    });
+    check("oversized body returns clean HTTP 413", huge.status === 413, `status=${huge.status}`);
   }
 } catch (e) {
   check("live server suite completed without error", false, `${e?.stack ?? e} cause=${e?.cause?.stack ?? e?.cause ?? ""} stderr=${srv?.getStderr() ?? ""}`);

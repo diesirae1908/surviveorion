@@ -548,15 +548,18 @@ export const getUserByAppleSub = (sub) =>
   db.prepare(`SELECT * FROM users WHERE apple_sub = ?`).get(sub);
 
 export function updateUser(id, { callsign, country, passSalt, passHash }) {
+  let publicChanged = false;
   if (callsign !== undefined) {
     db.prepare(`UPDATE users SET callsign = ?, callsign_lower = ? WHERE id = ?`).run(
       callsign,
       callsign.toLowerCase(),
       id,
     );
+    publicChanged = true;
   }
   if (country !== undefined) {
     db.prepare(`UPDATE users SET country = ? WHERE id = ?`).run(country, id);
+    publicChanged = true;
   }
   if (passSalt !== undefined && passHash !== undefined) {
     db.prepare(`UPDATE users SET pass_salt = ?, pass_hash = ? WHERE id = ?`).run(
@@ -565,6 +568,7 @@ export function updateUser(id, { callsign, country, passSalt, passHash }) {
       id,
     );
   }
+  if (publicChanged) scoresWriteGen++;
   return getUserById(id);
 }
 
@@ -1067,11 +1071,12 @@ export function dailyLeaderboardCombined({ dailyDate, limit = 100 }) {
          WHERE s.daily_date = ? AND s.game_mode = 'classic'
        )
        SELECT u.id AS userId, u.callsign, u.country,
-              br.score AS best, br.runs AS runs, br.time_survived AS bestTime, br.mode AS mode
+              br.score AS best, br.runs AS runs, br.time_survived AS bestTime, br.mode AS mode,
+              br.created_at AS _createdAt
        FROM best_runs br
        JOIN users u ON u.id = br.user_id
        WHERE br.rn = 1
-       ORDER BY br.score DESC, br.created_at ASC
+       ORDER BY br.score DESC, br.created_at ASC, u.id ASC
        LIMIT ?`,
     )
     .all(dailyDate, limit);
@@ -1111,10 +1116,10 @@ export function dailyRankCombined(userId, dailyDate) {
          FROM scores
          WHERE daily_date = ? AND game_mode = 'classic' AND user_id != ?
          GROUP BY user_id
-         HAVING b > ? OR (b = ? AND tie_at < ?)
+         HAVING b > ? OR (b = ? AND (tie_at < ? OR (tie_at = ? AND user_id < ?)))
        )`,
     )
-    .get(own.best, dailyDate, userId, own.best, own.best, own.bestCreatedAt);
+    .get(own.best, dailyDate, userId, own.best, own.best, own.bestCreatedAt, own.bestCreatedAt, userId);
   return { rank: ahead + 1, best: own.best, mode: own.mode ?? "desktop" };
 }
 

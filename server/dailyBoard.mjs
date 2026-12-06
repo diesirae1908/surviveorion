@@ -26,8 +26,22 @@ function mergeDailyEntries(realEntries, bots) {
     ...realEntries.map((e) => ({ ...e, virtual: false, _submitAt: 0 })),
     ...bots,
   ];
-  merged.sort((a, b) => b.best - a.best || a._submitAt - b._submitAt || (a.callsign < b.callsign ? -1 : 1));
-  return merged.map(({ _submitAt, virtual, ...rest }) => ({ ...rest, virtual: !!virtual }));
+  merged.sort((a, b) => {
+    if (b.best !== a.best) return b.best - a.best;
+    if (!!a.virtual !== !!b.virtual) return a.virtual ? 1 : -1;
+    if (!a.virtual) {
+      const ca = a._createdAt ?? 0;
+      const cb = b._createdAt ?? 0;
+      if (ca !== cb) return ca - cb;
+      if (typeof a.userId === "number" && typeof b.userId === "number" && a.userId !== b.userId) {
+        return a.userId - b.userId;
+      }
+    } else if (a._submitAt !== b._submitAt) {
+      return a._submitAt - b._submitAt;
+    }
+    return a.callsign < b.callsign ? -1 : a.callsign > b.callsign ? 1 : 0;
+  });
+  return merged.map(({ _submitAt, _createdAt, virtual, ...rest }) => ({ ...rest, virtual: !!virtual }));
 }
 
 /**

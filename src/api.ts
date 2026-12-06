@@ -620,7 +620,15 @@ export class Api {
           : raw
             ? { deviceId: raw }
             : {};
-      const r = await this.request<{ token: string | null }>("POST", "/api/run-token", body);
+      // Fetch directly so a transient launch-time network blip never flips
+      // `this.online = false` and silently drops the finished score submit.
+      const res = await fetch(`${apiBase()}/api/run-token`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(body),
+      });
+      if (!res.ok) return null;
+      const r = (await res.json().catch(() => ({}))) as { token?: unknown };
       return typeof r.token === "string" && r.token.length > 0 ? r.token : null;
     } catch {
       return null;

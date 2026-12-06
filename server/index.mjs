@@ -108,8 +108,8 @@ const readBody = (req) =>
       size += c.length;
       if (size > 64 * 1024) {
         settled = true;
-        req.destroy();
-        reject(new Error("body too large"));
+        req.pause();
+        reject(Object.assign(new Error("body too large"), { status: 413 }));
       } else {
         chunks.push(c);
       }
@@ -140,8 +140,8 @@ const readRawBody = (req, max = 256 * 1024) =>
       size += c.length;
       if (size > max) {
         settled = true;
-        req.destroy();
-        reject(new Error("body too large"));
+        req.pause();
+        reject(Object.assign(new Error("body too large"), { status: 413 }));
       } else {
         chunks.push(c);
       }
@@ -174,15 +174,26 @@ function cfSecretMatches(req) {
 }
 
 /**
- * Hardened client IP: trust cf-connecting-ip ONLY when ORION_CF_ORIGIN_SECRET
- * is configured and matches x-orion-cf-secret (constant-time compare).
- * Otherwise fall back safely to the raw socket remoteAddress (never trust
- * spoofable x-forwarded-for or cf-ray on direct-origin requests).
+ * Hardened client IP: when ORION_CF_ORIGIN_SECRET is configured, trust
+ * cf-connecting-ip ONLY when x-orion-cf-secret matches (constant-time compare).
+ * When unset behind Render (e.g., staging or pre-Transform-Rule prod), fall back
+ * to the rightmost x-forwarded-for hop set by Render's own edge so global users
+ * do not collapse onto one internal proxy IP; otherwise use socket remoteAddress.
  */
 function clientIp(req) {
-  if (cfSecretMatches(req)) {
-    const cf = req.headers["cf-connecting-ip"];
-    if (typeof cf === "string" && cf.trim()) return cf.trim();
+  if (process.env.ORION_CF_ORIGIN_SECRET) {
+    if (cfSecretMatches(req)) {
+      const cf = req.headers["cf-connecting-ip"];
+      if (typeof cf === "string" && cf.trim()) return cf.trim();
+    }
+    return req.socket?.remoteAddress ?? "?";
+  }
+  if (process.env.RENDER) {
+    const xff = req.headers["x-forwarded-for"];
+    if (typeof xff === "string" && xff.trim()) {
+      const parts = xff.split(",").map((s) => s.trim()).filter(Boolean);
+      if (parts.length > 0) return parts[parts.length - 1];
+    }
   }
   return req.socket?.remoteAddress ?? "?";
 }
@@ -338,7 +349,7 @@ setInterval(() => {
 
 // --- anticheat switch & run tokens (Slice 1 anti-griefing floor) ---
 
-const RUN_TOKEN_NONCE_TTL_MS = 2 * 24 * 3600 * 1000;
+const RUN_TOKEN_NONCE_TTL_MS = 3 * 24 * 3600 * 1000;
 
 function anticheatState() {
   try {
@@ -754,7 +765,9 @@ function getConfigBuffer() {
     })(),
   };
   const buf = Buffer.from(JSON.stringify(payload), "utf8");
-  configCache = { today, flagGen, dataVersion, buf };
+  if (payload.features !== null) {
+    configCache = { today, flagGen, dataVersion, buf };
+  }
   return buf;
 }
 
@@ -2009,7 +2022,20 @@ const server = http.createServer(async (req, res) => {
     json(res, 404, { error: "not found" });
   } catch (e) {
     if (!res.writableEnded && !res.destroyed) {
-      json(res, 400, { error: e?.message ?? "bad request" });
+      const status = typeof e?.status === "number" ? e.status : 400;
+      if (status === 413) {
+        const body = Buffer.from(JSON.stringify({ error: e?.message ?? "body too large" }), "utf8");
+        res.writeHead(413, {
+          "Content-Type": "application/json",
+          "Content-Length": body.length,
+          Connection: "close",
+        });
+        res.end(body, () => {
+          req.destroy();
+        });
+      } else {
+        json(res, status, { error: e?.message ?? "bad request" });
+      }
     }
   }
 });
