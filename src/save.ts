@@ -230,6 +230,8 @@ export interface DailyAttempts {
   used: number;
   /** Best-scoring attempt of the day; medals are best-of-day on this SCORE. */
   best: DailyBestResult | null;
+  /** Lowercased callsign of the signed-in account owning this day's local counter. */
+  owner?: string;
 }
 
 /** Same Pacific day boundary as the Daily Patrol seed in main.ts. */
@@ -321,6 +323,7 @@ export function loadDailyAttempts(): DailyAttempts {
       date: fresh.date,
       used: Math.max(0, Math.floor(parsed.used)),
       best: parsed.best ?? null,
+      owner: typeof parsed.owner === "string" && parsed.owner.length > 0 ? parsed.owner : undefined,
     };
   } catch {
     return fresh;
@@ -342,16 +345,51 @@ export function dailyAttemptsLeft(maxAttempts = DAILY_MAX_ATTEMPTS): number {
  * attempts remaining. Uses Math.max(localUsed, serverUsed) and keeps the
  * higher daily best.
  */
-export function syncDailyAttemptsFromServer(server: {
-  date: string;
-  used: number;
-  best: number;
-}): DailyAttempts {
+export function syncDailyAttemptsFromServer(
+  server: {
+    date: string;
+    used: number;
+    best: number;
+  },
+  ownerCallsign?: string | null,
+): DailyAttempts {
   const state = loadDailyAttempts();
   if (!server || server.date !== state.date) return state;
   const serverUsed = Number.isFinite(server.used) ? Math.max(0, Math.floor(server.used)) : 0;
   const serverBest = Number.isFinite(server.best) ? Math.max(0, Math.floor(server.best)) : 0;
+  const normOwner =
+    typeof ownerCallsign === "string" && ownerCallsign.trim().length > 0
+      ? ownerCallsign.trim().toLowerCase()
+      : undefined;
+
+  // Switching to a different signed-in account on the same device: overwrite
+  // with the new account's server state so Account A's attempts/best never
+  // lock out Account B or unlock unranked early.
+  if (state.owner && normOwner && state.owner !== normOwner) {
+    const next: DailyAttempts = {
+      date: state.date,
+      used: serverUsed,
+      best:
+        serverBest > 0
+          ? {
+              score: serverBest,
+              time: 0,
+              maxMultiplier: 1,
+              rank: null,
+              attempt: Math.max(1, serverUsed),
+            }
+          : null,
+      owner: normOwner,
+    };
+    saveDailyAttempts(next);
+    return next;
+  }
+
   let dirty = false;
+  if (normOwner && state.owner !== normOwner) {
+    state.owner = normOwner;
+    dirty = true;
+  }
   if (serverUsed > state.used) {
     state.used = serverUsed;
     dirty = true;

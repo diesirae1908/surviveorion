@@ -199,6 +199,7 @@ export function updateDrones(world: World, dt: number): void {
       if (d.grazeTimer <= 0) {
         d.grazeTier = undefined;
         d.grazeBestClearance = undefined;
+        d.grazeHighlightRef = undefined;
       }
     }
 

@@ -303,7 +303,7 @@ export class Api {
     if (me.dailyToday && typeof me.dailyToday.date === "string") {
       this.dailyToday = me.dailyToday;
       try {
-        syncDailyAttemptsFromServer(me.dailyToday);
+        syncDailyAttemptsFromServer(me.dailyToday, this.user?.callsign);
       } catch {
         // private mode / storage unavailable
       }

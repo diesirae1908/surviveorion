@@ -1070,6 +1070,7 @@ function shareCurrent(format: ShareFormat): Promise<ShareOutcome> {
     {
       dayNumber: dailyNumber(),
       ...source,
+      maxAttempts: rankedDailyCap(),
       mutatorNames: sourceMutatorNames ?? todaysMutatorNames,
       medal,
       preview: PREVIEW_ACTIVE,

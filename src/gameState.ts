@@ -451,20 +451,37 @@ function handleGrazes(world: World): void {
           y: d.y,
           clearance,
         };
+        if (trackBest) d.grazeHighlightRef = candidate;
         world.closestCall = trackClosestCall(world.closestCall, candidate);
         world.topGrazes = trackTopGrazes(world.topGrazes, candidate);
       } else if (trackBest && od) {
         const prevBest = d.grazeBestClearance ?? 1;
         if (clearance < prevBest) {
           d.grazeBestClearance = clearance;
-          const candidate = {
-            time: world.time,
-            x: d.x,
-            y: d.y,
-            clearance,
-          };
-          world.closestCall = trackClosestCall(world.closestCall, candidate);
-          world.topGrazes = trackTopGrazes(world.topGrazes, candidate);
+          const ref = d.grazeHighlightRef;
+          if (ref) {
+            // Update the active pass in place so one drone never floods all 5 topGrazes slots.
+            ref.time = world.time;
+            ref.x = d.x;
+            ref.y = d.y;
+            ref.clearance = clearance;
+            world.closestCall = trackClosestCall(world.closestCall, ref);
+            if (world.topGrazes.includes(ref)) {
+              world.topGrazes.sort((a, b) => a.clearance - b.clearance);
+            } else {
+              world.topGrazes = trackTopGrazes(world.topGrazes, ref);
+            }
+          } else {
+            const candidate = {
+              time: world.time,
+              x: d.x,
+              y: d.y,
+              clearance,
+            };
+            d.grazeHighlightRef = candidate;
+            world.closestCall = trackClosestCall(world.closestCall, candidate);
+            world.topGrazes = trackTopGrazes(world.topGrazes, candidate);
+          }
           const prevTier = (d.grazeTier ?? 1) as 1 | 2 | 3;
           const next = grazeTierForClearance(od, clearance);
           if (next.tier > prevTier) {

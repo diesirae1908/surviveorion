@@ -119,7 +119,7 @@ export function buildClipSidecar(input: ClipSidecarInput): ClipSidecar {
     mutatorIds,
     mutatorNames,
     score,
-    medal: sidecarMedal(input.score, input.mutators),
+    medal: sidecarMedal(input.score, input.mutators, patrolDayString(input.now)),
     survivalTime: input.survivalTime,
     deathTime: input.survivalTime,
     closestCall: input.closestCall ? copyCall(input.closestCall) : null,

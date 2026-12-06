@@ -46,6 +46,8 @@ export interface Drone {
   grazeTier?: number;
   /** OVERDRIVE gen-3 (`bestClearanceInBand`): tightest clearance seen in current grazeTimer. */
   grazeBestClearance?: number;
+  /** Active ClosestCall record for this drone's current graze pass (updated in place on closer ticks). */
+  grazeHighlightRef?: ClosestCall;
   /** HOWLERS: fighting for the ship. Harmless to the ship. */
   allied?: boolean;
   alliedTimer?: number;

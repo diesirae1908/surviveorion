@@ -42,6 +42,8 @@ export interface ShareStats {
   rank: number | null;
   /** 1-based attempt number the result came from. */
   attempt: number;
+  /** Ranked attempt cap for this patrol day (defaults to DAILY_MAX_ATTEMPTS). */
+  maxAttempts?: number;
   /** Today's mutator name(s), e.g. ["RED ALERT"] or ["BLACKOUT", "GIANTS"] on Sundays. */
   mutatorNames?: string[];
   /** Best-of-day medal, or null if no tier reached yet. */
@@ -112,13 +114,17 @@ export function buildShareText(s: ShareStats): string {
   ];
   if (s.rank !== null) line.push(`🏆 #${s.rank} today`);
   const medalLine = s.medal ? `${MEDAL_EMOJI[s.medal]} ${MEDAL_LABEL[s.medal]}` : null;
+  const maxAtt =
+    typeof s.maxAttempts === "number" && Number.isFinite(s.maxAttempts) && s.maxAttempts > 0
+      ? Math.floor(s.maxAttempts)
+      : DAILY_MAX_ATTEMPTS;
   return [
     `ORION Patrol #${s.dayNumber}`,
     s.preview ? "PREVIEW (not scored, not submitted)" : null,
     s.mutatorNames && s.mutatorNames.length > 0 ? s.mutatorNames.join(" + ") : null,
     line.join("  ·  "),
     medalLine,
-    s.preview ? null : `attempt ${Math.min(s.attempt, DAILY_MAX_ATTEMPTS)}/${DAILY_MAX_ATTEMPTS}`,
+    s.preview ? null : `attempt ${Math.min(s.attempt, maxAtt)}/${maxAtt}`,
     shareLastLine(s),
   ]
     .filter((l): l is string => l !== null)
