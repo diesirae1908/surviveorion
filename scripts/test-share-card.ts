@@ -285,4 +285,36 @@ for (const fmt of ["square", "story"] as ShareCardFormat[]) {
   assert.deepEqual(c2.calls, c1.calls, "v1 card draws identically with versus");
 }
 
+// --- Slice 3: Share Card V2 callsign + chamfered Hull Line outer frame ---
+{
+  for (const fmt of ["square", "story"] as ShareCardFormat[]) {
+    const base = withTrace(full);
+    const noCs = shareCardV2Model(base, fmt);
+    assert.ok(!("callsign" in noCs), `${fmt}: no callsign key when absent`);
+    assert.ok(noCs.frame.w > 0 && noCs.frame.h > 0 && noCs.frame.chamfer === 24, `${fmt}: chamfered outer frame geometry present`);
+    assert.ok(noCs.frame.x < SHARE_MARGIN && noCs.frame.x + noCs.frame.w > CARD_W - SHARE_MARGIN, `${fmt}: outer frame wraps content margins`);
+
+    for (const cs of ["NovaFox", "A".repeat(40)]) {
+      const m = shareCardV2Model({ ...base, callsign: cs }, fmt);
+      assert.ok(m.callsign, `${fmt}: callsign present`);
+      assert.equal(m.callsign.align, "right");
+      for (const b of m.boxes) {
+        assert.ok(b.x >= SHARE_MARGIN - 1 && b.x + b.w <= CARD_W - SHARE_MARGIN + 1, `${fmt} ${b.id} with callsign inside margins`);
+        assert.ok(b.y >= m.contentTop - 1 && b.y + b.h <= m.contentBottom + 1, `${fmt} ${b.id} with callsign inside content`);
+        if (fmt === "story") assert.ok(b.y >= STORY_SAFE.top && b.y + b.h <= STORY_HEIGHT - STORY_SAFE.bottom, `story ${b.id} with callsign safe`);
+      }
+      const wmBox = m.boxes.find((b) => b.id === "wordmark")!;
+      const csBox = m.boxes.find((b) => b.id === "callsign")!;
+      assert.ok(csBox.x >= wmBox.x + wmBox.w, `${fmt}: callsign clears wordmark`);
+
+      const d = fakeCtx();
+      drawShareCardV2(d.ctx, m, { medalImg: img, markImg: img, markFallback: () => {} });
+      assert.ok(d.calls.some((c) => c.fn === "fillText" && c.args[0] === m.callsign!.text), `${fmt}: callsign drawn`);
+      // Outer frame draws closed chamfer polygon + gold corner accents (at least 2 stroke calls beyond trace)
+      const strokeCount = d.calls.filter((c) => c.fn === "stroke").length;
+      assert.ok(strokeCount >= 2, `${fmt}: outer frame and gold corner accents stroked`);
+    }
+  }
+}
+
 console.log("PASS test-share-card");

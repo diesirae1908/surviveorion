@@ -12,6 +12,12 @@ import {
   fitScorePx,
   hudLayout,
   hudHitStopMs,
+  offensiveHitStopMs,
+  HIT_STOP_OVERDRIVE_FIRE_MS,
+  HIT_STOP_SHOCKWAVE_MS,
+  HIT_STOP_SHOCKWAVE_MIN_KILLS,
+  HIT_STOP_VORTEX_COLLAPSE_MS,
+  primeFire,
   radarChevron,
   EDGE_RADAR_MAX,
   EDGE_RADAR_HORIZON_S,
@@ -334,6 +340,57 @@ check("ON pops=false: graze has no ring", names(run(graze, { ...HUD, pops: false
   const c0 = radarChevron(0, 3);
   check("radar: alpha within 0..1", c0.alpha <= 1 && radarChevron(99, 0).alpha >= 0.3);
   check("radar cap is 24", EDGE_RADAR_MAX === 24);
+}
+
+// --- Slice 3: offensive hit-stop thresholds (ui.hud.offensiveHitStop) ---
+{
+  const offHud: HudParams = { ...HUD, offensiveHitStop: false };
+  const onHud: HudParams = { ...HUD, offensiveHitStop: true };
+  const fireEv: GameEvent = { type: "overdriveFire", power: "pulse", x: 0, y: 0, form: true };
+  const shockEv: GameEvent = { type: "shockwave", x: 0, y: 0 };
+  const vortexEv: GameEvent = { type: "vortexCollapse", x: 0, y: 0 };
+
+  check("offensiveHitStopMs: off when hud null or flag false", offensiveHitStopMs(fireEv, null, "full") === 0 && offensiveHitStopMs(fireEv, offHud, "full") === 0);
+  check("offensiveHitStopMs: lite effects get 0", offensiveHitStopMs(fireEv, onHud, "lite") === 0 && offensiveHitStopMs(vortexEv, onHud, "lite") === 0);
+  check("offensiveHitStopMs: 28ms on overdriveFire", offensiveHitStopMs(fireEv, onHud, "full") === HIT_STOP_OVERDRIVE_FIRE_MS && HIT_STOP_OVERDRIVE_FIRE_MS === 28);
+  check("offensiveHitStopMs: shockwave needs >= 8 kills", offensiveHitStopMs(shockEv, onHud, "full", 7) === 0 && offensiveHitStopMs(shockEv, onHud, "full", 8) === HIT_STOP_SHOCKWAVE_MS && HIT_STOP_SHOCKWAVE_MS === 28 && HIT_STOP_SHOCKWAVE_MIN_KILLS === 8);
+  check("offensiveHitStopMs: 40ms on vortexCollapse", offensiveHitStopMs(vortexEv, onHud, "full") === HIT_STOP_VORTEX_COLLAPSE_MS && HIT_STOP_VORTEX_COLLAPSE_MS === 40);
+
+  const holds: number[] = [];
+  const mkCtx = (hud: HudParams | null, effects: "full" | "lite" = "full"): FxContext =>
+    ({
+      world: world(),
+      particles: { burst() {}, grazeArc() {}, ringPulse() {} },
+      popups: { spawn() {}, spawnRising() {} },
+      audio: { droneKill() {}, graze() {} },
+      holdSim: (ms: number) => holds.push(ms),
+      flags: { overdriveFx: null, hud, result: null },
+      effects,
+    }) as unknown as FxContext;
+
+  // Shockwave with 7 kills in batch -> no hold; with 8 kills -> 28ms hold
+  const kills7: GameEvent[] = Array.from({ length: 7 }, () => kill);
+  primeFire([...kills7, shockEv]);
+  onEvent(shockEv, mkCtx(onHud));
+  check("offensive hit-stop: shockwave with 7 kills does not hold", holds.length === 0);
+
+  const kills8: GameEvent[] = Array.from({ length: 8 }, () => kill);
+  primeFire([...kills8, shockEv]);
+  onEvent(shockEv, mkCtx(onHud));
+  check("offensive hit-stop: shockwave with 8 kills holds 28ms", holds.length === 1 && holds[0] === 28);
+
+  primeFire([fireEv]);
+  onEvent(fireEv, mkCtx(onHud));
+  check("offensive hit-stop: overdriveFire holds 28ms", holds.length === 2 && holds[1] === 28);
+
+  primeFire([vortexEv]);
+  onEvent(vortexEv, mkCtx(onHud));
+  check("offensive hit-stop: vortexCollapse holds 40ms", holds.length === 3 && holds[2] === 40);
+
+  // Lite effects never trigger offensive hit-stop
+  primeFire([vortexEv]);
+  onEvent(vortexEv, mkCtx(onHud, "lite"));
+  check("offensive hit-stop: lite effects skip holdSim", holds.length === 3);
 }
 
 console.log(failures === 0 ? "\nALL PASS" : `\n${failures} FAILED`);

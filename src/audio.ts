@@ -1,3 +1,4 @@
+import type { AudioParams } from "./flags";
 import { musicBedForActiveMutators } from "./mutators";
 
 export {
@@ -7,6 +8,14 @@ export {
   musicBedForMutator,
   musicBedForMutators,
 } from "./mutators";
+
+/** True when an AudioContext needs `.resume()` (includes iOS Safari's `"interrupted"` state). */
+export function needsAudioResume(state: string | undefined): boolean {
+  return state === "suspended" || state === "interrupted";
+}
+
+const SHARED_NOISE_SECONDS = 1.5;
+const KILL_VOICE_WINDOW_S = 0.1;
 
 /** Music tracks backed by looping audio files. */
 type StaticFileTrack = "menu" | "gameover" | "training";
@@ -29,9 +38,15 @@ export const PATROL_COMPLETE_VOLUME = 0.5;
 export class AudioSystem {
   private ctx: AudioContext | null = null;
   private master: GainNode | null = null;
+  private compressor: DynamicsCompressorNode | null = null;
+  private compressorWired = false;
+  private routingReady = false;
+  private sharedNoiseBuffer: AudioBuffer | null = null;
+  private killTimes: number[] = [];
+  private audioParams: AudioParams | null = null;
   private sfxGain: GainNode | null = null;
   private thrustGain: GainNode | null = null;
-  private tracks: Record<StaticFileTrack, HTMLAudioElement>;
+  private tracks: Record<StaticFileTrack, HTMLAudioElement> | null = null;
   /** Lazy cache: only the beds this session actually plays. */
   private gameBeds = new Map<string, HTMLAudioElement>();
   private currentGameFile: string | null = null;
@@ -46,15 +61,27 @@ export class AudioSystem {
   musicEnabled = true;
 
   constructor() {
-    this.tracks = {
-      menu: this.loadAudio("empire-of-the-stars.mp3", 0.45),
-      gameover: this.loadAudio(GAMEOVER_TRACK, GAMEOVER_VOLUME),
-      training: this.loadAudio(TRAINING_TRACK, TRAINING_VOLUME),
-    };
+    if (typeof Audio !== "undefined") {
+      this.tracks = {
+        menu: this.loadAudio("empire-of-the-stars.mp3", 0.45),
+        gameover: this.loadAudio(GAMEOVER_TRACK, GAMEOVER_VOLUME),
+        training: this.loadAudio(TRAINING_TRACK, TRAINING_VOLUME),
+      };
+    }
+  }
+
+  /** Apply `ui.audio` presentation params (null = legacy behavior). */
+  setAudioParams(params: AudioParams | null): void {
+    this.audioParams = params;
+    if (this.ctx) {
+      this.wireMasterRouting();
+      if (params?.sharedNoise) this.ensureSharedNoise();
+    }
   }
 
   private loadAudio(file: string, volume: number): HTMLAudioElement {
-    const a = new Audio(`${import.meta.env.BASE_URL}music/${file}`);
+    const base = typeof import.meta !== "undefined" && import.meta.env?.BASE_URL ? import.meta.env.BASE_URL : "/";
+    const a = new Audio(`${base}music/${file}`);
     a.loop = true;
     a.volume = volume;
     a.preload = "auto";
@@ -72,12 +99,14 @@ export class AudioSystem {
   }
 
   private pauseFileTracks(): void {
-    for (const t of Object.values(this.tracks)) t.pause();
+    if (this.tracks) {
+      for (const t of Object.values(this.tracks)) t.pause();
+    }
     for (const t of this.gameBeds.values()) t.pause();
   }
 
   private currentFileEl(): HTMLAudioElement | null {
-    if (this.current === "menu" || this.current === "gameover" || this.current === "training") {
+    if (this.tracks && (this.current === "menu" || this.current === "gameover" || this.current === "training")) {
       return this.tracks[this.current];
     }
     if (this.current === "game" && this.currentGameFile) {
@@ -86,23 +115,79 @@ export class AudioSystem {
     return null;
   }
 
+  private wireMasterRouting(): void {
+    if (!this.ctx || !this.master || !this.sfxGain || !this.musicGain) return;
+    const wantComp = this.audioParams?.compressor === true && this.compressor !== null;
+    if (this.routingReady && wantComp === this.compressorWired) return;
+    if (this.routingReady) {
+      try {
+        this.sfxGain.disconnect();
+        this.musicGain.disconnect();
+        this.compressor?.disconnect();
+      } catch {
+        // ignore if already disconnected
+      }
+    }
+    if (wantComp && this.compressor) {
+      this.sfxGain.connect(this.compressor);
+      this.musicGain.connect(this.compressor);
+      this.compressor.connect(this.master);
+      this.compressorWired = true;
+    } else {
+      this.sfxGain.connect(this.master);
+      this.musicGain.connect(this.master);
+      this.compressorWired = false;
+    }
+    this.routingReady = true;
+  }
+
+  private ensureSharedNoise(): AudioBuffer | null {
+    if (!this.ctx) return null;
+    if (!this.sharedNoiseBuffer) {
+      const len = Math.max(1, Math.ceil(this.ctx.sampleRate * SHARED_NOISE_SECONDS));
+      const buffer = this.ctx.createBuffer(1, len, this.ctx.sampleRate);
+      const data = buffer.getChannelData(0);
+      for (let i = 0; i < len; i++) data[i] = Math.random() * 2 - 1;
+      this.sharedNoiseBuffer = buffer;
+    }
+    return this.sharedNoiseBuffer;
+  }
+
+  /** Resume an AudioContext suspended or interrupted by iOS Safari. */
+  resume(): void {
+    if (this.ctx && needsAudioResume(this.ctx.state)) {
+      void Promise.resolve(this.ctx.resume()).catch(() => {});
+    }
+  }
+
   /** Must be called from a user gesture (browser autoplay policy). */
-  unlock(): void {
+  unlock(injectedCtx?: AudioContext): void {
     if (!this.ctx) {
-      this.ctx = new AudioContext();
+      this.ctx = injectedCtx ?? new AudioContext();
       this.master = this.ctx.createGain();
       this.master.connect(this.ctx.destination);
-      this.captureDest = this.ctx.createMediaStreamDestination();
-      this.master.connect(this.captureDest);
+      if (typeof this.ctx.createMediaStreamDestination === "function") {
+        this.captureDest = this.ctx.createMediaStreamDestination();
+        this.master.connect(this.captureDest);
+      }
+      if (typeof this.ctx.createDynamicsCompressor === "function") {
+        const comp = this.ctx.createDynamicsCompressor();
+        comp.threshold.value = -10;
+        comp.knee.value = 12;
+        comp.ratio.value = 6;
+        comp.attack.value = 0.003;
+        comp.release.value = 0.15;
+        this.compressor = comp;
+      }
       this.musicGain = this.ctx.createGain();
-      this.musicGain.connect(this.master);
       this.sfxGain = this.ctx.createGain();
-      this.sfxGain.connect(this.master);
+      this.wireMasterRouting();
+      if (this.audioParams?.sharedNoise) this.ensureSharedNoise();
       this.buildThrustLoop();
       this.applySoundSetting();
       this.routeAllFileTracks();
     }
-    if (this.ctx.state === "suspended") void this.ctx.resume();
+    this.resume();
   }
 
   /** Mixed SFX + routed music beds for MediaRecorder. Null before unlock. */
@@ -122,7 +207,9 @@ export class AudioSystem {
   }
 
   private routeAllFileTracks(): void {
-    for (const t of Object.values(this.tracks)) this.routeMedia(t);
+    if (this.tracks) {
+      for (const t of Object.values(this.tracks)) this.routeMedia(t);
+    }
     for (const t of this.gameBeds.values()) this.routeMedia(t);
   }
 
@@ -158,7 +245,7 @@ export class AudioSystem {
     }
     if (this.current !== resolved) {
       this.pauseFileTracks();
-      this.tracks[resolved].currentTime = 0;
+      if (this.tracks) this.tracks[resolved].currentTime = 0;
       this.currentGameFile = null;
       this.current = resolved;
     }
@@ -242,9 +329,29 @@ export class AudioSystem {
     osc.type = type;
     osc.frequency.setValueAtTime(freqFrom, t0);
     osc.frequency.exponentialRampToValueAtTime(Math.max(1, freqTo), t0 + duration);
-    gain.gain.setValueAtTime(volume, t0);
-    gain.gain.exponentialRampToValueAtTime(0.0001, t0 + duration);
-    osc.connect(gain).connect(destination ?? this.sfxGain);
+    const out = destination ?? this.sfxGain;
+    if (this.audioParams?.filteredSynths) {
+      const attack = Math.min(0.003, duration * 0.25);
+      gain.gain.setValueAtTime(0.0001, t0);
+      gain.gain.linearRampToValueAtTime(Math.max(0.0002, volume), t0 + attack);
+      gain.gain.exponentialRampToValueAtTime(0.0001, t0 + duration);
+      if (type === "sawtooth" || type === "square") {
+        const filter = this.ctx.createBiquadFilter();
+        filter.type = "lowpass";
+        filter.Q.value = 1.2;
+        const cutStart = Math.min(12000, Math.max(freqFrom, freqTo) * 4.5 + 600);
+        const cutEnd = Math.max(180, Math.min(freqFrom, freqTo) * 1.4);
+        filter.frequency.setValueAtTime(cutStart, t0);
+        filter.frequency.exponentialRampToValueAtTime(cutEnd, t0 + duration);
+        osc.connect(filter).connect(gain).connect(out);
+      } else {
+        osc.connect(gain).connect(out);
+      }
+    } else {
+      gain.gain.setValueAtTime(volume, t0);
+      gain.gain.exponentialRampToValueAtTime(0.0001, t0 + duration);
+      osc.connect(gain).connect(out);
+    }
     osc.start(t0);
     osc.stop(t0 + duration + 0.05);
   }
@@ -253,21 +360,34 @@ export class AudioSystem {
     if (!this.ctx || !this.sfxGain) return;
     const t0 = this.ctx.currentTime;
     const src = this.ctx.createBufferSource();
-    const len = Math.ceil(this.ctx.sampleRate * duration);
-    const buffer = this.ctx.createBuffer(1, len, this.ctx.sampleRate);
-    const data = buffer.getChannelData(0);
-    for (let i = 0; i < len; i++) {
-      data[i] = (Math.random() * 2 - 1) * (1 - i / len);
-    }
-    src.buffer = buffer;
     const filter = this.ctx.createBiquadFilter();
     filter.type = "lowpass";
     filter.frequency.setValueAtTime(filterFreq, t0);
     filter.frequency.exponentialRampToValueAtTime(80, t0 + duration);
     const gain = this.ctx.createGain();
-    gain.gain.value = volume;
-    src.connect(filter).connect(gain).connect(this.sfxGain);
-    src.start(t0);
+    if (this.audioParams?.sharedNoise) {
+      const shared = this.ensureSharedNoise();
+      if (!shared) return;
+      src.buffer = shared;
+      src.loop = true;
+      const offset = Math.random() * (shared.duration || SHARED_NOISE_SECONDS);
+      gain.gain.setValueAtTime(Math.max(0.0002, volume), t0);
+      gain.gain.exponentialRampToValueAtTime(0.0001, t0 + duration);
+      src.connect(filter).connect(gain).connect(this.sfxGain);
+      src.start(t0, offset);
+      src.stop(t0 + duration + 0.02);
+    } else {
+      const len = Math.ceil(this.ctx.sampleRate * duration);
+      const buffer = this.ctx.createBuffer(1, len, this.ctx.sampleRate);
+      const data = buffer.getChannelData(0);
+      for (let i = 0; i < len; i++) {
+        data[i] = (Math.random() * 2 - 1) * (1 - i / len);
+      }
+      src.buffer = buffer;
+      gain.gain.value = volume;
+      src.connect(filter).connect(gain).connect(this.sfxGain);
+      src.start(t0);
+    }
   }
 
   pickup(): void {
@@ -336,6 +456,15 @@ export class AudioSystem {
   }
 
   droneKill(): void {
+    if (this.audioParams) {
+      const now = this.ctx ? this.ctx.currentTime : 0;
+      const limit = Math.max(1, Math.min(16, Math.floor(this.audioParams.killVoiceLimit ?? 4)));
+      while (this.killTimes.length > 0 && now - this.killTimes[0] >= KILL_VOICE_WINDOW_S) {
+        this.killTimes.shift();
+      }
+      if (this.killTimes.length >= limit) return;
+      this.killTimes.push(now);
+    }
     this.noiseBurst(0.25, 0.25, 2200);
   }
 

@@ -37,7 +37,8 @@ import * as deathFx from "./fx/deathFx";
 import * as overdriveFx from "./fx/overdriveFx";
 import * as sky from "./sky";
 import { paceLines, type PaceView } from "./pace";
-import { LITE_LIFE_SCALE, ShipWake, wakeJitter, type TrailCosmetic } from "./cosmetics";
+import { DEFAULT_TRAIL_ID } from "./ladder";
+import { LITE_LIFE_SCALE, ShipWake, resolveShipTrail, wakeJitter, type TrailCosmetic } from "./cosmetics";
 
 interface Star {
   x: number;
@@ -94,6 +95,142 @@ if (typeof document !== "undefined" && document.fonts) {
 /** Wake lane offsets (perpendicular to heading): constants, so no per-frame arrays. */
 const WAKE_LANES_ONE: readonly number[] = [0];
 const WAKE_LANES_TWIN: readonly number[] = [-0.2, 0.2];
+
+/** Max squared-trauma screen micro-shake amplitude in CSS px. */
+export const MICRO_SHAKE_MAX_PX = 3.5;
+
+/** Squared-trauma micro-shake in CSS px, capped at MICRO_SHAKE_MAX_PX. */
+export function microShakePx(shake: number): number {
+  if (shake <= 0.01) return 0;
+  const trauma = clamp01(shake / 0.7);
+  return trauma * trauma * MICRO_SHAKE_MAX_PX;
+}
+
+/** Shortest-arc angular interpolation (prevents +/- PI wrap flips). */
+export function lerpAngleShort(from: number, to: number, alpha: number): number {
+  let da = to - from;
+  da -= Math.PI * 2 * Math.round(da / (Math.PI * 2));
+  return from + da * alpha;
+}
+
+/** Convert a `#rrggbb` hex brand token to `rgba(r,g,b,a)`. */
+function hexAlpha(hex: string, alpha: number): string {
+  const h = hex.startsWith("#") ? hex.slice(1) : hex;
+  if (h.length !== 6) return hex;
+  const r = parseInt(h.slice(0, 2), 16);
+  const g = parseInt(h.slice(2, 4), 16);
+  const b = parseInt(h.slice(4, 6), 16);
+  return `rgba(${r},${g},${b},${alpha.toFixed(3)})`;
+}
+
+export interface DroneStamps {
+  base: HTMLCanvasElement;
+  heated: HTMLCanvasElement;
+  frozen: HTMLCanvasElement;
+  allied: HTMLCanvasElement;
+  halo: HTMLCanvasElement;
+}
+
+const STAMP_SIZE = 64;
+const STAMP_HALF = STAMP_SIZE / 2;
+const STAMP_HEX_R = 24;
+const STAMP_DRAW_RATIO = STAMP_HALF / STAMP_HEX_R;
+let cachedDroneStamps: DroneStamps | null | undefined;
+
+function makeStampCanvas(): [HTMLCanvasElement, CanvasRenderingContext2D] | null {
+  if (typeof document === "undefined") return null;
+  const c = document.createElement("canvas");
+  c.width = STAMP_SIZE;
+  c.height = STAMP_SIZE;
+  const g = c.getContext("2d");
+  if (!g) return null;
+  return [c, g];
+}
+
+function bakeHexStamp(
+  inner: string,
+  outer: string,
+  stroke: string,
+  core: string,
+  crystalFacets = false,
+): HTMLCanvasElement | null {
+  const made = makeStampCanvas();
+  if (!made) return null;
+  const [c, g] = made;
+  const r = STAMP_HEX_R;
+  g.translate(STAMP_HALF, STAMP_HALF);
+  g.beginPath();
+  for (let i = 0; i < 6; i++) {
+    const a = (Math.PI / 3) * i;
+    const px = Math.cos(a) * r;
+    const py = Math.sin(a) * r;
+    if (i === 0) g.moveTo(px, py);
+    else g.lineTo(px, py);
+  }
+  g.closePath();
+  const dg = g.createRadialGradient(0, 0, r * 0.2, 0, 0, r);
+  dg.addColorStop(0, inner);
+  dg.addColorStop(1, outer);
+  g.fillStyle = dg;
+  g.fill();
+  g.strokeStyle = stroke;
+  g.lineWidth = 2.8;
+  g.stroke();
+
+  if (crystalFacets) {
+    g.strokeStyle = "rgba(223,250,255,0.45)";
+    g.lineWidth = 1.2;
+    g.beginPath();
+    for (let i = 0; i < 3; i++) {
+      const a = (Math.PI / 3) * i;
+      g.moveTo(Math.cos(a) * r * 0.85, Math.sin(a) * r * 0.85);
+      g.lineTo(-Math.cos(a) * r * 0.85, -Math.sin(a) * r * 0.85);
+    }
+    g.stroke();
+  }
+
+  g.globalCompositeOperation = "lighter";
+  g.fillStyle = core;
+  g.beginPath();
+  g.arc(0, 0, r * 0.3, 0, Math.PI * 2);
+  g.fill();
+  return c;
+}
+
+function bakeHaloStamp(): HTMLCanvasElement | null {
+  const made = makeStampCanvas();
+  if (!made) return null;
+  const [c, g] = made;
+  const r = STAMP_HALF - 2;
+  const hg = g.createRadialGradient(STAMP_HALF, STAMP_HALF, r * 0.12, STAMP_HALF, STAMP_HALF, r);
+  hg.addColorStop(0, "rgba(255,68,85,0.95)");
+  hg.addColorStop(0.5, "rgba(196,30,58,0.42)");
+  hg.addColorStop(1, "rgba(196,30,58,0)");
+  g.fillStyle = hg;
+  g.beginPath();
+  g.arc(STAMP_HALF, STAMP_HALF, r, 0, Math.PI * 2);
+  g.fill();
+  return c;
+}
+
+/**
+ * Lazily pre-bake the 5 tiny offscreen drone sprite stamps once. Returns null
+ * safely in headless/Node test environments where `document` is undefined.
+ */
+export function getDroneStamps(): DroneStamps | null {
+  if (cachedDroneStamps !== undefined) return cachedDroneStamps;
+  if (typeof document === "undefined") {
+    cachedDroneStamps = null;
+    return null;
+  }
+  const base = bakeHexStamp(PALETTE.redBright, PALETTE.redDark, "#3d0810", "#ff8866");
+  const heated = bakeHexStamp(overdriveFx.HEAT_INNER, overdriveFx.HEAT_OUTER, overdriveFx.HEAT_STROKE, overdriveFx.HEAT_CORE);
+  const frozen = bakeHexStamp("#e8f8ff", "#4d88b8", "#2a4a66", "#dffaff", true);
+  const allied = bakeHexStamp(PALETTE.goldPale, PALETTE.goldDark, "#3d0810", PALETTE.gold);
+  const halo = bakeHaloStamp();
+  cachedDroneStamps = base && heated && frozen && allied && halo ? { base, heated, frozen, allied, halo } : null;
+  return cachedDroneStamps;
+}
 
 export class Renderer {
   private ctx: CanvasRenderingContext2D;
@@ -215,11 +352,12 @@ export class Renderer {
     ctx.fillStyle = "#000000";
     ctx.fillRect(0, 0, this.cssW, this.cssH);
 
-    let shakeX = 0;
-    let shakeY = 0;
+    let shakePxX = 0;
+    let shakePxY = 0;
     if (opts.shakeEnabled && world.shake > 0.01) {
-      shakeX = (Math.random() - 0.5) * 2 * world.shake;
-      shakeY = (Math.random() - 0.5) * 2 * world.shake;
+      const mag = microShakePx(world.shake);
+      shakePxX = (Math.random() - 0.5) * 2 * mag;
+      shakePxY = (Math.random() - 0.5) * 2 * mag;
     }
 
     ctx.save();
@@ -247,8 +385,8 @@ export class Renderer {
       0,
       0,
       -scale,
-      (this.cssW / 2 + shakeX * this.field.scale) * dpr,
-      (this.cssH / 2 + shakeY * this.field.scale) * dpr,
+      (this.cssW / 2 + shakePxX) * dpr,
+      (this.cssH / 2 + shakePxY) * dpr,
     );
 
     if (
@@ -271,9 +409,10 @@ export class Renderer {
     this.drawSpawnTelegraphs(world, opts.uiTime);
     this.drawMeteorTelegraphs(world, opts.uiTime);
     this.drawCreatureTelegraphs(world, opts.uiTime);
+    const streakFx = opts.flags.hud?.streakParticles === true;
     this.drawTrail(world, opts);
     this.drawBlasts(world, opts.uiTime);
-    this.drawWaves(world);
+    this.drawWaves(world, streakFx);
     this.drawVortices(world, opts.uiTime);
     this.drawArcBolts(world);
     this.drawPickups(world, opts.uiTime);
@@ -286,12 +425,16 @@ export class Renderer {
     this.drawProjectiles(world, opts.alpha);
     this.drawBullets(world, opts.alpha);
     this.drawMissiles(world, opts.alpha);
-    this.drawDrones(world, opts.alpha, opts.flags.overdriveFx);
+    this.drawDrones(world, opts.alpha, opts.flags.overdriveFx, streakFx);
     if (opts.showShip && world.phase === "playing") this.drawShip(world, opts);
-    particles.draw(ctx, {
-      x: lerp(world.ship.prevX, world.ship.x, opts.alpha),
-      y: lerp(world.ship.prevY, world.ship.y, opts.alpha),
-    });
+    particles.draw(
+      ctx,
+      {
+        x: lerp(world.ship.prevX, world.ship.x, opts.alpha),
+        y: lerp(world.ship.prevY, world.ship.y, opts.alpha),
+      },
+      streakFx,
+    );
     popups.draw(ctx);
     ctx.restore();
 
@@ -994,7 +1137,7 @@ export class Renderer {
     const s = world.ship;
     const x = lerp(s.prevX, s.x, opts.alpha);
     const y = lerp(s.prevY, s.y, opts.alpha);
-    const angle = lerp(s.prevAngle, s.angle, opts.alpha);
+    const angle = lerpAngleShort(s.prevAngle, s.angle, opts.alpha);
 
     // multiplier heat: ease-out so x5+ photographs; no vignette
     const heat = clamp01((world.multiplier - 1) / (SCORING.multiplierMax - 1));
@@ -1053,14 +1196,59 @@ export class Renderer {
       ctx.restore();
     }
 
-    // hull: sleek gold dart, goldPale rim always on (brand Flare, not power orange)
+    // dark contrast collar under the hull when x5+ / HOT / Starshell stack so
+    // additive golden glows never wash the dart silhouette into a yellow blob
+    if (world.multiplier >= 5 || world.overdrive.hot || world.powers.starshellTimer > 0) {
+      ctx.save();
+      ctx.lineJoin = "round";
+      ctx.strokeStyle = "rgba(10, 10, 18, 0.88)";
+      ctx.lineWidth = 0.16;
+      ctx.beginPath();
+      ctx.moveTo(0.55, 0);
+      ctx.lineTo(-0.3, 0.32);
+      ctx.lineTo(-0.18, 0);
+      ctx.lineTo(-0.3, -0.32);
+      ctx.closePath();
+      ctx.stroke();
+      ctx.restore();
+    }
+
+    // hull: 2-facet metallic gold dart (#ffee88 highlight wing / #cc8800 shadow wing)
     ctx.lineJoin = "round";
-    ctx.lineWidth = 0.06;
-    const hull = ctx.createLinearGradient(-0.4, 0, 0.55, 0);
-    hull.addColorStop(0, PALETTE.goldDark);
-    hull.addColorStop(0.6, PALETTE.gold);
-    hull.addColorStop(1, PALETTE.goldPale);
-    ctx.fillStyle = hull;
+    const hiWing = ctx.createLinearGradient(-0.3, 0.32, 0.55, 0);
+    hiWing.addColorStop(0, PALETTE.gold);
+    hiWing.addColorStop(1, PALETTE.goldPale);
+    ctx.fillStyle = hiWing;
+    ctx.beginPath();
+    ctx.moveTo(0.55, 0);
+    ctx.lineTo(-0.3, 0.32);
+    ctx.lineTo(-0.18, 0);
+    ctx.closePath();
+    ctx.fill();
+
+    const loWing = ctx.createLinearGradient(-0.3, -0.32, 0.55, 0);
+    loWing.addColorStop(0, PALETTE.goldDark);
+    loWing.addColorStop(0.75, PALETTE.gold);
+    loWing.addColorStop(1, PALETTE.gold);
+    ctx.fillStyle = loWing;
+    ctx.beginPath();
+    ctx.moveTo(0.55, 0);
+    ctx.lineTo(-0.18, 0);
+    ctx.lineTo(-0.3, -0.32);
+    ctx.closePath();
+    ctx.fill();
+
+    // center spine ridge + crisp Flare rim
+    ctx.strokeStyle = PALETTE.goldPale;
+    ctx.lineWidth = 0.025;
+    ctx.globalAlpha = 0.65;
+    ctx.beginPath();
+    ctx.moveTo(-0.18, 0);
+    ctx.lineTo(0.55, 0);
+    ctx.stroke();
+    ctx.globalAlpha = 1;
+
+    ctx.lineWidth = 0.055;
     ctx.strokeStyle = PALETTE.goldPale;
     ctx.beginPath();
     ctx.moveTo(0.55, 0);
@@ -1068,7 +1256,6 @@ export class Renderer {
     ctx.lineTo(-0.18, 0);
     ctx.lineTo(-0.3, -0.32);
     ctx.closePath();
-    ctx.fill();
     ctx.stroke();
 
     // red canopy accent
@@ -1724,11 +1911,73 @@ export class Renderer {
     ctx.restore();
   }
 
-  /** Wake of the equipped ladder trail. Render-side history only; never touches the sim. */
+  /** Wake of the equipped ladder trail (or default Golden Flight Ribbon). Render-side history only; never touches the sim. */
   private readonly shipWake = new ShipWake();
+  private readonly wakeLeftX = new Float32Array(ShipWake.MAX);
+  private readonly wakeLeftY = new Float32Array(ShipWake.MAX);
+  private readonly wakeRightX = new Float32Array(ShipWake.MAX);
+  private readonly wakeRightY = new Float32Array(ShipWake.MAX);
+
+  /** Single smooth tapered quad-strip polygon for ribbon trails (zero butt-cap cracks). */
+  private drawRibbonQuadStrip(
+    wake: ShipWake,
+    n: number,
+    now: number,
+    life: number,
+    halfMaxW: number,
+    color: string,
+    headAlpha: number,
+    midAlpha: number,
+  ): void {
+    const { ctx, wakeLeftX, wakeLeftY, wakeRightX, wakeRightY } = this;
+    for (let i = 0; i < n; i++) {
+      const p = wake.at(i);
+      const prev = i > 0 ? wake.at(i - 1) : p;
+      const next = i + 1 < n ? wake.at(i + 1) : p;
+      let tx = next.x - prev.x;
+      let ty = next.y - prev.y;
+      const len = Math.hypot(tx, ty);
+      if (len > 1e-5) {
+        tx /= len;
+        ty /= len;
+      } else {
+        tx = Math.cos(p.a);
+        ty = Math.sin(p.a);
+      }
+      const nx = -ty;
+      const ny = tx;
+      const k = clamp01(1 - (now - p.t) / life);
+      const hw = halfMaxW * k;
+      wakeLeftX[i] = p.x + nx * hw;
+      wakeLeftY[i] = p.y + ny * hw;
+      wakeRightX[i] = p.x - nx * hw;
+      wakeRightY[i] = p.y - ny * hw;
+    }
+
+    const tail = wake.at(0);
+    const head = wake.at(n - 1);
+    let gx0 = tail.x;
+    let gy0 = tail.y;
+    if (Math.hypot(head.x - tail.x, head.y - tail.y) < 0.15) {
+      gx0 = head.x - Math.cos(head.a) * 0.8;
+      gy0 = head.y - Math.sin(head.a) * 0.8;
+    }
+    const grad = ctx.createLinearGradient(gx0, gy0, head.x, head.y);
+    grad.addColorStop(0, hexAlpha(color, 0));
+    grad.addColorStop(0.55, hexAlpha(color, midAlpha));
+    grad.addColorStop(1, hexAlpha(color, headAlpha));
+
+    ctx.fillStyle = grad;
+    ctx.beginPath();
+    ctx.moveTo(wakeLeftX[0], wakeLeftY[0]);
+    for (let i = 1; i < n; i++) ctx.lineTo(wakeLeftX[i], wakeLeftY[i]);
+    for (let i = n - 1; i >= 0; i--) ctx.lineTo(wakeRightX[i], wakeRightY[i]);
+    ctx.closePath();
+    ctx.fill();
+  }
 
   private drawShipWake(world: World, opts: RenderOpts): void {
-    const trail = opts.cosmetics.trail;
+    const trail = resolveShipTrail(opts.cosmetics.trail, opts.flags.hud?.defaultRibbon === true);
     if (!trail || !opts.showShip || world.phase !== "playing") {
       this.shipWake.clear();
       return;
@@ -1739,14 +1988,23 @@ export class Renderer {
     const now = opts.uiTime;
     const life = trail.life * (opts.effects === "lite" ? LITE_LIFE_SCALE : 1);
     // heading lerps along the short arc so the twin lanes do not flip across the +/-pi wrap
-    let da = s.angle - s.prevAngle;
-    da -= Math.PI * 2 * Math.round(da / (Math.PI * 2));
-    wake.push(lerp(s.prevX, s.x, opts.alpha), lerp(s.prevY, s.y, opts.alpha), s.prevAngle + da * opts.alpha, now);
+    wake.push(lerp(s.prevX, s.x, opts.alpha), lerp(s.prevY, s.y, opts.alpha), lerpAngleShort(s.prevAngle, s.angle, opts.alpha), now);
     wake.prune(now, life);
     const n = wake.count;
     if (n < 2) return;
     ctx.save();
     ctx.globalCompositeOperation = "lighter";
+    if (trail.style === "ribbon") {
+      const isDefault = trail.id === DEFAULT_TRAIL_ID;
+      // Default Golden Flight Ribbon stays crisp and thin (width 0.13); ladder ribbons stay fuller with an inner core
+      const halfOuter = isDefault ? trail.width * 0.5 : trail.width * 0.8;
+      this.drawRibbonQuadStrip(wake, n, now, life, halfOuter, trail.color, isDefault ? 0.65 : 0.78, isDefault ? 0.28 : 0.38);
+      if (!isDefault) {
+        this.drawRibbonQuadStrip(wake, n, now, life, halfOuter * 0.42, PALETTE.white, 0.55, 0.22);
+      }
+      ctx.restore();
+      return;
+    }
     ctx.strokeStyle = trail.color;
     ctx.fillStyle = trail.color;
     ctx.lineCap = "butt"; // round caps stack alpha at every joint and read as beads
@@ -1790,8 +2048,9 @@ export class Renderer {
     ctx.restore();
   }
 
-  private drawDrones(world: World, alpha: number, odFx: OverdriveFxParams | null): void {
+  private drawDrones(world: World, alpha: number, odFx: OverdriveFxParams | null, useStamps = false): void {
     const { ctx } = this;
+    const stamps = useStamps ? getDroneStamps() : null;
     for (const d of world.drones) {
       if (!d.alive) continue;
       const x = lerp(d.prevX, d.x, alpha);
@@ -1838,24 +2097,10 @@ export class Renderer {
         }
       }
 
-      // evolved drones glow in their creature's color so each shape reads as
-      // one distinct threat (bombs pulse faster and faster as the fuse burns)
+      // evolved drones glow in on-brand Red / Alarm / Starlight variants so
+      // power colors stay strictly functional (no off-brand purple or orange)
       if (d.assembly) {
         const a = d.assembly;
-        let color: [string, string];
-        switch (a.kind) {
-          case "wheel":
-            color = ["#cc77ff", "rgba(150,70,255,0)"];
-            break;
-          case "hunter":
-            color = ["#ff4466", "rgba(255,40,80,0)"];
-            break;
-          case "bomb":
-            color = ["#ffee55", "rgba(255,200,40,0)"];
-            break;
-          default: // lance
-            color = ["#ffaa33", "rgba(255,120,20,0)"];
-        }
         let glow = a.phase === "active" ? 0.55 : 0.35;
         if (a.kind === "bomb" && a.phase === "active") {
           // accelerating strobe: the closer to zero, the angrier the blink
@@ -1863,21 +2108,73 @@ export class Renderer {
           glow = 0.35 + 0.45 * (0.5 + 0.5 * Math.sin(world.time * (8 + urgency * 34)));
         }
         ctx.globalCompositeOperation = "lighter";
-        const ag = ctx.createRadialGradient(0, 0, r * 0.3, 0, 0, r * 1.9);
-        ag.addColorStop(0, color[0]);
-        ag.addColorStop(1, color[1]);
-        ctx.globalAlpha = glow;
-        ctx.fillStyle = ag;
-        ctx.beginPath();
-        ctx.arc(0, 0, r * 1.9, 0, Math.PI * 2);
-        ctx.fill();
+        if (stamps) {
+          const haloR = r * (a.kind === "lance" ? 2.0 : 1.9);
+          ctx.globalAlpha = a.kind === "wheel" ? glow * 0.85 : glow;
+          ctx.drawImage(stamps.halo, -haloR, -haloR, haloR * 2, haloR * 2);
+          if (a.kind === "bomb") {
+            ctx.globalAlpha = glow * 0.55;
+            ctx.fillStyle = PALETTE.white;
+            ctx.beginPath();
+            ctx.arc(0, 0, r * 1.15, 0, Math.PI * 2);
+            ctx.fill();
+          } else if (a.kind === "lance") {
+            ctx.globalAlpha = glow * 0.45;
+            ctx.strokeStyle = PALETTE.white;
+            ctx.lineWidth = 0.045;
+            ctx.beginPath();
+            ctx.arc(0, 0, r * 1.28, 0, Math.PI * 2);
+            ctx.stroke();
+          }
+        } else {
+          let color: [string, string];
+          switch (a.kind) {
+            case "wheel":
+              color = [PALETTE.red, "rgba(196,30,58,0)"];
+              break;
+            case "hunter":
+              color = [PALETTE.redBright, "rgba(255,68,85,0)"];
+              break;
+            case "bomb":
+              color = [PALETTE.white, "rgba(255,247,224,0)"];
+              break;
+            default: // lance
+              color = ["#ff7888", "rgba(255,68,85,0)"];
+          }
+          const ag = ctx.createRadialGradient(0, 0, r * 0.3, 0, 0, r * 1.9);
+          ag.addColorStop(0, color[0]);
+          ag.addColorStop(1, color[1]);
+          ctx.globalAlpha = glow;
+          ctx.fillStyle = ag;
+          ctx.beginPath();
+          ctx.arc(0, 0, r * 1.9, 0, Math.PI * 2);
+          ctx.fill();
+        }
         ctx.globalAlpha = 1;
         ctx.globalCompositeOperation = "source-over";
       }
 
       ctx.rotate(d.spin);
 
-      // hexagonal shell
+      // OVERDRIVE heat: loose drones near a HOT ship read hotter than base red
+      const heatInner = odFx ? overdriveFx.drawDroneTint(world, d, PALETTE.redBright, odFx) : PALETTE.redBright;
+      const heated = heatInner !== PALETTE.redBright;
+
+      if (stamps && !slamming) {
+        const stamp = frozen && !thawFlicker
+          ? stamps.frozen
+          : d.allied
+            ? stamps.allied
+            : heated
+              ? stamps.heated
+              : stamps.base;
+        const drawR = r * STAMP_DRAW_RATIO;
+        ctx.drawImage(stamp, -drawR, -drawR, drawR * 2, drawR * 2);
+        ctx.restore();
+        continue;
+      }
+
+      // hexagonal shell (legacy path or rare slamming state)
       ctx.beginPath();
       for (let i = 0; i < 6; i++) {
         const a = (Math.PI / 3) * i;
@@ -1888,9 +2185,6 @@ export class Renderer {
       }
       ctx.closePath();
       const dg = ctx.createRadialGradient(0, 0, r * 0.2, 0, 0, r);
-      // OVERDRIVE heat: loose drones near a HOT ship read hotter than base red
-      const heatInner = odFx ? overdriveFx.drawDroneTint(world, d, PALETTE.redBright, odFx) : PALETTE.redBright;
-      const heated = heatInner !== PALETTE.redBright;
       if (frozen && !thawFlicker) {
         dg.addColorStop(0, "#e8f8ff");
         dg.addColorStop(1, "#4d88b8");
@@ -2653,21 +2947,44 @@ export class Renderer {
     }
   }
 
-  private drawWaves(world: World): void {
+  private drawWaves(world: World, dualRing = false): void {
     const { ctx } = this;
     for (const w of world.powers.waves) {
       const t = clamp01(w.elapsed / w.lifetime);
       // fast expansion that settles (mimics the Unity wave scale curve)
       const expand = 1 - Math.pow(1 - Math.min(1, t / 0.6), 2);
-      const radius = w.maxRadius * expand;
+      const radius = Math.max(0.01, w.maxRadius * expand);
       ctx.save();
       ctx.globalCompositeOperation = "lighter";
-      ctx.globalAlpha = (1 - t) * 0.8;
-      ctx.strokeStyle = w.color;
-      ctx.lineWidth = 0.18 * (1 - t) + 0.04;
-      ctx.beginPath();
-      ctx.arc(w.x, w.y, Math.max(0.01, radius), 0, Math.PI * 2);
-      ctx.stroke();
+      if (dualRing) {
+        // soft outer bloom + crisp main ring + Starlight inner rim (matches drawIntroFx)
+        ctx.strokeStyle = w.color;
+        ctx.globalAlpha = (1 - t) * 0.28;
+        ctx.lineWidth = 0.38 * (1 - t) + 0.1;
+        ctx.beginPath();
+        ctx.arc(w.x, w.y, radius, 0, Math.PI * 2);
+        ctx.stroke();
+
+        ctx.globalAlpha = (1 - t) * 0.85;
+        ctx.lineWidth = 0.16 * (1 - t) + 0.04;
+        ctx.beginPath();
+        ctx.arc(w.x, w.y, radius, 0, Math.PI * 2);
+        ctx.stroke();
+
+        ctx.strokeStyle = PALETTE.white;
+        ctx.globalAlpha = (1 - t) * 0.65;
+        ctx.lineWidth = 0.06 * (1 - t) + 0.02;
+        ctx.beginPath();
+        ctx.arc(w.x, w.y, Math.max(0.01, radius * 0.9), 0, Math.PI * 2);
+        ctx.stroke();
+      } else {
+        ctx.globalAlpha = (1 - t) * 0.8;
+        ctx.strokeStyle = w.color;
+        ctx.lineWidth = 0.18 * (1 - t) + 0.04;
+        ctx.beginPath();
+        ctx.arc(w.x, w.y, radius, 0, Math.PI * 2);
+        ctx.stroke();
+      }
       ctx.restore();
     }
   }

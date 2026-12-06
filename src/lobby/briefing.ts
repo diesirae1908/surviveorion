@@ -3,12 +3,13 @@
 // the model to DOM. No gameplay change: nothing is passed to startRun, no grace
 // window. Switch: ui.lobby.briefing (client, default off; needs ui.lobby.enabled).
 
-import type { LobbyParams } from "../flags";
+import type { FunnelParams, LobbyParams } from "../flags";
+import { glyphSvg } from "../mutatorGlyphs";
 
 export interface BriefingContext {
   patrolDate: string;
   patrolNumber: number;
-  mutators: { name: string; subline: string; hudRule: string; tags: string[] }[];
+  mutators: { id?: string; name: string; subline: string; hudRule: string; tags: string[] }[];
   quick: boolean;
   mode: "daily" | "training" | "classic" | "ironrain" | "tutorial" | "firstFlight";
   archive: boolean;
@@ -16,6 +17,8 @@ export interface BriefingContext {
   effects: "full" | "lite";
   shake: boolean;
   params: LobbyParams | null;
+  /** Optional `ui.funnel` params; when ON, `briefingMs` overrides the legacy 4000 ms auto-arm. */
+  funnel?: FunnelParams | null;
   /** Native play and Capacitor pass false: the briefing is web only. */
   allowed: boolean;
   /** Plays the briefing stamp sound (the audio module's briefingStamp). */
@@ -24,9 +27,11 @@ export interface BriefingContext {
 
 /** Design constants (timings, caps, storage key). */
 export const BRIEFING_MS = 4000;
+export const FUNNEL_BRIEFING_MS = 1400;
 export const SKIP_AFTER_MS = 600;
 export const BRIEFING_MAX_ROWS = 3;
 export const BRIEFING_STORAGE_KEY = "orion.briefing.v1";
+export const BRIEFING_SKIP_CUE = "TAP TO LAUNCH";
 const TITLE_MAX = 140;
 const SAME_RUN_LINE = "SAME RUN FOR EVERY PILOT TODAY";
 
@@ -40,8 +45,11 @@ export interface BriefingModel {
   patrolLine: string;
   /** Single-mutator day: the one name. Sunday: the names joined with " + ". */
   names: string[];
+  /** Real mutator glyph SVGs from `glyphSvg(mutator.id)` (never a hardcoded bolt). */
+  emblems: string[];
   rows: BriefingRow[];
   sameRunLine: string | null;
+  skipCue: string;
   previewTag: boolean;
   briefingMs: number;
   skipAfterMs: number;
@@ -114,17 +122,31 @@ export function briefingRows(mutators: BriefingContext["mutators"]): BriefingRow
   return mutators.slice(0, BRIEFING_MAX_ROWS).map((m) => ({ title: m.name, detail: ruleLine(m) }));
 }
 
+function mutatorSlug(m: BriefingContext["mutators"][number]): string {
+  if (m.id && m.id.trim()) return m.id.trim();
+  return m.name.toLowerCase().trim().replace(/[^a-z0-9]+/g, "-").replace(/^-|-$/g, "");
+}
+
 export function briefingModel(ctx: BriefingContext): BriefingModel {
   const animate = ctx.effects === "full";
+  const rawMs = ctx.funnel ? (typeof ctx.funnel.briefingMs === "number" ? ctx.funnel.briefingMs : FUNNEL_BRIEFING_MS) : BRIEFING_MS;
+  const briefingMs = Math.max(600, Math.min(4000, Math.round(rawMs)));
+  const skipAfterMs = Math.min(SKIP_AFTER_MS, Math.round(briefingMs * 0.45));
+  const emblems =
+    ctx.mutators.length > 0
+      ? ctx.mutators.slice(0, 2).map((m) => glyphSvg(mutatorSlug(m)))
+      : [glyphSvg("orion")];
   return {
     header: "INCOMING TRANSMISSION",
     patrolLine: `PATROL #${ctx.patrolNumber} · ${ctx.patrolDate}`,
     names: ctx.mutators.map((m) => m.name),
+    emblems,
     rows: briefingRows(ctx.mutators),
     sameRunLine: ctx.mutators.length > 0 ? SAME_RUN_LINE : null,
+    skipCue: BRIEFING_SKIP_CUE,
     previewTag: ctx.preview,
-    briefingMs: BRIEFING_MS,
-    skipAfterMs: SKIP_AFTER_MS,
+    briefingMs,
+    skipAfterMs,
     animate,
     shake: animate && ctx.shake,
   };
@@ -141,9 +163,6 @@ function el<K extends keyof HTMLElementTagNameMap>(
   return n;
 }
 
-const HEX_SVG =
-  '<svg viewBox="0 0 100 100" aria-hidden="true"><polygon points="50,4 91,27 91,73 50,96 9,73 9,27" fill="#0a0a12" stroke="#ffd700" stroke-width="3"/><polygon points="50,14 82,32 82,68 50,86 18,68 18,32" fill="none" stroke="#cc8800" stroke-width="1.2" stroke-dasharray="3 4"/><path d="M54 24 L38 54 H49 L44 78 L63 46 H51 Z" fill="#ffd700"/></svg>';
-
 /**
  * Show the briefing. Resolves true on LAUNCH (tap or Space), false on Escape or the BACK button.
  * The patrol date is written only on LAUNCH and never for previews.
@@ -154,6 +173,7 @@ export async function maybeShowBriefing(ctx: BriefingContext): Promise<boolean> 
   const host = document.getElementById("ui") ?? document.body;
   return new Promise<boolean>((resolve) => {
     const root = el("div", "screen briefing" + (model.animate ? " briefing-anim" : " briefing-static"));
+    root.style.setProperty("--bf-dur", `${model.briefingMs}ms`);
     root.setAttribute("role", "dialog");
     root.setAttribute("aria-label", "Mission briefing");
 
@@ -168,8 +188,8 @@ export async function maybeShowBriefing(ctx: BriefingContext): Promise<boolean> 
     if (model.previewTag) head.append(el("div", "briefing-preview", "PREVIEW"));
     root.append(head);
 
-    const emblem = el("div", "briefing-emblem");
-    emblem.innerHTML = HEX_SVG;
+    const emblem = el("div", "briefing-emblem" + (model.emblems.length > 1 ? " briefing-emblem-double" : ""));
+    emblem.innerHTML = model.emblems.join("");
     root.append(emblem);
 
     const cond = el("div", "briefing-cond");
@@ -193,6 +213,7 @@ export async function maybeShowBriefing(ctx: BriefingContext): Promise<boolean> 
     const launch = el("button", "briefing-launch", "LAUNCH");
     launch.type = "button";
     foot.append(launch);
+    foot.append(el("div", "briefing-skip-cue", model.skipCue));
     root.append(foot);
 
     let done = false;

@@ -1,5 +1,18 @@
-// WS-B: mission briefing pure logic (shouldShow truth table, briefingModel rows).
-import { briefingModel, briefingRows, shouldShow, sublineSentences, shouldRecordSeen, BRIEFING_MS, SKIP_AFTER_MS, type BriefingContext } from "../src/lobby/briefing";
+// WS-B + Slice 3: mission briefing pure logic (shouldShow truth table, briefingModel rows, real glyph, funnel briefingMs).
+import {
+  briefingModel,
+  briefingRows,
+  shouldShow,
+  sublineSentences,
+  shouldRecordSeen,
+  BRIEFING_MS,
+  FUNNEL_BRIEFING_MS,
+  BRIEFING_SKIP_CUE,
+  SKIP_AFTER_MS,
+  type BriefingContext,
+} from "../src/lobby/briefing";
+import { glyphSvg } from "../src/mutatorGlyphs";
+import type { FunnelParams } from "../src/flags";
 import { patrolDateStr } from "../src/patrolDate";
 import { clientFlagsSnapshot } from "../src/flags";
 
@@ -93,6 +106,38 @@ check("lite is static, no shake", (() => { const m = briefingModel({ ...base, ef
   const css = fs.readFileSync(new URL("../src/styles/briefing.css", import.meta.url), "utf8");
   check("briefing has a BACK button wired to finish(false)", /briefing-back[\s\S]*?finish\(false\)/.test(src));
   check("briefing BACK is a 44 px touch target", /\.briefing-back\s*\{[^}]*min-height:\s*44px/.test(css));
+  check("briefing uses real glyphSvg, no hardcoded lightning bolt", /glyphSvg\(/.test(src) && !/M54 24 L38 54/.test(src));
+  check("briefing buttons use brand chamfers, not 28px/22px pills", !/border-radius:\s*(28|22)px/.test(css) && /clip-path:\s*polygon/.test(css));
+  check("briefing skip cue present", one.skipCue === BRIEFING_SKIP_CUE && BRIEFING_SKIP_CUE === "TAP TO LAUNCH");
+}
+
+// Slice 3: real mutator glyphs + ui.funnel.briefingMs override
+{
+  const m = briefingModel({
+    ...base,
+    mutators: [{ id: "blackout", name: "BLACKOUT", subline: "Dark.", hudRule: "Fake flickers. Real ones go dark.", tags: [] }],
+  });
+  check("single mutator renders its real glyphSvg", m.emblems.length === 1 && m.emblems[0] === glyphSvg("blackout"));
+  const dbl = briefingModel({
+    ...base,
+    mutators: [
+      { id: "blackout", name: "BLACKOUT", subline: "Dark.", hudRule: "Fake flickers.", tags: [] },
+      { id: "great-wall", name: "GREAT WALL", subline: "Walls.", hudRule: "Walls only.", tags: [] },
+    ],
+  });
+  check("Sunday double renders both real glyphs", dbl.emblems.length === 2 && dbl.emblems[0] === glyphSvg("blackout") && dbl.emblems[1] === glyphSvg("great-wall"));
+  const funnelOn: FunnelParams = {
+    skipIntroGate: true,
+    skipControlModalAfterFirst: true,
+    skippableFirstFlight: true,
+    skipFirstFlightOnChallenge: true,
+    webViewAuthFallback: true,
+    guestChallengeMint: true,
+    briefingMs: FUNNEL_BRIEFING_MS,
+  };
+  check("ui.funnel ON uses briefingMs (1400ms default)", briefingModel({ ...base, funnel: funnelOn }).briefingMs === 1400);
+  check("ui.funnel ON respects custom briefingMs and clamps [600,4000]", briefingModel({ ...base, funnel: { ...funnelOn, briefingMs: 900 } }).briefingMs === 900 && briefingModel({ ...base, funnel: { ...funnelOn, briefingMs: 200 } }).briefingMs === 600 && briefingModel({ ...base, funnel: { ...funnelOn, briefingMs: 9000 } }).briefingMs === 4000);
+  check("ui.funnel OFF preserves 4000ms", briefingModel({ ...base, funnel: null }).briefingMs === 4000);
 }
 
 if (failed) {

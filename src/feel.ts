@@ -338,12 +338,14 @@ export function radarChevron(dist: number, speed: number): { tti: number; alpha:
 let popClock: () => number = () => (typeof performance !== "undefined" ? performance.now() : Date.now());
 let lastPopAt = -Infinity;
 let lastFireAt = -Infinity;
+let batchKillCount = 0;
 /** Test seam: replace the clock and clear the budget. */
 export function resetKillPopBudget(clock?: () => number, schedule?: GrazeScheduler): void {
   if (clock) popClock = clock;
   if (schedule) grazeSchedule = schedule;
   lastPopAt = -Infinity;
   lastFireAt = -Infinity;
+  batchKillCount = 0;
   lastGrazePopAt = -Infinity;
   grazeHeld = 0;
   if (grazeTimer !== null) grazeCancel(grazeTimer);
@@ -441,10 +443,16 @@ export function countPop(ctx: FxContext, kind: CountKind, n: number, x: number, 
 
 /**
  * Call once per drained batch, before the events are handled: burst kills are
- * pushed before the overdriveFire event, so the quiet window must open first.
+ * pushed before the overdriveFire / shockwave event, so the quiet window and
+ * the tick's kill count must be captured first.
  */
 export function primeFire(events: readonly GameEvent[]): void {
-  for (const e of events) if (e.type === "overdriveFire") lastFireAt = popClock();
+  let kills = 0;
+  for (const e of events) {
+    if (e.type === "overdriveFire") lastFireAt = popClock();
+    else if (e.type === "droneKilled") kills++;
+  }
+  batchKillCount = kills;
 }
 
 /** True while the form name owns the ship: popups other than it hold back. */
@@ -464,17 +472,46 @@ export function hudHitStopMs(hud: HudParams): number {
   return Math.max(0, Math.min(150, ms));
 }
 
+/** Offensive hit-stop constants (gated by `ui.hud.offensiveHitStop` and full effects). */
+export const HIT_STOP_OVERDRIVE_FIRE_MS = 28;
+export const HIT_STOP_SHOCKWAVE_MS = 28;
+export const HIT_STOP_SHOCKWAVE_MIN_KILLS = 8;
+export const HIT_STOP_VORTEX_COLLAPSE_MS = 40;
+
+/**
+ * Brief offensive hit-stop duration in ms for a gameplay event, or 0 when
+ * `ui.hud.offensiveHitStop` is off, effects are lite, or the kill threshold is
+ * not met. Pure helper for unit tests.
+ */
+export function offensiveHitStopMs(
+  e: GameEvent,
+  hud: HudParams | null,
+  effects: "full" | "lite",
+  batchKills = 0,
+): number {
+  if (!hud || hud.offensiveHitStop !== true || effects !== "full") return 0;
+  if (e.type === "overdriveFire") return HIT_STOP_OVERDRIVE_FIRE_MS;
+  if (e.type === "shockwave") return batchKills >= HIT_STOP_SHOCKWAVE_MIN_KILLS ? HIT_STOP_SHOCKWAVE_MS : 0;
+  if (e.type === "vortexCollapse") return HIT_STOP_VORTEX_COLLAPSE_MS;
+  return 0;
+}
+
 /** React to a gameplay event. */
 export function onEvent(e: GameEvent, ctx: FxContext): void {
   const { particles, popups, audio, world } = ctx;
   switch (e.type) {
     case "droneKilled": {
+      const streaks = ctx.flags.hud?.streakParticles === true;
       if (e.wasFrozen) {
-        particles.burst(e.x, e.y, [PALETTE.freeze, PALETTE.white, "#dffaff"], 16, 4, 0.7, 0.1);
+        if (streaks) particles.burst(e.x, e.y, [PALETTE.freeze, PALETTE.white, "#dffaff"], 16, 4, 0.7, 0.1, "shard");
+        else particles.burst(e.x, e.y, [PALETTE.freeze, PALETTE.white, "#dffaff"], 16, 4, 0.7, 0.1);
       } else if (e.source === "pulse") {
         particles.burst(e.x, e.y, [PALETTE.pulse, PALETTE.goldPale, "#ffcc77"], 16, 5, 0.65, 0.12);
       } else {
         particles.burst(e.x, e.y, [PALETTE.redBright, PALETTE.gold, "#ff8866"], 14, 5, 0.6, 0.12);
+      }
+      if (streaks) {
+        particles.impactFlash?.(e.x, e.y, 0.38, e.wasFrozen ? "#dffaff" : PALETTE.white);
       }
       // no floating +points outside a real chain: with the dense swarm the
       // numbers cluttered the view. ui.hud adds a rising +N inside chains only.
@@ -488,9 +525,22 @@ export function onEvent(e: GameEvent, ctx: FxContext): void {
       }
       break;
     }
-    case "overdriveFire":
+    case "overdriveFire": {
       lastFireAt = popClock();
+      const holdMs = offensiveHitStopMs(e, ctx.flags.hud, ctx.effects, batchKillCount);
+      if (holdMs > 0) ctx.holdSim(holdMs);
       break;
+    }
+    case "shockwave": {
+      const holdMs = offensiveHitStopMs(e, ctx.flags.hud, ctx.effects, batchKillCount);
+      if (holdMs > 0) ctx.holdSim(holdMs);
+      break;
+    }
+    case "vortexCollapse": {
+      const holdMs = offensiveHitStopMs(e, ctx.flags.hud, ctx.effects, batchKillCount);
+      if (holdMs > 0) ctx.holdSim(holdMs);
+      break;
+    }
     case "graze":
       particles.burst(e.x, e.y, [PALETTE.goldPale, PALETTE.white], 5, 2.5, 0.3, 0.06);
       particles.grazeArc(Math.atan2(e.y - world.ship.y, e.x - world.ship.x));
@@ -503,7 +553,11 @@ export function onEvent(e: GameEvent, ctx: FxContext): void {
       const hud = ctx.flags.hud;
       if (!hud || ctx.effects !== "full") break;
       if (hud.hitStop) ctx.holdSim(hudHitStopMs(hud));
-      if (hud.pops) particles.burst(e.x, e.y, [PALETTE.shield, PALETTE.white, "#cfeeff"], 18, 5.5, 0.55, 0.1);
+      if (hud.pops) {
+        if (hud.streakParticles) particles.burst(e.x, e.y, [PALETTE.shield, PALETTE.white, "#cfeeff"], 18, 5.5, 0.55, 0.1, "shard");
+        else particles.burst(e.x, e.y, [PALETTE.shield, PALETTE.white, "#cfeeff"], 18, 5.5, 0.55, 0.1);
+      }
+      if (hud.streakParticles) particles.impactFlash?.(e.x, e.y, 0.85, PALETTE.white);
       break;
     }
   }

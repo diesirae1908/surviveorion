@@ -42,7 +42,12 @@ export function onEvent(e: GameEvent, ctx: FxContext): void {
     return;
   }
   // gold shards at the ship, in every effects mode (they are the moment itself)
-  ctx.particles.burst(e.x, e.y, SHARD_COLORS, SHARD_COUNT, 11, 1.1, 0.12);
+  if (ctx.flags.hud?.streakParticles) {
+    ctx.particles.burst(e.x, e.y, SHARD_COLORS, SHARD_COUNT, 11, 1.1, 0.12, "shard");
+    ctx.particles.impactFlash?.(e.x, e.y, 0.95, PALETTE.white);
+  } else {
+    ctx.particles.burst(e.x, e.y, SHARD_COLORS, SHARD_COUNT, 11, 1.1, 0.12);
+  }
   if (ctx.effects === "lite") {
     flashStartedAt = null; // lite: no flash, no freeze
     return;

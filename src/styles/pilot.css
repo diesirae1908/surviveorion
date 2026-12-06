@@ -29,7 +29,7 @@
   font-size: 11px;
   font-weight: 700;
   letter-spacing: 0.26em;
-  color: var(--orion-dust);
+  color: var(--orion-bronze);
 }
 
 .pd-insignia {
@@ -61,7 +61,7 @@
   color: var(--orion-starlight);
   overflow-wrap: anywhere;
 }
-.pd[data-mode="ghost"] .pd-callsign { color: var(--orion-dust); }
+.pd[data-mode="ghost"] .pd-callsign { color: var(--orion-bronze); }
 .pd-flag { font-size: 20px; }
 .pd-caption {
   font-size: 12px;
@@ -86,9 +86,9 @@
   padding: 10px 4px 8px;
 }
 .pd-stat-v { font-size: 28px; font-weight: 700; color: var(--orion-starlight); line-height: 1.05; }
-.pd-stat-l { font-size: 10px; font-weight: 700; letter-spacing: 0.2em; color: var(--orion-dust); margin-top: 3px; }
+.pd-stat-l { font-size: 10px; font-weight: 700; letter-spacing: 0.2em; color: var(--orion-bronze); margin-top: 3px; }
 .pd.loading .pd-stat-v { opacity: 0.45; }
-.pd[data-mode="ghost"] .pd-stat-v { color: var(--orion-dust); }
+.pd[data-mode="ghost"] .pd-stat-v { color: var(--orion-bronze); }
 
 .pd-signin-text { font-size: 15px; color: var(--orion-brass); letter-spacing: 0.04em; }
 .pd-signin {
@@ -122,7 +122,7 @@
   margin-top: 8px;
   justify-items: center;
 }
-.pd-dow { font-size: 10px; font-weight: 700; letter-spacing: 0.1em; color: var(--orion-dust); }
+.pd-dow { font-size: 10px; font-weight: 700; letter-spacing: 0.1em; color: var(--orion-bronze); }
 .pd-cell {
   width: 32px;
   height: 32px;
@@ -196,10 +196,10 @@
   background: #0c0c14;
   clip-path: var(--hex);
 }
-.pd-badge.locked .pd-badge-hex { --ring: var(--pd-none); color: var(--orion-dust); font-weight: 700; }
+.pd-badge.locked .pd-badge-hex { --ring: var(--pd-none); color: var(--orion-bronze); font-weight: 700; }
 .pd-badge-name { font-size: 11px; font-weight: 700; line-height: 1.15; letter-spacing: 0.02em; text-align: center; overflow-wrap: break-word; text-wrap: balance; max-width: 100%; }
 @media (max-width: 380px) { .pd-badge-name { font-size: 10px; letter-spacing: 0; } }
-.pd-badge.locked .pd-badge-name { color: var(--orion-dust); }
+.pd-badge.locked .pd-badge-name { color: var(--orion-bronze); }
 .pd-badge-detail { margin-top: 10px; min-height: 2.4em; font-size: 13px; color: var(--orion-brass); text-align: center; }
 
 .pd-rows { width: 100%; display: flex; flex-direction: column; gap: 6px; margin-top: 8px; }

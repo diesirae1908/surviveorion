@@ -402,12 +402,38 @@ function parseSense(v: unknown, fallback: SenseLevel): SenseLevel {
     : fallback;
 }
 
-export function loadSettings(): Settings {
+/** True when localStorage already holds an explicit boolean screenShake preference. */
+export function hasSavedScreenShake(): boolean {
+  try {
+    const raw = localStorage.getItem(SETTINGS_KEY);
+    if (!raw) return false;
+    const parsed = JSON.parse(raw) as Record<string, unknown>;
+    return typeof parsed?.screenShake === "boolean";
+  } catch {
+    return false;
+  }
+}
+
+/**
+ * Effective screen-shake state: strictly honors any explicitly saved user
+ * preference (including `false`), and defaults fresh profiles to enabled when
+ * `ui.hud.microShakeDefault` is ON.
+ */
+export function effectiveScreenShake(
+  settings: Pick<Settings, "screenShake">,
+  hasExplicitPref: boolean,
+  microShakeDefault: boolean,
+): boolean {
+  if (hasExplicitPref) return settings.screenShake;
+  return microShakeDefault ? true : settings.screenShake;
+}
+
+export function loadSettings(opts?: { microShakeDefault?: boolean }): Settings {
   const defaults: Settings = {
     sound: true,
     music: true,
-    // off by default: with Tilt to Live density the shake hurts readability
-    screenShake: false,
+    // Fresh profiles default to micro-shake when ui.hud.microShakeDefault is ON.
+    screenShake: opts?.microShakeDefault === true,
     inertia: false, // direct control by default; inertia is the opt-in add-on
     tiltSensitivity: "med",
     directSpeed: "med",
@@ -422,6 +448,7 @@ export function loadSettings(): Settings {
     return {
       ...defaults,
       ...parsed,
+      screenShake: typeof parsed.screenShake === "boolean" ? parsed.screenShake : defaults.screenShake,
       tiltSensitivity: parseSense(parsed.tiltSensitivity, defaults.tiltSensitivity),
       directSpeed: parseSense(parsed.directSpeed, defaults.directSpeed),
       effects: parsed.effects === "lite" ? "lite" : "full",

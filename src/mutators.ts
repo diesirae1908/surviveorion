@@ -379,7 +379,7 @@ export const MUTATOR_POOL: Mutator[] = [
   {
     id: "great-wall",
     name: "GREAT WALL",
-    briefing: "Today the enemy builds walls. Find the gaps.",
+    briefing: "Today the swarm builds walls. Find the gaps.",
     subline: "No ambient drones at all. Only walls, mega walls, and pincers, faster than usual, released to hunt after their sweep. Deep in the run the walls keep coming faster and stray drones start leaking in.",
     hudRule: "Walls only. They hunt after the sweep.",
     // v3 (round 4): ambient to true zero ("purer" per Lucas's playtest note;

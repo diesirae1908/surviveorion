@@ -30,7 +30,7 @@
   font-size: 10px;
   font-weight: 700;
   letter-spacing: 0.16em;
-  color: var(--orion-dust);
+  color: var(--orion-bronze);
 }
 .ord-list {
   list-style: none;
@@ -88,8 +88,8 @@
   color: #000;
 }
 .ord-row.done .ord-check { background: var(--orion-gold); border-color: var(--orion-gold); }
-.ord-row.done .ord-line { color: var(--orion-dust); text-decoration: line-through; text-decoration-color: rgba(255, 215, 0, 0.45); }
-.ord-row.done .ord-merit { color: var(--orion-dust); }
+.ord-row.done .ord-line { color: var(--orion-bronze); text-decoration: line-through; text-decoration-color: rgba(255, 215, 0, 0.45); }
+.ord-row.done .ord-merit { color: var(--orion-bronze); }
 .ord-signin {
   margin-top: 6px;
   font-size: 12px;
@@ -101,7 +101,7 @@
   margin-top: 8px;
   font-size: 11px;
   letter-spacing: 0.08em;
-  color: var(--orion-dust);
+  color: var(--orion-bronze);
 }
 
 /* --- result block (under the chips) --- */
@@ -183,7 +183,7 @@
 .lad-creed {
   font-size: 10px;
   letter-spacing: 0.2em;
-  color: var(--orion-dust);
+  color: var(--orion-bronze);
   text-align: center;
 }
 .lad .pd-section { margin-top: 6px; text-align: left; }
@@ -205,12 +205,12 @@
   cursor: pointer;
 }
 .lad-trail-label { font-size: 12px; font-weight: 700; letter-spacing: 0.04em; }
-.lad-trail-sub { font-size: 9px; font-weight: 700; letter-spacing: 0.16em; color: var(--orion-dust); min-height: 11px; }
+.lad-trail-sub { font-size: 9px; font-weight: 700; letter-spacing: 0.16em; color: var(--orion-bronze); min-height: 11px; }
 .lad-trail.equipped { border-color: var(--orion-gold); box-shadow: 0 0 10px rgba(255, 215, 0, 0.25); }
 .lad-trail.equipped .lad-trail-sub { color: var(--orion-gold); }
 .lad-trail.locked { opacity: 0.45; background: #08080e; }
 .lad-trail:focus-visible { outline: 2px solid var(--orion-gold); outline-offset: 2px; }
-.lad-note { min-height: 14px; font-size: 11px; color: var(--orion-dust); text-align: center; }
+.lad-note { min-height: 14px; font-size: 11px; color: var(--orion-bronze); text-align: center; }
 
 /* --- board tier chip --- */
 .lad-chip {

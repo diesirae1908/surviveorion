@@ -56,6 +56,8 @@ export interface ShareStats {
   causeLabel?: string;
   /** ui.result params resolved by the caller (preview flags included). Absent = v1 card, square only. */
   resultParams?: { shareV2?: boolean; stories?: boolean } | null;
+  /** Optional pilot callsign rendered on Share Card V2. */
+  callsign?: string;
   /** Challenge link for this share (WS-2 mints it). Absent = the plain surviveorion.com last line. */
   challengeUrl?: string | null;
   /**

@@ -128,7 +128,7 @@
 }
 
 .result-v2 .rv-sub {
-  color: var(--orion-dust);
+  color: var(--orion-bronze);
   font-size: 13px;
   font-weight: var(--orion-weight-label, 600);
   letter-spacing: var(--orion-tracking-label);
@@ -230,7 +230,7 @@
   font-size: 10px;
   font-weight: var(--orion-weight-label, 600);
   letter-spacing: var(--orion-tracking-label);
-  color: var(--orion-dust);
+  color: var(--orion-brass);
 }
 
 .result-v2 .rv-tier.got.copper {
@@ -281,14 +281,14 @@
 }
 
 .result-v2 .rv-chip span {
-  color: var(--orion-dust);
+  color: var(--orion-brass);
   font-size: 10px;
   font-weight: var(--orion-weight-label, 600);
   letter-spacing: var(--orion-tracking-label);
 }
 
 .result-v2 .rv-hot {
-  color: var(--orion-power-pulse);
+  color: var(--orion-flare);
   font-size: 12px;
   font-weight: var(--orion-weight-label, 600);
   letter-spacing: var(--orion-tracking-display);

@@ -29,6 +29,10 @@ const BRONZE = "#aa8844";
 const FLARE = "#fff7e0";
 const RED = "#ff4455";
 const GOLD = "#ffd700";
+const HULL_LINE = "#2a2a3a";
+/** Outer frame inset (square) / chamfer size in card pixels. */
+const FRAME_INSET = 36;
+const FRAME_CHAMFER = 24;
 /** Rajdhani caps and digits run about 0.56 em; the estimate is deliberately a little wide. */
 const EM = 0.56;
 const FONT = "Rajdhani, system-ui, sans-serif";
@@ -69,6 +73,10 @@ export interface ShareCardV2Model {
   contentBottom: number;
   mark: V2Box;
   wordmark: V2Text;
+  /** Optional pilot callsign, right-aligned in the header. Omitted when absent. */
+  callsign?: V2Text;
+  /** Chamfered Hull Line outer frame with gold corner accents. */
+  frame: { x: number; y: number; w: number; h: number; chamfer: number };
   /** Patrol line, then the mutator in red. Same baseline; `y`, `size`, `spacing` shared. */
   sub: { x: number; y: number; size: number; spacing: number; parts: Array<{ text: string; color: string }> };
   trace: {
@@ -177,6 +185,33 @@ export function shareCardV2Model(s: ShareStats, format: ShareCardFormat): ShareC
     spacing: 10,
   });
   addTextBox("wordmark", wordmark);
+  let callsign: V2Text | undefined;
+  const rawCallsign = s.callsign?.trim();
+  if (rawCallsign) {
+    const csSize = Math.round(28 * k);
+    const csSpacing = 3;
+    const wmEnd = wmX + estTextWidth(wordmark.text, wmSize, wordmark.spacing) + 24;
+    const csMaxW = Math.max(80, w - M - wmEnd);
+    const csText = fitTextTo(rawCallsign.toUpperCase(), csSize, csSpacing, csMaxW);
+    callsign = text({
+      text: csText,
+      x: w - M,
+      y: top + Math.round(markSize * 0.56),
+      size: csSize,
+      color: FLARE,
+      weight: 700,
+      align: "right",
+      spacing: csSpacing,
+    });
+    addTextBox("callsign", callsign);
+  }
+  const frame = {
+    x: FRAME_INSET,
+    y: top - FRAME_INSET,
+    w: w - FRAME_INSET * 2,
+    h: bottom - top + FRAME_INSET * 2,
+    chamfer: FRAME_CHAMFER,
+  };
   const subSize = Math.round(22 * k);
   const subSpacing = 4;
   const subY = top + Math.round(markSize * 0.94);
@@ -347,6 +382,8 @@ export function shareCardV2Model(s: ShareStats, format: ShareCardFormat): ShareC
     contentBottom: bottom,
     mark,
     wordmark,
+    ...(callsign ? { callsign } : {}),
+    frame,
     sub: { x: wmX, y: subY, size: subSize, spacing: subSpacing, parts },
     trace: { box: traceBox, points, death, markBox },
     scoreLabel,
@@ -543,9 +580,60 @@ function drawMedal(ctx: CanvasRenderingContext2D, m: ShareCardV2Model, assets: S
   drawText(ctx, md.word);
 }
 
+function drawOuterFrame(ctx: CanvasRenderingContext2D, m: ShareCardV2Model): void {
+  const { x, y, w, h, chamfer: c } = m.frame;
+  const x2 = x + w;
+  const y2 = y + h;
+  const leg = 28;
+  ctx.save();
+  // crisp 2px chamfered Hull Line frame
+  ctx.strokeStyle = HULL_LINE;
+  ctx.lineWidth = 2;
+  ctx.beginPath();
+  ctx.moveTo(x + c, y);
+  ctx.lineTo(x2 - c, y);
+  ctx.lineTo(x2, y + c);
+  ctx.lineTo(x2, y2 - c);
+  ctx.lineTo(x2 - c, y2);
+  ctx.lineTo(x + c, y2);
+  ctx.lineTo(x, y2 - c);
+  ctx.lineTo(x, y + c);
+  ctx.closePath();
+  ctx.stroke();
+
+  // gold chamfered corner accents
+  ctx.strokeStyle = GOLD;
+  ctx.lineWidth = 2.5;
+  ctx.lineCap = "square";
+  ctx.beginPath();
+  // top-left
+  ctx.moveTo(x, y + c + leg);
+  ctx.lineTo(x, y + c);
+  ctx.lineTo(x + c, y);
+  ctx.lineTo(x + c + leg, y);
+  // top-right
+  ctx.moveTo(x2 - c - leg, y);
+  ctx.lineTo(x2 - c, y);
+  ctx.lineTo(x2, y + c);
+  ctx.lineTo(x2, y + c + leg);
+  // bottom-right
+  ctx.moveTo(x2, y2 - c - leg);
+  ctx.lineTo(x2, y2 - c);
+  ctx.lineTo(x2 - c, y2);
+  ctx.lineTo(x2 - c - leg, y2);
+  // bottom-left
+  ctx.moveTo(x + c + leg, y2);
+  ctx.lineTo(x + c, y2);
+  ctx.lineTo(x, y2 - c);
+  ctx.lineTo(x, y2 - c - leg);
+  ctx.stroke();
+  ctx.restore();
+}
+
 /** Paint the v2 card. Pure drawing so tests can run it against a recording context. */
 export function drawShareCardV2(ctx: CanvasRenderingContext2D, m: ShareCardV2Model, assets: ShareCardV2Assets): void {
   drawBackdrop(ctx, m);
+  drawOuterFrame(ctx, m);
   drawTrace(ctx, m, assets);
 
   // header
@@ -558,6 +646,7 @@ export function drawShareCardV2(ctx: CanvasRenderingContext2D, m: ShareCardV2Mod
   setFont(ctx, m.wordmark);
   ctx.fillStyle = wmGrad;
   ctx.fillText(m.wordmark.text, m.wordmark.x, m.wordmark.y);
+  if (m.callsign) drawText(ctx, m.callsign);
   // patrol line: parts share a baseline; advance by measured (or estimated) width
   {
     const sub = m.sub;

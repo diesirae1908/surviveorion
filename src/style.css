@@ -464,7 +464,7 @@ button.launch:disabled {
 }
 
 .pilot-badge .sub {
-  color: var(--orion-dust);
+  color: var(--orion-bronze);
   font-size: 11px;
   text-transform: none;
   letter-spacing: var(--orion-tracking-display);
@@ -550,7 +550,7 @@ button.gold-patrol-plan {
 }
 
 .daily-btn .daily-sub {
-  color: var(--orion-dust);
+  color: var(--orion-brass);
   font-size: 11px;
   text-transform: none;
   letter-spacing: var(--orion-tracking-display);
@@ -887,7 +887,7 @@ button.gold-patrol-plan {
 
 .board-row .device {
   flex-shrink: 0;
-  color: var(--orion-dust);
+  color: var(--orion-bronze);
   font-size: 10px;
   letter-spacing: var(--orion-tracking-display);
   text-transform: uppercase;
@@ -1063,7 +1063,7 @@ button.gold-patrol-plan {
 .cal-mark {
   font-size: 11px;
   line-height: 1;
-  color: var(--orion-dust);
+  color: var(--orion-bronze);
 }
 
 .calendar-day.future {
@@ -1087,7 +1087,7 @@ button.gold-patrol-plan {
 }
 
 .calendar-day.missed {
-  color: var(--orion-dust);
+  color: var(--orion-bronze);
 }
 
 .calendar-day.selected {
@@ -1148,7 +1148,7 @@ button.gold-patrol-plan {
 }
 
 .cal-detail-medal {
-  color: var(--orion-dust);
+  color: var(--orion-bronze);
   font-size: 12px;
   letter-spacing: var(--orion-tracking-body);
   text-transform: uppercase;
@@ -1407,7 +1407,7 @@ a.share-btn:active {
 }
 
 .power-desc {
-  color: var(--orion-dust);
+  color: var(--orion-bronze);
   font-size: 12.5px;
   line-height: 1.35;
 }
@@ -1464,7 +1464,7 @@ a.share-btn:active {
 }
 
 .manual .v {
-  color: var(--orion-dust);
+  color: var(--orion-bronze);
   font-size: 14px;
 }
 
@@ -1491,7 +1491,7 @@ a.share-btn:active {
 }
 
 .keybind-row .v {
-  color: var(--orion-dust);
+  color: var(--orion-bronze);
 }
 
 .keybind-row.listening {
@@ -1774,7 +1774,7 @@ button.link-btn:active {
 
 .board-row .flag {
   flex-shrink: 0;
-  color: var(--orion-dust);
+  color: var(--orion-bronze);
   font-size: 13px;
 }
 
@@ -1798,7 +1798,7 @@ button.link-btn:active {
 /* --- friends --- */
 
 .board-row .pts.dim {
-  color: var(--orion-dust);
+  color: var(--orion-bronze);
   font-weight: normal;
   font-size: 12px;
 }
@@ -3546,7 +3546,7 @@ button.link-btn:active {
 }
 
 .day-card-sub {
-  color: var(--orion-dust);
+  color: var(--orion-bronze);
   font-size: 11px;
   line-height: 1.35;
   display: -webkit-box;
@@ -3851,12 +3851,12 @@ button.day-card-action:active {
 }
 
 .paywall-plan-sub {
-  color: var(--orion-dust);
+  color: var(--orion-bronze);
   font-size: 12px;
 }
 
 .paywall-plan.featured .paywall-plan-sub {
-  color: var(--orion-bronze);
+  color: var(--orion-brass);
 }
 
 .paywall-disclosure {
@@ -4156,7 +4156,7 @@ button.day-card-action:active {
 
 .lobby-meta .dot,
 .lobby-meta .time {
-  color: var(--orion-dust);
+  color: var(--orion-bronze);
 }
 
 .lobby-bar {
@@ -4174,7 +4174,7 @@ button.day-card-action:active {
 .lobby-bl {
   display: flex;
   justify-content: space-between;
-  color: var(--orion-dust);
+  color: var(--orion-bronze);
   font-size: 11px;
   letter-spacing: 0.06em;
 }
@@ -4280,7 +4280,7 @@ button.day-card-action:active {
 }
 
 .lobby-v2 button.lobby-rules-chip {
-  color: var(--orion-dust);
+  color: var(--orion-bronze);
   cursor: pointer;
 }
 
@@ -4388,7 +4388,7 @@ button.day-card-action:active {
 }
 
 .lobby-board-row .rk {
-  color: var(--orion-dust);
+  color: var(--orion-bronze);
   font-size: 12px;
 }
 
@@ -4424,7 +4424,7 @@ button.day-card-action:active {
 }
 
 .lobby-board-gap {
-  color: var(--orion-dust);
+  color: var(--orion-bronze);
   letter-spacing: 0.3em;
   text-align: center;
   padding: 4px 0;
@@ -4504,7 +4504,7 @@ button.lobby-day:focus-visible {
 .lobby-day .dow {
   font-size: 9px;
   letter-spacing: 0.08em;
-  color: var(--orion-dust);
+  color: var(--orion-bronze);
 }
 
 .lobby-streak,

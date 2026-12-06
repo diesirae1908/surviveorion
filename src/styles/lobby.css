@@ -17,45 +17,13 @@
   text-align: left;
   overflow-x: hidden;
   overflow-y: auto;
-  background:
-    radial-gradient(ellipse 90% 50% at 50% 22%, rgba(196, 30, 58, 0.3) 0%, rgba(196, 30, 58, 0) 70%),
-    radial-gradient(ellipse 70% 40% at 15% 85%, rgba(122, 16, 32, 0.28) 0%, rgba(122, 16, 32, 0) 70%),
-    linear-gradient(180deg, #0a0a12 0%, #12121e 60%, #0a0a12 100%);
+  background: linear-gradient(180deg, #0a0a12 0%, #12121e 60%, #0a0a12 100%);
 }
 
-/* slow parallax nebula: a place, not a form */
-.screen.menu.daily-lobby.lobby-v3::before {
-  content: "";
-  display: block;
-  position: fixed;
-  inset: -10%;
-  flex: none;
-  pointer-events: none;
-  z-index: 0;
-  background:
-    radial-gradient(circle at 20% 30%, rgba(255, 215, 0, 0.07) 0, rgba(255, 215, 0, 0) 22%),
-    radial-gradient(circle at 80% 70%, rgba(196, 30, 58, 0.12) 0, rgba(196, 30, 58, 0) 28%);
-  animation: v3-drift 40s ease-in-out infinite alternate;
-}
-
+.screen.menu.daily-lobby.lobby-v3::before,
 .screen.menu.daily-lobby.lobby-v3::after {
   content: none;
   display: none;
-}
-
-@keyframes v3-drift {
-  from {
-    transform: translate3d(-1.5%, -1%, 0);
-  }
-  to {
-    transform: translate3d(1.5%, 1%, 0);
-  }
-}
-
-@media (prefers-reduced-motion: reduce) {
-  .screen.menu.daily-lobby.lobby-v3::before {
-    animation: none;
-  }
 }
 
 .lobby-v3 > * {
@@ -133,7 +101,7 @@
   font-size: 10px;
   font-weight: 700;
   letter-spacing: 0.16em;
-  color: var(--orion-dust);
+  color: var(--orion-bronze);
 }
 
 .lobby-v3 .v3-header-right {
@@ -170,7 +138,7 @@
 }
 
 .lobby-v3 .v3-streak.zero {
-  color: var(--orion-dust);
+  color: var(--orion-bronze);
   border-color: var(--orion-hull-line);
   background: transparent;
 }
@@ -357,7 +325,7 @@
   font-size: 12px;
   font-weight: 700;
   letter-spacing: 0.12em;
-  color: var(--orion-dust);
+  color: var(--orion-bronze);
 }
 
 .lobby-v3 .v3-clock {
@@ -453,7 +421,7 @@
   font-size: 10px;
   font-weight: 700;
   letter-spacing: 0.16em;
-  color: var(--orion-dust);
+  color: var(--orion-bronze);
 }
 
 .lobby-v3 .v3-pod.leader .v3-pod-tag {
@@ -608,7 +576,7 @@
   border: 0;
   box-shadow: none;
   clip-path: none;
-  color: var(--orion-dust);
+  color: var(--orion-bronze);
   text-indent: 0;
   letter-spacing: normal;
   transition: color 0.15s ease;
@@ -853,7 +821,7 @@
 
   .lobby-v3 .v3-pod-rk {
     display: inline;
-    color: var(--orion-dust);
+    color: var(--orion-bronze);
     font-size: 13px;
   }
 

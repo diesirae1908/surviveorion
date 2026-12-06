@@ -21,7 +21,20 @@ export interface TrailCosmetic {
 
 export const LITE_LIFE_SCALE = 0.6;
 
-/** Hull Gold (the default) is `null`: no extra wake, today's look. */
+/**
+ * Default Golden Flight Ribbon (gated by `ui.hud.defaultRibbon`): thin tapered
+ * gold wake for pilots on Hull Gold. Ladder trails below remain clearly richer
+ * (longer life, wider ribbon, or twin/spark/comet effects).
+ */
+export const DEFAULT_GOLDEN_RIBBON: TrailCosmetic = {
+  id: DEFAULT_TRAIL_ID,
+  color: PALETTE.gold,
+  style: "ribbon",
+  life: 0.38,
+  width: 0.13,
+};
+
+/** Hull Gold (the default) is `null` in TRAIL_COSMETICS; `resolveShipTrail` applies the default ribbon when enabled. */
 export const TRAIL_COSMETICS: Record<string, TrailCosmetic> = {
   flare: { id: "flare", color: PALETTE.goldPale, style: "ribbon", life: 0.5, width: 0.16 },
   starlight: { id: "starlight", color: PALETTE.white, style: "ribbon", life: 0.7, width: 0.18 },
@@ -44,6 +57,19 @@ export function trailCosmeticFor(id: string | null | undefined): TrailCosmetic |
 export function equippedTrail(id: string | null | undefined, tier: number): TrailCosmetic | null {
   if (!id || !unlockedTrails(clampTier(tier)).includes(id)) return null;
   return trailCosmeticFor(id);
+}
+
+/**
+ * Resolve the wake trail to draw: an equipped ladder trail always wins; when on
+ * default Hull Gold (`equipped === null`), return `DEFAULT_GOLDEN_RIBBON` if
+ * `defaultRibbon` (`ui.hud.defaultRibbon`) is true, else `null`.
+ */
+export function resolveShipTrail(
+  equipped: TrailCosmetic | null,
+  defaultRibbon: boolean,
+): TrailCosmetic | null {
+  if (equipped) return equipped;
+  return defaultRibbon ? DEFAULT_GOLDEN_RIBBON : null;
 }
 
 export interface WakePoint {

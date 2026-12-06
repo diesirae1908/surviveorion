@@ -159,7 +159,7 @@ export function tick(world: World, input: InputState, dt: number): void {
   // sweep dead drones
   world.drones = world.drones.filter((d) => d.alive);
 
-  world.shake = Math.max(0, world.shake - dt * 1.6);
+  world.shake = Math.max(0, world.shake - dt * 3.8);
 }
 
 /** True invuln that rams on contact: shell, dash, vortex, or a charge window. */

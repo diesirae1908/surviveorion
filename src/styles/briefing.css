@@ -1,4 +1,4 @@
-/* Mission briefing (switch ui.lobby.briefing). Brand tokens only. */
+/* Mission briefing (switch ui.lobby.briefing). Brand tokens and chamfers only. */
 .screen.briefing {
   z-index: 60;
   justify-content: space-between;
@@ -8,9 +8,11 @@
   color: var(--orion-starlight);
 }
 .briefing-back {
+  --c: var(--orion-chamfer-md, 8px);
   position: absolute; top: calc(var(--safe-top, 0px) + 8px); left: calc(var(--safe-left, 0px) + 8px);
   min-width: 44px; min-height: 44px; padding: 0 14px; display: inline-flex; align-items: center; gap: 4px;
-  background: none; border: 1px solid var(--orion-hull-line); border-radius: 22px;
+  background: var(--orion-deep-space); border: 1px solid var(--orion-hull-line); border-radius: 0;
+  clip-path: polygon(var(--c) 0, calc(100% - var(--c)) 0, 100% var(--c), 100% calc(100% - var(--c)), calc(100% - var(--c)) 100%, var(--c) 100%, 0 calc(100% - var(--c)), 0 var(--c));
   color: var(--orion-brass); font: inherit; font-size: 13px; font-weight: 700; letter-spacing: 0.18em; cursor: pointer;
 }
 .briefing-back:hover, .briefing-back:focus-visible { color: var(--orion-gold); border-color: var(--orion-gold); }
@@ -20,15 +22,23 @@
   content: ""; display: inline-block; width: 8px; height: 8px; margin-right: 10px;
   border-radius: 50%; background: var(--orion-alarm); vertical-align: 1px;
 }
-.briefing-patrol { font-size: 12px; letter-spacing: 0.2em; color: var(--orion-dust); }
+.briefing-patrol { font-size: 12px; letter-spacing: 0.2em; color: var(--orion-bronze); }
 .briefing-preview {
+  --c: var(--orion-chamfer-sm, 6px);
   font-size: 11px; font-weight: 700; letter-spacing: 0.24em; padding: 2px 10px;
-  border: 1px solid var(--orion-gold); border-radius: 4px; color: var(--orion-gold);
+  border: 1px solid var(--orion-gold); border-radius: 0; color: var(--orion-gold);
+  clip-path: polygon(var(--c) 0, calc(100% - var(--c)) 0, 100% var(--c), 100% calc(100% - var(--c)), calc(100% - var(--c)) 100%, var(--c) 100%, 0 calc(100% - var(--c)), 0 var(--c));
 }
-.briefing-emblem { width: min(46vw, 200px); aspect-ratio: 1; filter: drop-shadow(0 0 22px rgba(255, 215, 0, 0.35)); }
+.briefing-emblem {
+  width: min(46vw, 200px); aspect-ratio: 1; display: flex; align-items: center; justify-content: center;
+  color: var(--orion-gold); filter: drop-shadow(0 0 22px rgba(255, 215, 0, 0.35));
+}
+.briefing-emblem.briefing-emblem-double { width: min(72vw, 280px); aspect-ratio: auto; gap: 12px; }
 .briefing-emblem svg { width: 100%; height: 100%; display: block; }
+.briefing-emblem.briefing-emblem-double svg { width: min(32vw, 132px); height: min(32vw, 132px); }
+.briefing-emblem svg polygon { fill: rgba(10, 10, 18, 0.78); }
 .briefing-cond { display: flex; flex-direction: column; align-items: center; gap: 4px; }
-.briefing-cond-label { font-size: 12px; letter-spacing: 0.3em; color: var(--orion-dust); }
+.briefing-cond-label { font-size: 12px; letter-spacing: 0.3em; color: var(--orion-bronze); }
 .briefing-name {
   font-size: clamp(26px, 8vw, 44px); font-weight: 700; letter-spacing: 0.12em; line-height: 1.05;
   background: var(--orion-gradient-gold); -webkit-background-clip: text; background-clip: text; color: transparent;
@@ -36,27 +46,36 @@
 }
 .briefing-rows { display: flex; flex-direction: column; gap: 8px; width: min(100%, 420px); }
 .briefing-row {
+  --c: var(--orion-chamfer-md, 8px);
   text-align: left; padding: 10px 14px; border: 1px solid var(--orion-hull-line);
-  border-left: 3px solid var(--orion-gold); border-radius: 8px; background: var(--orion-deep-space);
+  border-left: 3px solid var(--orion-gold); border-radius: 0; background: var(--orion-deep-space);
+  clip-path: polygon(var(--c) 0, calc(100% - var(--c)) 0, 100% var(--c), 100% calc(100% - var(--c)), calc(100% - var(--c)) 100%, var(--c) 100%, 0 calc(100% - var(--c)), 0 var(--c));
 }
 .briefing-row-title { font-size: 15px; font-weight: 700; letter-spacing: 0.04em; color: var(--orion-starlight); }
 .briefing-row-detail { margin-top: 2px; font-size: 13px; color: var(--orion-brass); }
-.briefing-foot { display: flex; flex-direction: column; align-items: center; gap: 12px; width: min(100%, 420px); }
-.briefing-same { font-size: 11px; letter-spacing: 0.24em; color: var(--orion-dust); }
+.briefing-foot { display: flex; flex-direction: column; align-items: center; gap: 10px; width: min(100%, 420px); }
+.briefing-same { font-size: 11px; letter-spacing: 0.24em; color: var(--orion-bronze); }
 .briefing-launch {
-  width: 100%; min-height: 52px; border-radius: 28px; border: 2px solid var(--orion-gold);
+  --c: var(--orion-chamfer-lg, 12px);
+  width: 100%; min-height: 52px; border-radius: 0; border: 2px solid var(--orion-gold);
+  clip-path: polygon(var(--c) 0, calc(100% - var(--c)) 0, 100% var(--c), 100% calc(100% - var(--c)), calc(100% - var(--c)) 100%, var(--c) 100%, 0 calc(100% - var(--c)), 0 var(--c));
   background: var(--orion-deep-space); color: var(--orion-gold); font: inherit; font-size: 16px;
-  font-weight: 700; letter-spacing: 0.3em; cursor: pointer; opacity: 0.35; pointer-events: none;
+  font-weight: 700; letter-spacing: 0.3em; cursor: pointer; opacity: 0.45; pointer-events: none;
 }
 .briefing-ready .briefing-launch { opacity: 1; pointer-events: auto; background: var(--orion-gradient-gold); color: var(--orion-void); }
+.briefing-skip-cue {
+  font-size: 11px; font-weight: 700; letter-spacing: 0.24em; color: var(--orion-brass);
+  opacity: 0.75; transition: opacity 0.18s ease;
+}
+.briefing-ready .briefing-skip-cue { opacity: 0; }
 
-/* animated sequence: emblem spins in, name stamps, rows resolve, launch arms */
-.briefing-anim .briefing-emblem { animation: bf-spin 0.9s var(--orion-ease-out, cubic-bezier(0.16, 1, 0.3, 1)) both; }
-.briefing-anim .briefing-name { animation: bf-stamp 0.3s ease-out 1.4s both; }
-.briefing-anim .briefing-cond-label { animation: bf-fade 0.3s ease-out 1.2s both; }
-.briefing-anim .briefing-row { animation: bf-row 0.35s ease-out calc(2s + var(--bf-i, 0) * 0.5s) both; }
-.briefing-anim .briefing-foot { animation: bf-fade 0.4s ease-out 3.4s both; }
-.briefing-anim .briefing-name.briefing-shake { animation: bf-stamp 0.3s ease-out 1.4s both, bf-shake 0.24s linear 1.4s 1; }
+/* animated sequence scaled to --bf-dur (4000ms legacy, 1400ms ui.funnel) */
+.briefing-anim .briefing-emblem { animation: bf-spin calc(var(--bf-dur, 4000ms) * 0.22) var(--orion-ease-out, cubic-bezier(0.16, 1, 0.3, 1)) both; }
+.briefing-anim .briefing-cond-label { animation: bf-fade 0.25s ease-out calc(var(--bf-dur, 4000ms) * 0.25) both; }
+.briefing-anim .briefing-name { animation: bf-stamp 0.28s ease-out calc(var(--bf-dur, 4000ms) * 0.35) both; }
+.briefing-anim .briefing-row { animation: bf-row 0.3s ease-out calc(var(--bf-dur, 4000ms) * 0.48 + var(--bf-i, 0) * var(--bf-dur, 4000ms) * 0.1) both; }
+.briefing-anim .briefing-foot { animation: bf-fade 0.32s ease-out calc(var(--bf-dur, 4000ms) * 0.72) both; }
+.briefing-anim .briefing-name.briefing-shake { animation: bf-stamp 0.28s ease-out calc(var(--bf-dur, 4000ms) * 0.35) both, bf-shake 0.24s linear calc(var(--bf-dur, 4000ms) * 0.35) 1; }
 @keyframes bf-spin { from { opacity: 0; transform: rotate(-120deg) scale(0.5); } to { opacity: 1; transform: none; } }
 @keyframes bf-stamp { from { opacity: 0; transform: scale(1.5); } to { opacity: 1; transform: none; } }
 @keyframes bf-fade { from { opacity: 0; } to { opacity: 1; } }

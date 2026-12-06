@@ -106,6 +106,8 @@ import {
 } from "./recorder";
 import {
   effectiveEffects,
+  effectiveScreenShake,
+  hasSavedScreenShake,
   loadBestScore,
   loadBestTime,
   loadControlPrefs,
@@ -741,7 +743,10 @@ const input = new Input(canvas);
 const audio = new AudioSystem();
 const particles = new Particles();
 const popups = new Popups();
-const settings = loadSettings();
+let screenShakeExplicit = hasSavedScreenShake();
+const settings = loadSettings({
+  microShakeDefault: clientFlagsSnapshot(PREVIEW_FLAGS).hud?.microShakeDefault === true,
+});
 const controls = loadControlPrefs();
 let keybinds: KeyBindings = loadKeyBindings();
 
@@ -882,6 +887,16 @@ let warpSeconds = WARP_SECONDS;
 audio.setSound(settings.sound);
 audio.setMusic(settings.music);
 
+function syncJuiceFlags(): void {
+  const snap = clientFlagsSnapshot(PREVIEW_FLAGS);
+  audio.setAudioParams(snap.audio);
+  if (!screenShakeExplicit) {
+    settings.screenShake = effectiveScreenShake(settings, false, snap.hud?.microShakeDefault === true);
+  }
+}
+syncJuiceFlags();
+onFlagsChange(syncJuiceFlags);
+
 const api = new Api();
 
 // --- crash reporting ---
@@ -1005,6 +1020,7 @@ function shareCurrent(format: ShareFormat): Promise<ShareOutcome> {
       mutatorNames: sourceMutatorNames ?? todaysMutatorNames,
       medal,
       preview: PREVIEW_ACTIVE,
+      callsign: api.user?.callsign || undefined,
       resultParams: clientFlagsSnapshot(PREVIEW_FLAGS).result,
       ...extras,
     },
@@ -1031,6 +1047,7 @@ const ui = new Ui(settings, {
   onShareStory: () => shareCurrent("story"),
   onToggle: (key: BooleanSetting) => {
     settings[key] = !settings[key];
+    if (key === "screenShake") screenShakeExplicit = true;
     saveSettings(settings);
     if (key === "sound") audio.setSound(settings.sound);
     if (key === "music") audio.setMusic(settings.music);
@@ -1754,7 +1771,7 @@ function buildBriefingContext(quick: boolean): briefing.BriefingContext {
   return {
     patrolDate,
     patrolNumber: dailyNumber(new Date(`${patrolDate}T12:00:00Z`)),
-    mutators: mutators.map((m) => ({ name: m.name, subline: m.subline, hudRule: m.hudRule, tags: m.tags })),
+    mutators: mutators.map((m) => ({ id: m.id, name: m.name, subline: m.subline, hudRule: m.hudRule, tags: m.tags })),
     quick,
     mode,
     archive: isArchiveRun(),
@@ -1763,6 +1780,7 @@ function buildBriefingContext(quick: boolean): briefing.BriefingContext {
     shake: settings.screenShake,
     params: hostLobbyParams(),
     allowed: lobbyHostAllowed(),
+    funnel: clientFlagsSnapshot(PREVIEW_FLAGS).funnel,
     // audio.briefingStamp lands with WS-B; absent until then.
     playStamp: () => (audio as { briefingStamp?: () => void }).briefingStamp?.(),
   };
@@ -2237,6 +2255,7 @@ async function emitNativePlayGameOver(medal: string | null): Promise<void> {
       mutatorNames: lastRunShare.mutatorNames,
       medal: lastRunShare.medal,
       preview: lastRunShare.preview,
+      callsign: api.user?.callsign || undefined,
     };
     shareText = buildShareText(stats);
     try {
@@ -2555,8 +2574,11 @@ document.addEventListener("visibilitychange", () => {
     if (state === "playing") pause();
     audio.pauseMusic();
     audio.setThrustLevel(0);
-  } else if (state === "menu" || state === "gameover" || state === "paused") {
-    if (!IS_NATIVE_PLAY) audio.resumeMusic();
+  } else {
+    audio.resume();
+    if (state === "menu" || state === "gameover" || state === "paused") {
+      if (!IS_NATIVE_PLAY) audio.resumeMusic();
+    }
   }
 });
 
@@ -2617,6 +2639,7 @@ function drainEvents(w: World): void {
     switch (e.type) {
       case "mineExploded":
         particles.burst(e.x, e.y, ["#ff8844", PALETTE.gold, PALETTE.redBright], 26, 7, 0.8, 0.15);
+        if (ctx.flags.hud?.streakParticles) particles.impactFlash(e.x, e.y, 0.85, PALETTE.white);
         audio.mineBoom();
         break;
       case "pickup":
@@ -2653,6 +2676,7 @@ function drainEvents(w: World): void {
         break;
       case "shockwave":
         particles.burst(e.x, e.y, [PALETTE.gold, PALETTE.goldPale], 26, 8, 0.7, 0.14);
+        if (ctx.flags.hud?.streakParticles) particles.impactFlash(e.x, e.y, 0.9, PALETTE.white);
         audio.shockwave();
         break;
       case "pulseCharge":
@@ -2718,6 +2742,7 @@ function drainEvents(w: World): void {
         break;
       case "vortexCollapse":
         particles.burst(e.x, e.y, [PALETTE.vortex, PALETTE.white, "#c4b8ff"], 32, 8, 0.85, 0.15);
+        if (ctx.flags.hud?.streakParticles) particles.impactFlash(e.x, e.y, 1.0, PALETTE.white);
         audio.vortexCollapse();
         break;
       case "arcZap":
@@ -3075,6 +3100,7 @@ window.addEventListener("keydown", (e) => {
   }
 });
 window.addEventListener("pointerdown", () => {
+  audio.resume();
   if (isShellHost() && !shellAudioArmed) {
     shellAudioArmed = true;
     audio.unlock();
