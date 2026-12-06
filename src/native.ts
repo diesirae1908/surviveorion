@@ -190,7 +190,7 @@ export function isSafeExternalHttpsUrl(raw: string): boolean {
   try {
     const u = new URL(raw);
     if (u.protocol !== "https:") return false;
-    const host = u.hostname.toLowerCase();
+    const host = u.hostname.toLowerCase().replace(/\.+$/, "");
     if (!host || host === "stripe.com" || host.endsWith(".stripe.com")) return false;
     return true;
   } catch {

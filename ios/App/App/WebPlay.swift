@@ -552,8 +552,11 @@ final class PlayWebController: UIViewController, WKScriptMessageHandler, WKNavig
             guard let raw = body["url"] as? String,
                   let url = URL(string: raw),
                   url.scheme?.lowercased() == "https",
-                  let host = url.host?.lowercased(),
-                  !host.isEmpty,
+                  let rawHost = url.host?.lowercased() else {
+                return
+            }
+            let host = rawHost.trimmingCharacters(in: CharacterSet(charactersIn: "."))
+            guard !host.isEmpty,
                   host != "stripe.com",
                   !host.hasSuffix(".stripe.com") else {
                 return

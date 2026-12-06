@@ -194,7 +194,7 @@ check("main: shellForce needs the server-confirmed session", /shellForceAllowed\
 check("main: native tier and session events are handled", /"orion-native-tier"/.test(main) && /"orion-native-session"/.test(main) && /adoptStoredSession/.test(main) && /setNativeGold\(gold\)/.test(main));
 check("main: signedOut is posted on a rejected token, once", /onSessionRejected = \(\) =>/.test(main) && /shellSignedOutPosted/.test(main));
 check("main: shellSignedOutPosted latch resets when orion-native-session restores signed-in session", /if \(signedIn\) shellSignedOutPosted = false;/.test(main));
-check("main: pendingNativeAuth clears on shellSettingsClosed, startRun, and pointerdown", /"shellSettingsClosed"/.test(main) && /pendingNativeAuth = null;/.test(main) && /if \(pendingNativeAuth\) pendingNativeAuth = null;/.test(main));
+check("main: pendingNativeAuth clears on shellSettingsClosed and startRun (no racy pointerdown wipe)", /"shellSettingsClosed"/.test(main) && /pendingNativeAuth = null;/.test(main) && !/if \(pendingNativeAuth\) pendingNativeAuth = null;/.test(main));
 check("swift: Settings onDismiss dispatches pushSession and notifySettingsClosed (shellSettingsClosed)", /channel\.pushSession\(\)/.test(orionAppSwift) && /channel\.notifySettingsClosed\(\)/.test(orionAppSwift) && /shellSettingsClosed/.test(webPlaySwift));
 check("swift: PremiumContext maps web paywall sources safely with generic fallback", /static func fromBridge/.test(appModelSwift) && /PremiumContext\.fromBridge\(/.test(webPlaySwift));
 check("ui: showCustomScreen passes this.lobbyParams into tabBar", /showCustomScreen[\s\S]{0,300}tabBar\(opts\.tab, this\.tabCallbacks\(\), this\.lobbyParams\)/.test(ui));

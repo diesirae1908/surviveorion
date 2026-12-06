@@ -1306,7 +1306,13 @@ function syncLobbyFlags(): void {
 syncLobbyFlags();
 onFlagsChange(() => {
   syncLobbyFlags();
-  if (isShellHost() && flagsLoaded() && !shellForced && SHELL_VERSION !== null) {
+  if (
+    isShellHost() &&
+    flagsLoaded() &&
+    !shellForced &&
+    SHELL_VERSION !== null &&
+    Object.keys(PREVIEW_FLAGS).length === 0
+  ) {
     const storage = typeof localStorage !== "undefined" ? localStorage : null;
     saveCachedShellDecision(storage, SHELL_VERSION, decideShell(false));
   }
@@ -2722,6 +2728,7 @@ function submitRun(): void {
           }
         }
         // shell: the guest session now exists, hand it to the Keychain before anything else can fail
+        if (isShellHost()) shellSignedOutPosted = false;
         if (isShellHost()) exportNativeSession();
         renderRankResult(await api.submitScore(run));
         // the name matched this device's existing guest pilot: scores merge
@@ -3338,7 +3345,6 @@ window.addEventListener("touchend", () => {
   armLazyWebAudio();
 });
 window.addEventListener("pointerdown", () => {
-  if (pendingNativeAuth) pendingNativeAuth = null;
   audio.resume();
   armLazyWebAudio();
   if (isShellHost() && !shellAudioArmed) {
