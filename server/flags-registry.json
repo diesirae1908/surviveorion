@@ -13,7 +13,9 @@
       "forms.ion": 2,
       "forms.howlers": 2,
       "forms.vortex": 2,
-      "alwaysHotScale": 2
+      "alwaysHotScale": 2,
+      "bestClearanceInBand": 3,
+      "smoothHotDecay": 3
     }
   },
   "flags": {
@@ -59,7 +61,9 @@
             "howlers": { "on": false, "radiusScale": 1.3, "durationScale": 1.3 },
             "vortex": { "on": false, "killRadiusScale": 1.3 }
           },
-          "alwaysHotScale": 1
+          "alwaysHotScale": 1,
+          "bestClearanceInBand": false,
+          "smoothHotDecay": false
         }
       },
       "bounds": {
@@ -136,7 +140,11 @@
           "hitStop": false,
           "hitStopShieldMs": 60,
           "sky": false,
-          "paceChip": false
+          "paceChip": false,
+          "defaultRibbon": false,
+          "streakParticles": false,
+          "offensiveHitStop": false,
+          "microShakeDefault": false
         }
       },
       "bounds": { "killPopMinChain": [1, 20], "vignetteMaxAlpha": [0, 0.6], "hitStopShieldMs": [0, 150] }
@@ -249,6 +257,121 @@
         "params": { "entries": { "twin-orbs": { "on": true } } }
       },
       "bounds": {}
+    },
+    "anticheat": {
+      "kind": "client",
+      "area": "ops",
+      "description": "Server anti-griefing floor: run tokens, wall-clock ratio, tokenless score cap, and per-IP auth and challenge rate limits. Same-day toggleable, never enters the ruleset.",
+      "default": {
+        "enabled": false,
+        "params": {
+          "runToken": true,
+          "minWallClockRatio": 0.85,
+          "maxRankedSeconds": 1200,
+          "allowLegacyTokenless": true,
+          "tokenlessMaxScore": 250000,
+          "authPerMinIp": 30,
+          "authPerHourIp": 200,
+          "challengeEventCapPerIpDay": 20
+        }
+      },
+      "bounds": {
+        "minWallClockRatio": [0.5, 1],
+        "maxRankedSeconds": [300, 3600],
+        "tokenlessMaxScore": [50000, 1000000],
+        "authPerMinIp": [5, 120],
+        "authPerHourIp": [20, 1000],
+        "challengeEventCapPerIpDay": [5, 200]
+      }
+    },
+    "daily.fairness": {
+      "kind": "gameplay",
+      "area": "gameplay",
+      "description": "Daily Patrol fairness cap: 3 ranked attempts for everyone (Free and Gold), with unlimited unranked replays unlocked after attempt 3 finishes. Date-bound, never enters the ruleset.",
+      "default": {
+        "enabled": false,
+        "params": {
+          "rankedAttempts": 3,
+          "unrankedAfterCap": true,
+          "enforceForGold": true
+        }
+      },
+      "bounds": {
+        "rankedAttempts": [3, 10]
+      }
+    },
+    "medals.v2": {
+      "kind": "gameplay",
+      "area": "gameplay",
+      "description": "Date-bound medal threshold calibration (Copper, Silver, Gold) and inverted difficultyFactor math. Always resolved by patrol date so past archive days keep their historical thresholds. Never enters the ruleset.",
+      "default": {
+        "enabled": false,
+        "params": {
+          "copper": 35000,
+          "silver": 110000,
+          "gold": 260000,
+          "invertDifficultyFactor": true
+        }
+      },
+      "bounds": {
+        "copper": [10000, 80000],
+        "silver": [50000, 200000],
+        "gold": [120000, 400000]
+      }
+    },
+    "bots.v2": {
+      "kind": "gameplay",
+      "area": "gameplay",
+      "description": "Date-bound daily filler bots v2: scales scores by mutator factor, uses realistic survival times, lowers tilt share, and expands callsigns. Resolved by patrol date so past boards never rewrite. Never enters the ruleset.",
+      "default": {
+        "enabled": false,
+        "params": {
+          "scaleByMutator": true,
+          "realisticTimes": true,
+          "tiltRatioPct": 10,
+          "expandedNames": true
+        }
+      },
+      "bounds": {
+        "tiltRatioPct": [0, 50]
+      }
+    },
+    "ui.audio": {
+      "kind": "client",
+      "area": "ui.audio",
+      "description": "Web Audio craft layer: master compressor, shared noise buffer, droneKill voice cap, and filtered synths.",
+      "default": {
+        "enabled": false,
+        "params": {
+          "compressor": true,
+          "sharedNoise": true,
+          "killVoiceLimit": 4,
+          "filteredSynths": true
+        }
+      },
+      "bounds": {
+        "killVoiceLimit": [1, 16]
+      }
+    },
+    "ui.funnel": {
+      "kind": "client",
+      "area": "ui.funnel",
+      "description": "Cold-arrival and WebView funnel improvements: skip web intro gate, skip repeat control modal, skippable First Flight (auto-skipped on challenge links), WebView auth fallback, guest challenge minting, and shorter briefing auto-arm.",
+      "default": {
+        "enabled": false,
+        "params": {
+          "skipIntroGate": true,
+          "skipControlModalAfterFirst": true,
+          "skippableFirstFlight": true,
+          "skipFirstFlightOnChallenge": true,
+          "webViewAuthFallback": true,
+          "guestChallengeMint": true,
+          "briefingMs": 1400
+        }
+      },
+      "bounds": {
+        "briefingMs": [600, 4000]
+      }
     }
   }
 }

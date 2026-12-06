@@ -61,7 +61,24 @@ check("default-on ruleset id literal matches", (() => {
 // config.ts OVERDRIVE is the registry default, nothing else
 check("config.ts OVERDRIVE equals registry defaults", JSON.stringify(OVERDRIVE) === JSON.stringify(registry.flags.overdrive.default.params));
 check("materializing empty params gives the defaults", JSON.stringify(server.materializeParams(registry.flags.overdrive, {})) === JSON.stringify(registry.flags.overdrive.default.params));
-const EXPECTED_KEYS = ["overdrive", "ui.overdriveFx", "ui.hud", "ui.result", "ui.lobby", "ui.challenge", "orders", "app.shell", "app.review", "mutators.overlay"];
+const EXPECTED_KEYS = [
+  "overdrive",
+  "ui.overdriveFx",
+  "ui.hud",
+  "ui.result",
+  "ui.lobby",
+  "ui.challenge",
+  "orders",
+  "app.shell",
+  "app.review",
+  "mutators.overlay",
+  "anticheat",
+  "daily.fairness",
+  "medals.v2",
+  "bots.v2",
+  "ui.audio",
+  "ui.funnel",
+];
 check("all switches default off and the key list is exactly the expected one", Object.values(registry.flags).every((f) => (f as { default: { enabled: boolean } }).default.enabled === false) && JSON.stringify(Object.keys(registry.flags)) === JSON.stringify(EXPECTED_KEYS));
 
 // no rows: ui.challenge is off on both sides, every sub-switch present and true (read with === true)
@@ -90,6 +107,88 @@ const getPath = (o: unknown, dotted: string): unknown => dotted.split(".").reduc
 const defOd = registry.flags.overdrive.default.params;
 check("every capsSince path exists in the overdrive defaults", Object.keys(caps).every((p) => getPath(defOd, p) !== undefined), Object.keys(caps).filter((p) => getPath(defOd, p) === undefined).join(", "));
 check("every capsSince path is a no-op by default (defaults need generation 1)", server.requiredGenForParams(defOd) === 1);
+check("overdrive gen-3 booleans: capsSince = 3, false or absent needs gen 1, true needs gen 3", (() => {
+  const withoutNew = { ...defOd };
+  delete withoutNew.bestClearanceInBand;
+  delete withoutNew.smoothHotDecay;
+  return (
+    caps.bestClearanceInBand === 3 &&
+    caps.smoothHotDecay === 3 &&
+    defOd.bestClearanceInBand === false &&
+    defOd.smoothHotDecay === false &&
+    server.requiredGenForParams(withoutNew) === 1 &&
+    server.requiredGenForParams({ ...defOd, bestClearanceInBand: true }) === 3 &&
+    server.requiredGenForParams({ ...defOd, smoothHotDecay: true }) === 3
+  );
+})());
+check("rulesetIdFor stays identical when new overdrive booleans are false or absent", (() => {
+  const absentRow: FlagRow[] = [{ id: 12, from: "2026-12-01", enabled: true, hash: "1234abcd", params: oldFx.params.overdrive }];
+  const falseRow: FlagRow[] = [{ id: 12, from: "2026-12-01", enabled: true, hash: "1234abcd", params: { ...oldFx.params.overdrive, bestClearanceInBand: false, smoothHotDecay: false } }];
+  return (
+    server.rulesetIdFor("2026-12-06", absentRow) === "overdrive@12#1234abcd" &&
+    server.rulesetIdFor("2026-12-06", falseRow) === "overdrive@12#1234abcd" &&
+    rulesetIdFrom("2026-12-06", absentRow) === rulesetIdFrom("2026-12-06", falseRow) &&
+    server.rulesetIdFor("2026-12-06", []) === "base"
+  );
+})());
+
+// growth-readiness switches: kinds, defaults, bounds clamping
+{
+  const f = registry.flags;
+  check(
+    "new growth switches have expected kinds and areas",
+    f.anticheat.kind === "client" &&
+      f.anticheat.area === "ops" &&
+      f["daily.fairness"].kind === "gameplay" &&
+      f["daily.fairness"].area === "gameplay" &&
+      f["medals.v2"].kind === "gameplay" &&
+      f["medals.v2"].area === "gameplay" &&
+      f["bots.v2"].kind === "gameplay" &&
+      f["bots.v2"].area === "gameplay" &&
+      f["ui.audio"].kind === "client" &&
+      f["ui.audio"].area === "ui.audio" &&
+      f["ui.funnel"].kind === "client" &&
+      f["ui.funnel"].area === "ui.funnel",
+  );
+  const fairLow = server.materializeParamsReport(f["daily.fairness"], { rankedAttempts: 1 });
+  const fairHigh = server.materializeParamsReport(f["daily.fairness"], { rankedAttempts: 99 });
+  check(
+    "daily.fairness.rankedAttempts clamps to [3, 10] floor 3",
+    fairLow.params.rankedAttempts === 3 &&
+      fairHigh.params.rankedAttempts === 10 &&
+      fairLow.clamped.some((c: { path: string; stored: number }) => c.path === "rankedAttempts" && c.stored === 3),
+  );
+  const acClamp = server.materializeParamsReport(f.anticheat, {
+    minWallClockRatio: 0.1,
+    maxRankedSeconds: 9999,
+    tokenlessMaxScore: 1000,
+    authPerMinIp: 1,
+    authPerHourIp: 5000,
+    challengeEventCapPerIpDay: 1,
+  });
+  check(
+    "anticheat bounds clamp all 6 numeric params",
+    acClamp.params.minWallClockRatio === 0.5 &&
+      acClamp.params.maxRankedSeconds === 3600 &&
+      acClamp.params.tokenlessMaxScore === 50000 &&
+      acClamp.params.authPerMinIp === 5 &&
+      acClamp.params.authPerHourIp === 1000 &&
+      acClamp.params.challengeEventCapPerIpDay === 5 &&
+      acClamp.clamped.length === 6,
+  );
+  const medClamp = server.materializeParamsReport(f["medals.v2"], { copper: 1, silver: 999999, gold: 50 });
+  check(
+    "medals.v2 bounds clamp copper/silver/gold",
+    medClamp.params.copper === 10000 && medClamp.params.silver === 200000 && medClamp.params.gold === 120000,
+  );
+  const botClamp = server.materializeParamsReport(f["bots.v2"], { tiltRatioPct: 90 });
+  const audClamp = server.materializeParamsReport(f["ui.audio"], { killVoiceLimit: 0 });
+  const funClamp = server.materializeParamsReport(f["ui.funnel"], { briefingMs: 100 });
+  check(
+    "bots.v2, ui.audio, ui.funnel bounds clamp cleanly",
+    botClamp.params.tiltRatioPct === 50 && audClamp.params.killVoiceLimit === 1 && funClamp.params.briefingMs === 600,
+  );
+}
 
 // every flag key referenced in src/ exists in the registry
 const keys = new Set(Object.keys(registry.flags));

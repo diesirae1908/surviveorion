@@ -79,6 +79,21 @@ check("parseStamp: suffix, no suffix, null, junk", (() => {
   check("requiredGenForParams: defaults and old rows need 1", flagsMod.requiredGenForParams(dp) === 1);
   check("requiredGenForParams: a gen-2 form on needs 2; an off form does not", flagsMod.requiredGenForParams(withForm("arc")) === 2 && flagsMod.requiredGenForParams(withForm("vortex")) === 2 && flagsMod.requiredGenForParams({ ...dp, forms: { ...dp.forms, arc: { ...dp.forms.arc, radiusScale: 2 } } }) === 1);
   check("requiredGenForParams: alwaysHotScale above 1 needs 2", flagsMod.requiredGenForParams({ ...dp, alwaysHotScale: 1.2 }) === 2 && flagsMod.requiredGenForParams({ ...dp, alwaysHotScale: 1 }) === 1);
+  check("requiredGenForParams: gen-3 overdrive booleans need 3 only when true (false or absent needs 1)", (() => {
+    const noGen3 = { ...dp };
+    delete noGen3.bestClearanceInBand;
+    delete noGen3.smoothHotDecay;
+    return (
+      flagsMod.requiredGenForParams(noGen3) === 1 &&
+      flagsMod.requiredGenForParams({ ...dp, bestClearanceInBand: false, smoothHotDecay: false }) === 1 &&
+      flagsMod.requiredGenForParams({ ...dp, bestClearanceInBand: true }) === 3 &&
+      flagsMod.requiredGenForParams({ ...dp, smoothHotDecay: true }) === 3
+    );
+  })());
+  const d4 = addDays(today, 7);
+  for (const rs of ["overdrive@9#aaaaaaaa+g2", "overdrive@9#aaaaaaaa+g3", null]) store.insertScore(other.id, { ...base, dailyDate: d4, ruleset: rs });
+  const h3 = store.rulesetHealthForDay(d4, "overdrive@9#aaaaaaaa", 3);
+  check("health: +g2 stamp is stale on a gen-3 day, +g3 and null are not", h3.total === 3 && h3.stale === 1 && h3.legacy === 1 && h3.mismatch === 1, JSON.stringify(h3));
   const rep = flagsMod.materializeParamsReport(reg.flags.overdrive, { chargePerGraze: 5, forms: { pulse: { fanCount: 99 } }, hotRadius: 2 });
   check("materializeParamsReport lists each clamp and nothing else", rep.clamped.length === 2 && rep.clamped.some((c) => c.path === "chargePerGraze" && c.given === 5 && c.stored === 0.5) && rep.clamped.some((c) => c.path === "forms.pulse.fanCount" && c.given === 99 && c.stored === 5) && rep.params.hotRadius === 2);
   check("materializeParams keeps its return shape (params only)", JSON.stringify(flagsMod.materializeParams(reg.flags.overdrive, {})) === JSON.stringify(dp));
@@ -152,11 +167,28 @@ try {
 
   // --- definitions + empty state ---
   const g0 = await call("GET", "/api/admin/flags", { admin: true });
-  const EXPECTED_KEYS = ["overdrive", "ui.overdriveFx", "ui.hud", "ui.result", "ui.lobby", "ui.challenge", "orders", "app.shell", "app.review", "mutators.overlay"];
+  const EXPECTED_KEYS = [
+    "overdrive",
+    "ui.overdriveFx",
+    "ui.hud",
+    "ui.result",
+    "ui.lobby",
+    "ui.challenge",
+    "orders",
+    "app.shell",
+    "app.review",
+    "mutators.overlay",
+    "anticheat",
+    "daily.fairness",
+    "medals.v2",
+    "bots.v2",
+    "ui.audio",
+    "ui.funnel",
+  ];
   check("admin GET lists exactly the expected switch keys", g0.status === 200 && JSON.stringify(Object.keys(g0.body.flags)) === JSON.stringify(EXPECTED_KEYS) && g0.body.flags["ui.challenge"]?.kind === "client");
   check("app.shell and app.review are client kind, own area, off today and tomorrow", ["app.shell", "app.review"].every((k) => g0.body.flags[k].kind === "client" && g0.body.flags[k].area === k && !g0.body.flags[k].today.enabled && !g0.body.flags[k].tomorrow.enabled));
-  check("admin GET carries capsSince for overdrive (gen 2 paths) and {} for others", g0.body.flags.overdrive.capsSince["forms.arc"] === 2 && g0.body.flags.overdrive.capsSince.alwaysHotScale === 2 && Object.keys(g0.body.flags["ui.hud"].capsSince).length === 0);
-  check("new switches: ui.lobby is client, orders is gameplay/meta", g0.body.flags["ui.lobby"].kind === "client" && g0.body.flags.orders.kind === "gameplay" && g0.body.flags.orders.area === "meta");
+  check("admin GET carries capsSince for overdrive (gen 2 and gen 3 paths) and {} for others", g0.body.flags.overdrive.capsSince["forms.arc"] === 2 && g0.body.flags.overdrive.capsSince.alwaysHotScale === 2 && g0.body.flags.overdrive.capsSince.bestClearanceInBand === 3 && g0.body.flags.overdrive.capsSince.smoothHotDecay === 3 && Object.keys(g0.body.flags["ui.hud"].capsSince).length === 0);
+  check("new switches: ui.lobby is client, orders is gameplay/meta, growth switches match kinds", g0.body.flags["ui.lobby"].kind === "client" && g0.body.flags.orders.kind === "gameplay" && g0.body.flags.orders.area === "meta" && g0.body.flags.anticheat.kind === "client" && g0.body.flags.anticheat.area === "ops" && g0.body.flags["daily.fairness"].kind === "gameplay" && g0.body.flags["medals.v2"].kind === "gameplay" && g0.body.flags["bots.v2"].kind === "gameplay" && g0.body.flags["ui.audio"].kind === "client" && g0.body.flags["ui.funnel"].kind === "client");
   check("sameDayBypass is false on a production-mode server", g0.body.sameDayBypass === false);
   check("all switches resolve off today and tomorrow", Object.values(g0.body.flags).every((f) => !f.today.enabled && !f.tomorrow.enabled));
 
@@ -323,6 +355,24 @@ try {
   const odRows = cfgOv.body.features.flags.overdrive.versions;
   check("an overlay row never enters the ruleset id", flagsMod.rulesetIdFor(ovFrom, odRows) === flagsMod.rulesetIdFor(addDays(ovFrom, -1), odRows));
   check("/api/config carries the overlay rows, every other key keeps its shape", ovRows.length === 2 && cfgOv.body.features.flags["ui.hud"].versions.length >= 1);
+
+  // --- growth-readiness switches: same-day client/ops vs gameplay lead rule + bounds ---
+  const acToday = await call("POST", "/api/admin/flags", { admin: true, body: { key: "anticheat", enabled: true, effectiveFrom: today, params: { minWallClockRatio: 0.2, authPerMinIp: 200 } } });
+  check("anticheat is same-day toggleable and clamps bounds", acToday.status === 200 && acToday.body.row.params.minWallClockRatio === 0.5 && acToday.body.row.params.authPerMinIp === 120, JSON.stringify(acToday.body));
+  const fairToday = await call("POST", "/api/admin/flags", { admin: true, body: { key: "daily.fairness", enabled: true, effectiveFrom: today, params: {} } });
+  check("daily.fairness same-day ON is refused (gameplay lead rule)", fairToday.status === 400);
+  const fairTom = await call("POST", "/api/admin/flags", { admin: true, body: { key: "daily.fairness", enabled: true, effectiveFrom: tomorrow, params: { rankedAttempts: 1 } } });
+  check("daily.fairness tomorrow accepted and clamps rankedAttempts to floor 3", fairTom.status === 200 && fairTom.body.row.params.rankedAttempts === 3, JSON.stringify(fairTom.body));
+  const medToday = await call("POST", "/api/admin/flags", { admin: true, body: { key: "medals.v2", enabled: true, effectiveFrom: today, params: {} } });
+  const botsToday = await call("POST", "/api/admin/flags", { admin: true, body: { key: "bots.v2", enabled: true, effectiveFrom: today, params: {} } });
+  check("medals.v2 and bots.v2 same-day ON are refused (gameplay lead rule)", medToday.status === 400 && botsToday.status === 400);
+  const audToday = await call("POST", "/api/admin/flags", { admin: true, body: { key: "ui.audio", enabled: true, effectiveFrom: today, params: { killVoiceLimit: 99 } } });
+  const funToday = await call("POST", "/api/admin/flags", { admin: true, body: { key: "ui.funnel", enabled: true, effectiveFrom: today, params: { briefingMs: 9999 } } });
+  check("ui.audio and ui.funnel are same-day toggleable and clamp bounds", audToday.status === 200 && audToday.body.row.params.killVoiceLimit === 16 && funToday.status === 200 && funToday.body.row.params.briefingMs === 4000);
+  const gen3Day = addDays(today, 7);
+  const gen3Row = await call("POST", "/api/admin/flags", { admin: true, body: { key: "overdrive", enabled: true, effectiveFrom: gen3Day, params: { bestClearanceInBand: true }, note: "gen 3 day" } });
+  const stGen3 = await call("GET", `/api/admin/stats?date=${gen3Day}`, { admin: true });
+  check("day report: gen-3 overdrive row reports requiredGen 3 and counts +g2 as staleBundle", gen3Row.status === 200 && stGen3.status === 200 && stGen3.body.day?.requiredGen === 3 && stGen3.body.day?.staleBundle === 1, JSON.stringify([gen3Row.status, stGen3.body.day?.requiredGen, stGen3.body.day?.staleBundle]));
 } catch (e) {
   check("overlay run completed", false, String(e?.stack ?? e));
 } finally {

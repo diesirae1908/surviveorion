@@ -4,6 +4,15 @@ Newest first. Every substantive change gets a dated entry here (what changed,
 why, commit hash, follow-ups), committed together with the work. See
 `AGENTS.md` → "Recording your work".
 
+## 2026-12-06 PT: Slice 0 switch registry & parity foundation (all new switches OFF)
+
+- Why: Establish the frozen switch contract for the Lean 80/20 Growth Readiness Plan (Slices 1 to 5) so downstream slices land in parallel with zero `flags-registry.json` merge conflicts and zero behavior change until rows are enabled in `/admin`.
+- What (`server/flags-registry.json`): Added 6 switches, all default `enabled: false`: `anticheat` (client/ops, same-day toggleable, run-token/rate-limit bounds), `daily.fairness` (gameplay, `rankedAttempts` floor 3..10), `medals.v2` (gameplay, date-bound thresholds + `invertDifficultyFactor`), `bots.v2` (gameplay, date-bound bot generator params), `ui.audio` (client, compressor/noise/voice-limit/synths), and `ui.funnel` (client, cold-arrival/WebView/briefing params). Extended `overdrive` with gen-3 booleans `bestClearanceInBand: false` and `smoothHotDecay: false` (`capsSince.overdrive` -> 3, bumping computed `ENGINE_GEN` to 3; defaults and existing rows stay gen 1 and keep identical ruleset hashes). Extended `ui.hud` with `defaultRibbon`, `streakParticles`, `offensiveHitStop`, `microShakeDefault` (all `false` by default).
+- What (`src/flags.ts`): Added typed param interfaces (`AnticheatParams`, `DailyFairnessParams`, `MedalsV2Params`, `BotsV2Params`, `AudioParams`, `FunnelParams`) plus extensions on `OverdriveParams`, `HudParams`, and `ClientFlags` (`audio`, `funnel`). Added typed resolvers: date-resolved `dailyFairnessParamsFor`, `medalsV2ParamsFor`, `botsV2ParamsFor`, plus today-resolved `anticheatParams`, `audioParams`, `funnelParams`.
+- Verified `server/flags.mjs`, `server/rulesetStamp.mjs`, and `server/admin.html` handle all 16 switches, bounds, and gen-3 `capsSince` dynamically with no hardcoded switch lists.
+- Tests (`scripts/test-flag-parity.ts`, `scripts/test-flags.ts`, `scripts/test-server-flags.mjs`): Updated `EXPECTED_KEYS` (16) and `ENGINE_GEN` (3 / `+g3`), and added assertions for new switch defaults, bounds (`rankedAttempts` floor 3), date-bound `medals.v2`/`daily.fairness`/`bots.v2` resolution, gen-3 `capsSince` / `requiredGenForParams` / `rulesetHealthForDay`, and backward-compatible `rulesetIdFor` when `bestClearanceInBand`/`smoothHotDecay` are false or absent.
+- Follow-ups: Slices 1 and 3 branch/rebase from this foundation. Commit: see `git log`.
+
 ## 2026-11-17 PT: CLOAK day clears more (Shockwave in the mix, wider blasts)
 
 - Why: Lucas playing the 2026-11-17 daily: "cloak is not great... we need a way to kill the enemies more than just the cloak, otherwise it just becomes WAYYYY too crowded". Mono-Cloak had one kill source.

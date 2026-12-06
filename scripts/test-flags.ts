@@ -12,6 +12,12 @@ import {
   BASE_RULES,
   ENGINE_GEN,
   activeCreatorPreview,
+  anticheatParams,
+  audioParams,
+  botsV2ParamsFor,
+  dailyFairnessParamsFor,
+  funnelParams,
+  medalsV2ParamsFor,
   ordersParamsFor,
   overlayEntryOn,
   rulesetStamp,
@@ -226,14 +232,36 @@ setRemoteFeatures({
 });
 const oldRules = resolveRunRules(OLD.from, { daily: true });
 check("old-row-930b7b4: overdrive params used exactly as stored (no re-merge of new keys)", JSON.stringify(oldRules.overdrive) === JSON.stringify(OLD.params.overdrive));
-check("old-row-930b7b4: no gen-2 form and no alwaysHotScale present", (() => {
-  const od = oldRules.overdrive as unknown as { forms: Record<string, unknown>; alwaysHotScale?: number };
-  return ["starshell", "arc", "autocannon", "meteors", "razor", "thunder", "cloak", "flare", "ion", "howlers", "vortex"].every((f) => od.forms[f] === undefined) && od.alwaysHotScale === undefined;
+check("old-row-930b7b4: no gen-2 form, no alwaysHotScale, and no gen-3 booleans present", (() => {
+  const od = oldRules.overdrive as unknown as {
+    forms: Record<string, unknown>;
+    alwaysHotScale?: number;
+    bestClearanceInBand?: boolean;
+    smoothHotDecay?: boolean;
+  };
+  return (
+    ["starshell", "arc", "autocannon", "meteors", "razor", "thunder", "cloak", "flare", "ion", "howlers", "vortex"].every((f) => od.forms[f] === undefined) &&
+    od.alwaysHotScale === undefined &&
+    od.bestClearanceInBand === undefined &&
+    od.smoothHotDecay === undefined
+  );
 })());
 check("old-row-930b7b4: ui flags carry none of the new params", (() => {
   const snap = clientFlagsSnapshot();
   const noneOf = (o: object | null, keys: string[]) => !!o && keys.every((k) => (o as Record<string, unknown>)[k] === undefined);
-  return noneOf(snap.hud, ["edgeRadar", "hitStop", "hitStopShieldMs", "sky", "paceChip"]) && noneOf(snap.result, ["shareV2", "stories"]);
+  return (
+    noneOf(snap.hud, [
+      "edgeRadar",
+      "hitStop",
+      "hitStopShieldMs",
+      "sky",
+      "paceChip",
+      "defaultRibbon",
+      "streakParticles",
+      "offensiveHitStop",
+      "microShakeDefault",
+    ]) && noneOf(snap.result, ["shareV2", "stories"])
+  );
 })());
 check("old-row-930b7b4: ui flag snapshot reads the stored values", (() => {
   const snap = clientFlagsSnapshot();
@@ -274,25 +302,73 @@ check("shouldRecordLocalBest: real run records", shouldRecordLocalBest(BASE_RULE
 check("shouldRecordLocalBest: any preview does not", !shouldRecordLocalBest(BASE_RULES, true) && !shouldRecordLocalBest(pv, false) && !shouldRecordLocalBest(pvOff, false));
 
 // bundle generation stamp
-check("ENGINE_GEN is the max capsSince generation (2) and never hand-written", ENGINE_GEN === 2 && ENGINE_GEN === Math.max(...Object.values((registryJson as unknown as { capsSince: Record<string, Record<string, number>> }).capsSince).flatMap((m) => Object.values(m))));
-check("rulesetStamp: base stays base, ruleset ids gain +g<ENGINE_GEN>", rulesetStamp(BASE_RULES) === "base" && rulesetStamp({ ...BASE_RULES, rulesetId: "overdrive@4#cafe0001" }) === "overdrive@4#cafe0001+g2");
+check("ENGINE_GEN is the max capsSince generation (3) and never hand-written", ENGINE_GEN === 3 && ENGINE_GEN === Math.max(...Object.values((registryJson as unknown as { capsSince: Record<string, Record<string, number>> }).capsSince).flatMap((m) => Object.values(m))));
+check("rulesetStamp: base stays base, ruleset ids gain +g<ENGINE_GEN>", rulesetStamp(BASE_RULES) === "base" && rulesetStamp({ ...BASE_RULES, rulesetId: "overdrive@4#cafe0001" }) === "overdrive@4#cafe0001+g3");
 check("rulesetStamp: matches the server's accepted charset and length", /^[a-z0-9.@#:+]+$/.test(rulesetStamp({ ...BASE_RULES, rulesetId: "overdrive@4#cafe0001" })));
 
 // registry shape: defaults are no-op
 check("expected switch keys, all default off", (() => {
   const f = (registryJson as unknown as { flags: Record<string, { default: { enabled: boolean } }> }).flags;
-  const EXPECTED_KEYS = ["overdrive", "ui.overdriveFx", "ui.hud", "ui.result", "ui.lobby", "ui.challenge", "orders", "app.shell", "app.review", "mutators.overlay"];
+  const EXPECTED_KEYS = [
+    "overdrive",
+    "ui.overdriveFx",
+    "ui.hud",
+    "ui.result",
+    "ui.lobby",
+    "ui.challenge",
+    "orders",
+    "app.shell",
+    "app.review",
+    "mutators.overlay",
+    "anticheat",
+    "daily.fairness",
+    "medals.v2",
+    "bots.v2",
+    "ui.audio",
+    "ui.funnel",
+  ];
   return JSON.stringify(Object.keys(f)) === JSON.stringify(EXPECTED_KEYS) && Object.values(f).every((x) => x.default.enabled === false);
 })());
-check("new overdrive form defaults are all off and alwaysHotScale is 1", (() => {
-  const d = (registryJson as unknown as { flags: { overdrive: { default: { params: { forms: Record<string, { on: boolean }>; alwaysHotScale: number } } } } }).flags.overdrive.default.params;
-  return ["starshell", "arc", "autocannon", "meteors", "razor", "thunder", "cloak", "flare", "ion", "howlers", "vortex"].every((f) => d.forms[f].on === false) && d.alwaysHotScale === 1;
+check("new overdrive form defaults are all off, alwaysHotScale is 1, and gen-3 booleans are false", (() => {
+  const d = (
+    registryJson as unknown as {
+      flags: {
+        overdrive: {
+          default: {
+            params: {
+              forms: Record<string, { on: boolean }>;
+              alwaysHotScale: number;
+              bestClearanceInBand: boolean;
+              smoothHotDecay: boolean;
+            };
+          };
+        };
+      };
+    }
+  ).flags.overdrive.default.params;
+  return (
+    ["starshell", "arc", "autocannon", "meteors", "razor", "thunder", "cloak", "flare", "ion", "howlers", "vortex"].every((f) => d.forms[f].on === false) &&
+    d.alwaysHotScale === 1 &&
+    d.bestClearanceInBand === false &&
+    d.smoothHotDecay === false
+  );
 })());
 check("new ui params default off", (() => {
   const f = (registryJson as unknown as { flags: Record<string, { default: { params: Record<string, unknown> } }> }).flags;
   const h = f["ui.hud"].default.params;
   const r = f["ui.result"].default.params;
-  return h.edgeRadar === false && h.hitStop === false && h.sky === false && h.paceChip === false && r.shareV2 === false && r.stories === false;
+  return (
+    h.edgeRadar === false &&
+    h.hitStop === false &&
+    h.sky === false &&
+    h.paceChip === false &&
+    h.defaultRibbon === false &&
+    h.streakParticles === false &&
+    h.offensiveHitStop === false &&
+    h.microShakeDefault === false &&
+    r.shareV2 === false &&
+    r.stories === false
+  );
 })());
 
 // app.shell / app.review: a payload carrying them leaves every existing snapshot and rule identical
@@ -352,6 +428,80 @@ check("mutators.overlay: a row never changes the ruleset id or stamp, or any oth
 check("mutators.overlay: ?flags= preview turns the default entry on (unscored path), default off otherwise", (() => {
   resetFlagsForTest();
   return overlayEntryOn("2026-11-25", "twin-orbs", { "mutators.overlay": true }) && !overlayEntryOn("2026-11-25", "twin-orbs", {});
+})());
+
+// growth-readiness switches: typed resolvers, date-bound medals.v2/daily.fairness/bots.v2, client ui.audio/ui.funnel/anticheat
+check("new growth switches all default null/off", (() => {
+  resetFlagsForTest();
+  const snap = clientFlagsSnapshot();
+  return (
+    dailyFairnessParamsFor("2026-12-06") === null &&
+    medalsV2ParamsFor("2026-12-06") === null &&
+    botsV2ParamsFor("2026-12-06") === null &&
+    anticheatParams() === null &&
+    audioParams() === null &&
+    funnelParams() === null &&
+    snap.audio === null &&
+    snap.funnel === null
+  );
+})());
+check("medals.v2, daily.fairness, bots.v2 resolve strictly by patrolDate (past days keep historical values)", (() => {
+  resetFlagsForTest();
+  setRemoteFeatures({
+    schema: 1,
+    today: "2026-12-10",
+    flags: {
+      "medals.v2": {
+        kind: "gameplay",
+        versions: [
+          row(20, "2026-12-08", true, { copper: 35000, silver: 110000, gold: 260000, invertDifficultyFactor: true }, "med00001"),
+          row(21, "2026-12-12", true, { copper: 40000, silver: 120000, gold: 280000, invertDifficultyFactor: true }, "med00002"),
+        ],
+      },
+      "daily.fairness": {
+        kind: "gameplay",
+        versions: [row(22, "2026-12-08", true, { rankedAttempts: 3, unrankedAfterCap: true, enforceForGold: true }, "fair0001")],
+      },
+      "bots.v2": {
+        kind: "gameplay",
+        versions: [row(23, "2026-12-09", true, { scaleByMutator: true, realisticTimes: true, tiltRatioPct: 10, expandedNames: true }, "bots0001")],
+      },
+    },
+  });
+  const ok =
+    medalsV2ParamsFor("2026-12-07") === null &&
+    medalsV2ParamsFor("2026-12-08")?.copper === 35000 &&
+    medalsV2ParamsFor("2026-12-11")?.gold === 260000 &&
+    medalsV2ParamsFor("2026-12-12")?.copper === 40000 &&
+    dailyFairnessParamsFor("2026-12-07") === null &&
+    dailyFairnessParamsFor("2026-12-08")?.rankedAttempts === 3 &&
+    botsV2ParamsFor("2026-12-08") === null &&
+    botsV2ParamsFor("2026-12-09")?.tiltRatioPct === 10 &&
+    resolveRunRules("2026-12-10", { daily: true }) === BASE_RULES;
+  resetFlagsForTest();
+  return ok;
+})());
+check("?flags= preview resolves defaults for ui.audio, ui.funnel, anticheat, daily.fairness, medals.v2, bots.v2", (() => {
+  resetFlagsForTest();
+  const parsed = parsePreviewFlags("?flags=ui.audio:on,ui.funnel:on,anticheat:on,daily.fairness:on,medals.v2:on,bots.v2:on");
+  const aud = audioParams(parsed);
+  const fun = funnelParams(parsed);
+  const ac = anticheatParams(parsed);
+  const fair = dailyFairnessParamsFor("2026-12-06", parsed);
+  const med = medalsV2ParamsFor("2026-12-06", parsed);
+  const bots = botsV2ParamsFor("2026-12-06", parsed);
+  return (
+    aud?.killVoiceLimit === 4 &&
+    aud.compressor === true &&
+    fun?.briefingMs === 1400 &&
+    fun.guestChallengeMint === true &&
+    ac?.minWallClockRatio === 0.85 &&
+    ac.tokenlessMaxScore === 250000 &&
+    fair?.rankedAttempts === 3 &&
+    med?.copper === 35000 &&
+    med.invertDifficultyFactor === true &&
+    bots?.tiltRatioPct === 10
+  );
 })());
 
 // lobby fill targets still exist in source (a v3 lobby must keep them)

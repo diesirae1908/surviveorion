@@ -58,6 +58,10 @@ export interface OverdriveParams {
   };
   /** Generation 2: scale of the swarm heat when a mutator keeps it always hot. Absent in older rows: 1. */
   alwaysHotScale?: number;
+  /** Generation 3: track minimum clearance in band and allow outer -> mid -> razor upgrade inside cooldown. Absent in older rows: false. */
+  bestClearanceInBand?: boolean;
+  /** Generation 3: smoothly drain charge at hotMaxSeconds instead of hard-wiping to 0. Absent in older rows: false. */
+  smoothHotDecay?: boolean;
 }
 export type OverdriveRules = OverdriveParams;
 
@@ -87,6 +91,11 @@ export interface HudParams {
   hitStopShieldMs?: number;
   sky?: boolean;
   paceChip?: boolean;
+  /** Growth-readiness visual and feel knobs, read only when present (`=== true`). */
+  defaultRibbon?: boolean;
+  streakParticles?: boolean;
+  offensiveHitStop?: boolean;
+  microShakeDefault?: boolean;
 }
 export interface ResultParams {
   deathMoment: boolean;
@@ -140,13 +149,69 @@ export interface OrdersParams {
   pool: Record<string, { on: boolean; target: number }>;
 }
 
-/** The three presentation flags for today. null = off. */
+/** Server anti-griefing floor (anticheat, client/ops kind). Same-day toggleable, never enters the ruleset. */
+export interface AnticheatParams {
+  runToken: boolean;
+  minWallClockRatio: number;
+  maxRankedSeconds: number;
+  allowLegacyTokenless: boolean;
+  tokenlessMaxScore: number;
+  authPerMinIp: number;
+  authPerHourIp: number;
+  challengeEventCapPerIpDay: number;
+}
+
+/** Daily Patrol fairness cap (daily.fairness, gameplay kind, date-bound). Never enters the ruleset. */
+export interface DailyFairnessParams {
+  rankedAttempts: number;
+  unrankedAfterCap: boolean;
+  enforceForGold: boolean;
+}
+
+/** Date-bound medal calibration (medals.v2, gameplay kind). Always resolved by patrol date. Never enters the ruleset. */
+export interface MedalsV2Params {
+  copper: number;
+  silver: number;
+  gold: number;
+  invertDifficultyFactor: boolean;
+}
+
+/** Date-bound daily filler bots v2 (bots.v2, gameplay kind). Resolved by patrol date so past boards never rewrite. */
+export interface BotsV2Params {
+  scaleByMutator: boolean;
+  realisticTimes: boolean;
+  tiltRatioPct: number;
+  expandedNames: boolean;
+}
+
+/** Web Audio craft layer (ui.audio). Sub-switches default true; gated by `enabled`. */
+export interface AudioParams {
+  compressor: boolean;
+  sharedNoise: boolean;
+  killVoiceLimit: number;
+  filteredSynths: boolean;
+}
+
+/** Cold-arrival and WebView funnel layer (ui.funnel). Sub-switches default true; gated by `enabled`. */
+export interface FunnelParams {
+  skipIntroGate: boolean;
+  skipControlModalAfterFirst: boolean;
+  skippableFirstFlight: boolean;
+  skipFirstFlightOnChallenge: boolean;
+  webViewAuthFallback: boolean;
+  guestChallengeMint: boolean;
+  briefingMs: number;
+}
+
+/** The `ui.*` presentation flags for today. null = off. */
 export interface ClientFlags {
   overdriveFx: OverdriveFxParams | null;
   hud: HudParams | null;
   result: ResultParams | null;
   lobby: LobbyParams | null;
   challenge: ChallengeParams | null;
+  audio: AudioParams | null;
+  funnel: FunnelParams | null;
 }
 
 /** The two app-only switches. Kept out of `ClientFlags` so the website's snapshot never carries them. */
@@ -531,6 +596,63 @@ export function overlayEntryOn(patrolDate: string, id: string, previewFlags?: Re
   return !!e && e.flag.enabled && (e.flag.params as MutatorOverlayParams | undefined)?.entries?.[id]?.on === true;
 }
 
+/**
+ * `daily.fairness` params for a patrol date (honors a creator preview and
+ * `?flags=`), or null when the switch is off. Date-bound gameplay switch.
+ */
+export function dailyFairnessParamsFor(
+  patrolDate: string,
+  previewFlags?: Record<string, boolean>,
+): DailyFairnessParams | null {
+  const pf = previewFlags && Object.keys(previewFlags).length > 0 ? previewFlags : undefined;
+  const e = effectiveFlag("daily.fairness", patrolDate, pf);
+  return e && e.flag.enabled ? (e.flag.params as DailyFairnessParams) : null;
+}
+
+/**
+ * `medals.v2` params for a patrol date (honors a creator preview and `?flags=`),
+ * or null when the switch is off. Always resolved by patrol date so past Patrol
+ * Calendar days keep their historical medal thresholds.
+ */
+export function medalsV2ParamsFor(
+  patrolDate: string,
+  previewFlags?: Record<string, boolean>,
+): MedalsV2Params | null {
+  const pf = previewFlags && Object.keys(previewFlags).length > 0 ? previewFlags : undefined;
+  const e = effectiveFlag("medals.v2", patrolDate, pf);
+  return e && e.flag.enabled ? (e.flag.params as MedalsV2Params) : null;
+}
+
+/**
+ * `bots.v2` params for a patrol date (honors a creator preview and `?flags=`),
+ * or null when the switch is off. Date-bound so past boards never rewrite.
+ */
+export function botsV2ParamsFor(
+  patrolDate: string,
+  previewFlags?: Record<string, boolean>,
+): BotsV2Params | null {
+  const pf = previewFlags && Object.keys(previewFlags).length > 0 ? previewFlags : undefined;
+  const e = effectiveFlag("bots.v2", patrolDate, pf);
+  return e && e.flag.enabled ? (e.flag.params as BotsV2Params) : null;
+}
+
+/** `anticheat` params for today (same-day ops/client switch), or null when off. */
+export function anticheatParams(previewFlags?: Record<string, boolean>): AnticheatParams | null {
+  const pf = previewFlags && Object.keys(previewFlags).length > 0 ? previewFlags : undefined;
+  const e = effectiveFlag("anticheat", patrolToday(), pf);
+  return e && e.flag.enabled ? (e.flag.params as AnticheatParams) : null;
+}
+
+/** `ui.audio` params for today, or null when off. */
+export function audioParams(previewFlags?: Record<string, boolean>): AudioParams | null {
+  return clientFlagsSnapshot(previewFlags).audio;
+}
+
+/** `ui.funnel` params for today, or null when off. */
+export function funnelParams(previewFlags?: Record<string, boolean>): FunnelParams | null {
+  return clientFlagsSnapshot(previewFlags).funnel;
+}
+
 /** The `ui.*` flags for today, cached per patrol date until flags change. */
 export function clientFlagsSnapshot(preview?: Record<string, boolean>): ClientFlags {
   const previewFlags = preview && Object.keys(preview).length > 0 ? preview : undefined;
@@ -549,6 +671,8 @@ export function clientFlagsSnapshot(preview?: Record<string, boolean>): ClientFl
     result: pick<ResultParams>("ui.result"),
     lobby: pick<LobbyParams>("ui.lobby"),
     challenge: pick<ChallengeParams>("ui.challenge"),
+    audio: pick<AudioParams>("ui.audio"),
+    funnel: pick<FunnelParams>("ui.funnel"),
   };
   if (!previewFlags) snapshotCache = { date: today, stamp, cp, flags };
   return flags;
