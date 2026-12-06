@@ -9,6 +9,17 @@ enum PremiumContext: String, Identifiable {
 
     var id: String { rawValue }
 
+    /// Maps web paywall source strings to a native context, falling back safely to `.generic`.
+    static func fromBridge(_ raw: String?) -> PremiumContext {
+        guard let raw else { return .generic }
+        if let direct = PremiumContext(rawValue: raw) { return direct }
+        switch raw {
+        case "calendar_unlock", "archive_day": return .calendar
+        case "wingmates": return .squadrons
+        default: return .generic
+        }
+    }
+
     var subhead: String {
         switch self {
         case .calendar: return "Unlimited Daily runs today, plus every past patrol."

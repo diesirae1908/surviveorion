@@ -63,6 +63,7 @@ import {
   isNativePlay,
   nativeNotifPrefs,
   openPrivacyPolicy,
+  postNativeOpenUrl,
   setNativeNotifDaily,
   setNativeNotifStreak,
 } from "./native";
@@ -722,6 +723,7 @@ export class Ui {
     fairness?: boolean;
     unrankedOpen?: boolean;
     showGoldOffer?: boolean;
+    onDismiss?: () => void;
   }): void {
     this.hidePatrolComplete();
     const fairness = this.isGoldFairness(opts?.fairness);
@@ -738,7 +740,10 @@ export class Ui {
         `<p>${line1}</p>` + (opts?.isGold ? "" : `<p>${line2}</p>`),
       ),
     );
-    const primary = this.button("See You Tomorrow", true, () => this.hidePatrolComplete());
+    const primary = this.button("See You Tomorrow", true, () => {
+      this.hidePatrolComplete();
+      opts?.onDismiss?.();
+    });
     primary.classList.add("chamfer");
     card.appendChild(primary);
     if (!opts?.isGold && opts?.showGoldOffer !== false && this.cb.onUnlockGoldPatrol) {
@@ -857,6 +862,16 @@ export class Ui {
     privacy.target = "_blank";
     privacy.rel = "noopener";
     privacy.textContent = "Privacy";
+    if (isAppBinary()) {
+      terms.addEventListener("click", (e) => {
+        e.preventDefault();
+        postNativeOpenUrl(terms.href);
+      });
+      privacy.addEventListener("click", (e) => {
+        e.preventDefault();
+        postNativeOpenUrl(privacy.href);
+      });
+    }
     footer.append(terms, this.el("span", "paywall-footer-dot", "·"), privacy);
     screen.appendChild(footer);
 
@@ -1268,6 +1283,13 @@ export class Ui {
       more.target = "_blank";
       more.rel = "noopener";
       more.textContent = "See more →";
+      if (isAppBinary()) {
+        const href = update.link;
+        more.addEventListener("click", (e) => {
+          e.preventDefault();
+          postNativeOpenUrl(href);
+        });
+      }
       card.appendChild(more);
     }
     const dismiss = (): void => {
@@ -2072,8 +2094,8 @@ export class Ui {
     const screen = this.el("div", "screen", "");
     if (opts.back) this.makeSubmenu(screen, opts.back);
     build(screen);
-    if (opts.tab) {
-      const bar = tabBar(opts.tab, this.tabCallbacks());
+    if (opts.tab && this.lobbyAllowed()) {
+      const bar = tabBar(opts.tab, this.tabCallbacks(), this.lobbyParams);
       if (bar) screen.appendChild(bar);
     }
     this.root.appendChild(screen);

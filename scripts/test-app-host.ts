@@ -7,13 +7,17 @@
  */
 import { readFileSync } from "node:fs";
 import {
+  PRIVACY_URL,
   apiBase,
   appHost,
   classifyAppHost,
   isAppBinary,
+  isSafeExternalHttpsUrl,
   isShellHost,
   nativeGold,
+  openPrivacyPolicy,
   parseNativeShell,
+  postNativeOpenUrl,
   postNativePremium,
   setNativeGold,
 } from "../src/native.ts";
@@ -92,8 +96,54 @@ check("shell: no gold until native says so", nativeGold() === false);
 setNativeGold(true);
 check("shell: pushed tier gold", nativeGold() === true);
 posts.length = 0;
-postNativePremium("calendar");
-check("shell: premium posts to the bridge", posts.length === 1 && (posts[0] as { type: string }).type === "premium");
+postNativePremium("lobby_upsell");
+check(
+  "shell: premium posts real source to the bridge",
+  posts.length === 1 &&
+    (posts[0] as { type: string; source?: string; context?: string }).type === "premium" &&
+    (posts[0] as { source?: string }).source === "lobby_upsell" &&
+    (posts[0] as { context?: string }).context === "lobby_upsell",
+);
+posts.length = 0;
+postNativePremium("patrol_complete");
+check(
+  "shell: patrol_complete source passes through unchanged",
+  posts.length === 1 && (posts[0] as { source?: string }).source === "patrol_complete",
+);
+
+// --- external https:// bridge guard (WKWebView) ---
+check("url guard: allows https links", isSafeExternalHttpsUrl(PRIVACY_URL) && isSafeExternalHttpsUrl("https://surviveorion.com/terms.html"));
+check(
+  "url guard: blocks non-https, invalid, and stripe hosts",
+  !isSafeExternalHttpsUrl("http://surviveorion.com/privacy.html") &&
+    !isSafeExternalHttpsUrl("javascript:alert(1)") &&
+    !isSafeExternalHttpsUrl("file:///etc/passwd") &&
+    !isSafeExternalHttpsUrl("tel:12345") &&
+    !isSafeExternalHttpsUrl("orion://play/daily") &&
+    !isSafeExternalHttpsUrl("not-a-url") &&
+    !isSafeExternalHttpsUrl("https://stripe.com/pay") &&
+    !isSafeExternalHttpsUrl("https://checkout.stripe.com/c/pay/123"),
+);
+posts.length = 0;
+check("shell: postNativeOpenUrl posts https openUrl", postNativeOpenUrl(PRIVACY_URL) && posts.length === 1 && (posts[0] as { type: string; url?: string }).type === "openUrl" && (posts[0] as { url?: string }).url === PRIVACY_URL);
+posts.length = 0;
+check("shell: postNativeOpenUrl rejects non-https and stripe", !postNativeOpenUrl("javascript:alert(1)") && !postNativeOpenUrl("http://example.com") && !postNativeOpenUrl("https://checkout.stripe.com/x") && posts.length === 0);
+posts.length = 0;
+openPrivacyPolicy();
+check("shell: openPrivacyPolicy uses native openUrl bridge instead of window.open", posts.length === 1 && (posts[0] as { type: string; url?: string }).type === "openUrl" && (posts[0] as { url?: string }).url === PRIVACY_URL);
+
+setHost("?nativePlay=daily", true);
+posts.length = 0;
+check("play: postNativeOpenUrl also works in play WKWebView", postNativeOpenUrl("https://surviveorion.com/terms.html") && posts.length === 1);
+
+setHost("", false);
+posts.length = 0;
+const opened: Array<[string, string | undefined, string | undefined]> = [];
+g.window = { open: (u: string, t?: string, f?: string) => opened.push([u, t, f]) };
+check("web: postNativeOpenUrl is a no-op", !postNativeOpenUrl(PRIVACY_URL) && posts.length === 0);
+openPrivacyPolicy();
+check("web: openPrivacyPolicy keeps window.open(..., '_blank', 'noopener')", opened.length === 1 && opened[0]![0] === PRIVACY_URL && opened[0]![1] === "_blank" && opened[0]![2] === "noopener");
+
 setHost("?shell=1", false, "capacitor:");
 check("shell: capacitor origin alone counts as a bridge", appHost() === "shell");
 
@@ -148,6 +198,15 @@ check("ui: App Store CTA hidden in the app (no APP_STORE_LIVE const left)", !/\b
 check("ui: lobby upsell has no required price", !/info\.showWebGoldPatrol && info\.goldPatrolPrices &&/.test(ui));
 check("main: lobby info prices only on the website", /goldPatrolPrices: webStripeBillingAvailable\(\)/.test(main));
 check("main: every Gold entry goes through openGoldPatrol", count(main, /openGoldPatrol\(/g) >= 5);
+check("main: openGoldPatrol passes real source to postNativePremium", /if \(isAppBinary\(\)\) postNativePremium\(source\)/.test(body(main, /function openGoldPatrol\(/)));
+check("ui: Field Update external links bridge through postNativeOpenUrl inside app binary", /field-update-more[\s\S]{0,400}postNativeOpenUrl/.test(ui));
+{
+  const webPlaySwift = src("ios/App/App/WebPlay.swift");
+  check(
+    "swift: openUrl handler validates https scheme and blocks stripe hosts before UIApplication.shared.open",
+    /case "openUrl":[\s\S]{0,300}url\.scheme\?\.lowercased\(\) == "https"[\s\S]{0,250}stripe\.com[\s\S]{0,250}UIApplication\.shared\.open\(url\)/.test(webPlaySwift),
+  );
+}
 
 if (failures > 0) {
   console.error(`\n${failures} check(s) failed`);

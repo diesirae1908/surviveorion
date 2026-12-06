@@ -419,6 +419,11 @@ final class PlayWebController: UIViewController, WKScriptMessageHandler, WKNavig
         webView?.evaluateJavaScript(js, completionHandler: nil)
     }
 
+    /// Tells the web shell that native Settings closed so cancelled auth callbacks clear cleanly.
+    func notifySettingsClosed() {
+        webView?.evaluateJavaScript("window.dispatchEvent(new Event('shellSettingsClosed'))", completionHandler: nil)
+    }
+
     private static func jsLiteral(_ s: String?) -> String {
         guard let s else { return "null" }
         let escaped = s
@@ -518,8 +523,8 @@ final class PlayWebController: UIViewController, WKScriptMessageHandler, WKNavig
                 self?.delegate?.playWebControllerDidUpdateResult(result)
             }
         case "premium":
-            let raw = body["context"] as? String ?? "calendar"
-            let ctx = PremiumContext(rawValue: raw) ?? .calendar
+            let raw = (body["source"] as? String) ?? (body["context"] as? String)
+            let ctx = PremiumContext.fromBridge(raw)
             DispatchQueue.main.async { [weak self] in
                 self?.presentPremium(ctx)
             }
@@ -542,6 +547,19 @@ final class PlayWebController: UIViewController, WKScriptMessageHandler, WKNavig
             DispatchQueue.main.async { [weak self] in
                 self?.delegate?.playWebControllerDidRequestAnalytics()
                 self?.finish(.quit)
+            }
+        case "openUrl":
+            guard let raw = body["url"] as? String,
+                  let url = URL(string: raw),
+                  url.scheme?.lowercased() == "https",
+                  let host = url.host?.lowercased(),
+                  !host.isEmpty,
+                  host != "stripe.com",
+                  !host.hasSuffix(".stripe.com") else {
+                return
+            }
+            DispatchQueue.main.async {
+                UIApplication.shared.open(url)
             }
         default:
             break
@@ -666,6 +684,7 @@ final class ShellChannel: ObservableObject {
 
     func pushTier(_ gold: Bool) { controller?.pushTier(gold) }
     func pushSession() { controller?.pushSession() }
+    func notifySettingsClosed() { controller?.notifySettingsClosed() }
     func isPresenting() -> Bool { controller?.presentedViewController != nil }
 }
 

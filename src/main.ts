@@ -185,6 +185,8 @@ import {
   parseShellAppVersion,
   parseShellSessions,
   parseTierEvent,
+  resolveShellDecisionWithCache,
+  saveCachedShellDecision,
   shellDecision,
   shellForceAllowed,
   shellForceRequested,
@@ -428,7 +430,7 @@ function openWebGoldPatrolPaywall(source: PaywallSource = paywallSource): void {
  * bridge. Website: the Stripe paywall. Nothing else calls `openWebGoldPatrolPaywall`.
  */
 function openGoldPatrol(source: PaywallSource = "lobby_upsell"): void {
-  if (isAppBinary()) postNativePremium("calendar");
+  if (isAppBinary()) postNativePremium(source);
   else openWebGoldPatrolPaywall(source);
 }
 /** Manage Gold: the native screen in the app, the Stripe portal on the website. */
@@ -1274,14 +1276,17 @@ function shellFlagPreview(): Record<string, boolean> {
   return shellForced ? { ...PREVIEW_FLAGS, "ui.lobby": true, "app.shell": true } : PREVIEW_FLAGS;
 }
 
-function decideShell(): ShellDecision {
+function decideShell(useCache = false): ShellDecision {
   const preview = shellFlagPreview();
-  return shellDecision({
+  const input = {
     shellVersion: SHELL_VERSION,
     flagsLoaded: flagsLoaded() || shellForced,
     appShell: appFlags(preview).appShell,
     lobby: clientFlagsSnapshot(preview).lobby,
-  });
+  };
+  if (!useCache) return shellDecision(input);
+  const storage = typeof localStorage !== "undefined" ? localStorage : null;
+  return resolveShellDecisionWithCache(input, storage, { forced: shellForced });
 }
 
 /** The web lobby v3 is built on the website, and in the app only when the shell is on. */
@@ -1299,7 +1304,13 @@ function syncLobbyFlags(): void {
   ui.setLobbyFlags(hostLobbyParams(), lobbyHostAllowed());
 }
 syncLobbyFlags();
-onFlagsChange(syncLobbyFlags);
+onFlagsChange(() => {
+  syncLobbyFlags();
+  if (isShellHost() && flagsLoaded() && !shellForced && SHELL_VERSION !== null) {
+    const storage = typeof localStorage !== "undefined" ? localStorage : null;
+    saveCachedShellDecision(storage, SHELL_VERSION, decideShell(false));
+  }
+});
 
 const community = new CommunityUi(
   document.getElementById("ui")!,
@@ -1307,6 +1318,7 @@ const community = new CommunityUi(
   showMenu,
   () => {
     applyCreatorAccess(api.clipInbox);
+    if (isShellHost() && api.user) shellSignedOutPosted = false;
     if (isShellHost()) exportNativeSession();
   },
 );
@@ -1410,6 +1422,7 @@ function maybeAskForReview(): void {
   // let the lobby paint first so the dialog lands on a calm screen
   window.setTimeout(() => {
     if (state !== "menu") return;
+    if (ui.hasPatrolComplete()) return;
     // stored only when the ask is actually sent (a quick FLY within 700 ms must not burn the version)
     try {
       if (SHELL_APP_VERSION) localStorage.setItem(REVIEW_ASKED_KEY, SHELL_APP_VERSION);
@@ -2055,6 +2068,7 @@ function toPaceRows(d: { entries: { callsign: string; best: number }[] }): pace.
 
 function startRun(): void {
   reviewCandidate = null; // a new run voids any held review ask
+  pendingNativeAuth = null;
   audio.unlock();
   // boards are per platform: phone tilt, phone touch stick, or desktop keys
   runMode = input.tiltActive ? "tilt" : isTouchDevice() ? "touch" : "desktop";
@@ -2608,6 +2622,7 @@ function maybeShowPatrolComplete(fromGameOver: boolean): void {
     fairness: todayFairness()?.enforceForGold === true,
     unrankedOpen: unrankedDailyUnlocked(),
     showGoldOffer: goldOfferAvailable(),
+    onDismiss: () => maybeAskForReview(),
   });
 }
 
@@ -3195,7 +3210,7 @@ function skipDeathCinematic(): void {
 const apiInit = api.init();
 
 /** How long the shell waits for flags before deciding (Swift's own fallback is 8 s of silence). */
-const SHELL_FLAGS_WAIT_MS = 1500;
+const SHELL_FLAGS_WAIT_MS = 2500;
 /** `shellForce=1` also needs the server-confirmed crew session, so it waits for /api/me too. */
 const SHELL_FORCE_WAIT_MS = 4000;
 let shellSignedOutPosted = false;
@@ -3240,13 +3255,17 @@ async function bootShellHost(): Promise<void> {
   window.addEventListener("orion-native-session", (e) => {
     const signedIn = parseSessionEvent(e);
     if (signedIn === null) return;
+    if (signedIn) shellSignedOutPosted = false;
     const pending = pendingNativeAuth;
     pendingNativeAuth = null;
     void api.adoptStoredSession().then(() => {
       applyCreatorAccess(api.clipInbox);
-      if (signedIn && pending && pending.state === state) pending.done();
+      if (signedIn && !shellSignedOutPosted && pending && pending.state === state) pending.done();
       else shellRepaint();
     });
+  });
+  window.addEventListener("shellSettingsClosed", () => {
+    pendingNativeAuth = null;
   });
   try {
     if (shellForceRequested(location.search)) {
@@ -3255,7 +3274,7 @@ async function bootShellHost(): Promise<void> {
     } else {
       await flagsReady(SHELL_FLAGS_WAIT_MS);
     }
-    shellState = decideShell();
+    shellState = decideShell(true);
   } catch {
     shellState = { ...SHELL_OFF, reason: "load-error" };
   }
@@ -3319,6 +3338,7 @@ window.addEventListener("touchend", () => {
   armLazyWebAudio();
 });
 window.addEventListener("pointerdown", () => {
+  if (pendingNativeAuth) pendingNativeAuth = null;
   audio.resume();
   armLazyWebAudio();
   if (isShellHost() && !shellAudioArmed) {

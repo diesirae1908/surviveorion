@@ -92,7 +92,10 @@ private struct RootView: View {
         .statusBarHidden(playing)
         .persistentSystemOverlays(playing ? .hidden : .automatic)
         .defersSystemGestures(on: playing ? .all : [])
-        .sheet(isPresented: $showSettings, onDismiss: { channel.pushSession() }) {
+        .sheet(isPresented: $showSettings, onDismiss: {
+            channel.pushSession()
+            channel.notifySettingsClosed()
+        }) {
             NavigationStack {
                 SettingsView()
             }

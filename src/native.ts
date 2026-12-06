@@ -179,10 +179,40 @@ export function postNativeLeave(): void {
   exportNativeSession();
 }
 
-/** Present the native Gold Patrol paywall over the play WebView. */
-export function postNativePremium(context: "calendar" | "generic" = "calendar"): void {
+/** Present the native Gold Patrol paywall over the play or shell WebView. */
+export function postNativePremium(source: string = "calendar"): void {
   if (!isNativePlay() && !isShellHost()) return;
-  postNative({ type: "premium", context });
+  postNative({ type: "premium", context: source, source });
+}
+
+/** Strict validation for external links bridged to Swift: https only, never Stripe hosts. */
+export function isSafeExternalHttpsUrl(raw: string): boolean {
+  try {
+    const u = new URL(raw);
+    if (u.protocol !== "https:") return false;
+    const host = u.hostname.toLowerCase();
+    if (!host || host === "stripe.com" || host.endsWith(".stripe.com")) return false;
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+/** Ask Swift to open a validated https:// URL externally (shell or play). No-op on the website. */
+export function postNativeOpenUrl(url: string): boolean {
+  if (!isAppBinary() || !isSafeExternalHttpsUrl(url)) return false;
+  postNative({ type: "openUrl", url });
+  return true;
+}
+
+/** Open an external https:// URL: native bridge inside the app binary, window.open on the web. */
+export function openExternalUrl(url: string): void {
+  if (isAppBinary()) {
+    postNativeOpenUrl(url);
+    return;
+  }
+  if (!isSafeExternalHttpsUrl(url)) return;
+  window.open(url, "_blank", "noopener");
 }
 
 /** A shell-only message (1.2 bridge). No-op on the website and on the play page. */
@@ -364,7 +394,7 @@ export async function setPlayChrome(playing: boolean): Promise<void> {
 }
 
 export function openPrivacyPolicy(): void {
-  window.open(PRIVACY_URL, "_blank", "noopener");
+  openExternalUrl(PRIVACY_URL);
 }
 
 /**

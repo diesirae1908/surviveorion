@@ -4,14 +4,20 @@
  */
 import { readFileSync } from "node:fs";
 import {
+  SHELL_CACHE_KEY,
+  SHELL_CACHE_MAX_AGE_MS,
+  loadCachedShellDecision,
   parseSessionEvent,
   parseShellAppVersion,
   parseShellSessions,
   parseTierEvent,
+  resolveShellDecisionWithCache,
+  saveCachedShellDecision,
   shellDecision,
   shellForceAllowed,
   shellForceRequested,
   type ShellDecisionInput,
+  type ShellStorageLike,
 } from "../src/appShell";
 import { appFlags, clientFlagsSnapshot, flagsLoaded, resetFlagsForTest, setRemoteFeatures } from "../src/flags";
 
@@ -101,11 +107,84 @@ check("a creator-style force: preview flags give the registry defaults", (() => 
 })());
 resetFlagsForTest();
 
+// --- cached shell flag fallback (cold launch resilience) ---
+{
+  const makeStore = (): ShellStorageLike & { data: Record<string, string> } => {
+    const data: Record<string, string> = {};
+    return {
+      data,
+      getItem: (k) => (k in data ? data[k]! : null),
+      setItem: (k, v) => {
+        data[k] = v;
+      },
+    };
+  };
+  const T0 = 1_800_000_000_000;
+  const s = makeStore();
+
+  // Brand-new offline launch with no cache falls back to SwiftUI (no-flags).
+  const firstOffline = resolveShellDecisionWithCache({ ...base, flagsLoaded: false }, s, { now: T0 });
+  check("cache: brand-new offline launch falls back with no-flags", !firstOffline.on && firstOffline.reason === "no-flags");
+
+  // Live ON decision populates cache.
+  const liveOn = resolveShellDecisionWithCache(base, s, { now: T0 });
+  check("cache: live ON decision saves to storage", liveOn.on && typeof s.data[SHELL_CACHE_KEY] === "string");
+
+  // Subsequent slow launch (!flagsLoaded) uses cached ON instead of flashing SwiftUI Home.
+  const cachedOn = resolveShellDecisionWithCache({ ...base, flagsLoaded: false, appShell: null, lobby: null }, s, { now: T0 + 60_000 });
+  check("cache: slow launch uses cached ON decision", cachedOn.on && cachedOn.reason === "on" && cachedOn.lobby?.tabBar === true && cachedOn.stories);
+
+  // Version mismatch (protocol bumped) ignores stale cache.
+  const wrongVer = resolveShellDecisionWithCache({ ...base, shellVersion: 2, flagsLoaded: false }, s, { now: T0 + 60_000 });
+  check("cache: shellVersion mismatch ignores cached decision", !wrongVer.on && wrongVer.reason === "no-flags");
+
+  // Expired cache (> 7 days) is ignored.
+  const expired = loadCachedShellDecision(s, 1, T0 + SHELL_CACHE_MAX_AGE_MS + 1);
+  check("cache: expired cache returns null", expired === null);
+
+  // Far-future timestamp is rejected.
+  const future = loadCachedShellDecision(s, 1, T0 - 120_000);
+  check("cache: far-future savedAt rejected", future === null);
+
+  // Live emergency OFF overrides cache immediately AND clears cached ON for future offline launches.
+  const emergencyOff = resolveShellDecisionWithCache({ ...base, flagsLoaded: true, appShell: null }, s, { now: T0 + 120_000 });
+  const afterEmergencyOffline = resolveShellDecisionWithCache({ ...base, flagsLoaded: false }, s, { now: T0 + 180_000 });
+  check("cache: live app.shell emergency OFF wins immediately and clears cached ON", !emergencyOff.on && emergencyOff.reason === "switch-off" && !afterEmergencyOffline.on && afterEmergencyOffline.reason === "no-flags");
+
+  // Late live emergency OFF saved via saveCachedShellDecision also clears cached ON.
+  saveCachedShellDecision(s, 1, liveOn, T0 + 200_000);
+  check("cache: re-seeded ON cache loads", loadCachedShellDecision(s, 1, T0 + 201_000)?.on === true);
+  saveCachedShellDecision(s, 1, shellDecision({ ...base, appShell: null }), T0 + 202_000);
+  check("cache: late emergency OFF overwrite clears cached ON", loadCachedShellDecision(s, 1, T0 + 203_000) === null);
+
+  // Forced crew preview never pollutes persistent cache.
+  const sForced = makeStore();
+  const forcedRes = resolveShellDecisionWithCache(base, sForced, { forced: true, now: T0 });
+  check("cache: shellForce=1 never writes cache", forcedRes.on && !(SHELL_CACHE_KEY in sForced.data));
+
+  // Corrupted cache JSON fails safely.
+  const sBad = makeStore();
+  sBad.setItem(SHELL_CACHE_KEY, "{not-json");
+  check("cache: corrupted JSON ignored safely", loadCachedShellDecision(sBad, 1, T0) === null);
+}
+
 // --- source wiring (no DOM test env) ---
 const src = (f: string): string => readFileSync(new URL(`../${f}`, import.meta.url), "utf8");
 const main = src("src/main.ts");
 const native = src("src/native.ts");
-check("main: shell boots after flagsReady(1500) and posts shellReady or shellFallback", /flagsReady\(SHELL_FLAGS_WAIT_MS\)/.test(main) && /SHELL_FLAGS_WAIT_MS = 1500/.test(main) && /type: "shellReady"/.test(main) && /type: "shellFallback", reason/.test(main));
+const ui = src("src/ui.ts");
+const orionAppSwift = src("ios/App/App/OrionApp.swift");
+const webPlaySwift = src("ios/App/App/WebPlay.swift");
+const appModelSwift = src("ios/App/App/AppModel.swift");
+
+const waitMatch = main.match(/const SHELL_FLAGS_WAIT_MS = (\d+);/);
+const swiftTimeoutMatch = orionAppSwift.match(/Task\.sleep\(nanoseconds:\s*([0-9_]+)\)/);
+const jsWaitMs = waitMatch ? Number(waitMatch[1]) : 0;
+const swiftTimeoutMs = swiftTimeoutMatch ? Number(swiftTimeoutMatch[1]!.replace(/_/g, "")) / 1_000_000 : 0;
+
+check("main: shell boots after flagsReady(2500) and posts shellReady or shellFallback", /flagsReady\(SHELL_FLAGS_WAIT_MS\)/.test(main) && jsWaitMs === 2500 && /type: "shellReady"/.test(main) && /type: "shellFallback", reason/.test(main));
+check("budget: JS SHELL_FLAGS_WAIT_MS is strictly shorter than Swift splash timeout", jsWaitMs > 0 && swiftTimeoutMs >= 5000 && jsWaitMs < swiftTimeoutMs, `js=${jsWaitMs}ms swift=${swiftTimeoutMs}ms`);
+check("main: shell boot uses cached fallback and updates cache on late flags", /resolveShellDecisionWithCache\(/.test(main) && /saveCachedShellDecision\(/.test(main) && /shellState = decideShell\(true\)/.test(main));
 check("main: shell skips the tap-to-enter gate", /else if \(isShellHost\(\)\) void bootShellHost\(\);[\s\S]{0,180}ui\.showIntroGate/.test(main));
 check("main: lobby allowed = website or shell on, params from the AND-combined decision", /isShellHost\(\) \? shellState\.on : !isAppBinary\(\)/.test(main) && /isShellHost\(\) \? shellState\.lobby : clientFlagsSnapshot\(PREVIEW_FLAGS\)\.lobby/.test(main));
 check("main: briefing context reads the host lobby params", /params: hostLobbyParams\(\),\s*allowed: lobbyHostAllowed\(\)/.test(main));
@@ -114,6 +193,11 @@ check("main: a shell that is off stays blank (Swift owns the screen)", /IS_NATIV
 check("main: shellForce needs the server-confirmed session", /shellForceAllowed\(location\.search, api\)/.test(main));
 check("main: native tier and session events are handled", /"orion-native-tier"/.test(main) && /"orion-native-session"/.test(main) && /adoptStoredSession/.test(main) && /setNativeGold\(gold\)/.test(main));
 check("main: signedOut is posted on a rejected token, once", /onSessionRejected = \(\) =>/.test(main) && /shellSignedOutPosted/.test(main));
+check("main: shellSignedOutPosted latch resets when orion-native-session restores signed-in session", /if \(signedIn\) shellSignedOutPosted = false;/.test(main));
+check("main: pendingNativeAuth clears on shellSettingsClosed, startRun, and pointerdown", /"shellSettingsClosed"/.test(main) && /pendingNativeAuth = null;/.test(main) && /if \(pendingNativeAuth\) pendingNativeAuth = null;/.test(main));
+check("swift: Settings onDismiss dispatches pushSession and notifySettingsClosed (shellSettingsClosed)", /channel\.pushSession\(\)/.test(orionAppSwift) && /channel\.notifySettingsClosed\(\)/.test(orionAppSwift) && /shellSettingsClosed/.test(webPlaySwift));
+check("swift: PremiumContext maps web paywall sources safely with generic fallback", /static func fromBridge/.test(appModelSwift) && /PremiumContext\.fromBridge\(/.test(webPlaySwift));
+check("ui: showCustomScreen passes this.lobbyParams into tabBar", /showCustomScreen[\s\S]{0,300}tabBar\(opts\.tab, this\.tabCallbacks\(\), this\.lobbyParams\)/.test(ui));
 check("main: the app never logs a web visit", /if \(!isAppBinary\(\)\) api\.logVisit/.test(main));
 check("main: community sign in / profile route to native Settings in the shell", /community\.nativeAccountRoute = /.test(main) && /type: "openSettings", section/.test(main));
 check("main: session export after runs, guest signup and auth change (shell only)", (main.match(/if \(isShellHost\(\)\) exportNativeSession\(\)/g) ?? []).length === 3);

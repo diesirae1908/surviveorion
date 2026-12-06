@@ -1,13 +1,15 @@
 /**
  * App Store web shell (iOS 1.2): the binary boots the bundled web lobby v3 in one persistent
  * WKWebView instead of the SwiftUI Home. This module is the pure side: the on/off decision
- * (`app.shell` AND `ui.lobby` AND the build's protocol), the URL params Swift passes, and the
- * bridge message shapes. No DOM, so node tests pin it. The boot wiring lives in main.ts.
+ * (`app.shell` AND `ui.lobby` AND the build's protocol), the URL params Swift passes, the
+ * cached last-known shell decision for slow cold launches, and the bridge message shapes.
+ * No DOM, so node tests pin it. The boot wiring lives in main.ts.
  *
  * Swift contract (WS-N): `index.html?shell=1&appv=<ver>&sessions=<n>[&shellForce=1][&goldPatrol=1]`.
  * Web to native: shellReady, shellFallback{reason}, openSettings{section}, openManageGold,
  * openAnalytics, requestReview{reason}, chrome{playing}, signedOut (plus the 1.1 messages).
- * Native to web: orion-native-tier{gold}, orion-native-session{signedIn}, orion-native-pause.
+ * Native to web: orion-native-tier{gold}, orion-native-session{signedIn}, shellSettingsClosed,
+ * orion-native-pause.
  */
 
 import type { AppShellParams, LobbyParams } from "./flags";
@@ -108,4 +110,117 @@ export function parseTierEvent(e: Event): boolean | null {
 export function parseSessionEvent(e: Event): boolean | null {
   const s = (e as CustomEvent<{ signedIn?: unknown }>).detail?.signedIn;
   return typeof s === "boolean" ? s : null;
+}
+
+export const SHELL_CACHE_KEY = "orion.shell.v1";
+/** Cached ON shell decisions expire after 7 days without a fresh server decision. */
+export const SHELL_CACHE_MAX_AGE_MS = 7 * 24 * 3600 * 1000;
+
+export type ShellStorageLike = Pick<Storage, "getItem" | "setItem">;
+
+interface CachedShellRecord {
+  version: 1;
+  shellVersion: number;
+  savedAt: number;
+  decision: ShellDecision;
+}
+
+function validCachedDecision(raw: unknown): raw is ShellDecision {
+  const d = raw as ShellDecision | null;
+  if (!d || typeof d !== "object") return false;
+  if (d.on !== true || d.reason !== "on" || typeof d.stories !== "boolean") return false;
+  if (!d.lobby || typeof d.lobby !== "object") return false;
+  return (
+    typeof d.lobby.tabBar === "boolean" &&
+    typeof d.lobby.briefing === "boolean" &&
+    typeof d.lobby.pilotTab === "boolean"
+  );
+}
+
+/**
+ * Read a last-known ON shell decision from storage for this `shellVersion`.
+ * Returns null if absent, expired, mismatched, malformed, or last known OFF.
+ */
+export function loadCachedShellDecision(
+  storage: ShellStorageLike | null,
+  shellVersion: number,
+  now = Date.now(),
+): ShellDecision | null {
+  if (!storage) return null;
+  try {
+    const raw = storage.getItem(SHELL_CACHE_KEY);
+    if (!raw) return null;
+    const parsed = JSON.parse(raw) as Partial<CachedShellRecord> | null;
+    if (!parsed || parsed.version !== 1) return null;
+    if (parsed.shellVersion !== shellVersion) return null;
+    if (typeof parsed.savedAt !== "number" || !Number.isFinite(parsed.savedAt)) return null;
+    if (parsed.savedAt > now + 60_000 || now - parsed.savedAt > SHELL_CACHE_MAX_AGE_MS) return null;
+    if (!validCachedDecision(parsed.decision)) return null;
+    return {
+      on: true,
+      reason: "on",
+      lobby: {
+        tabBar: parsed.decision.lobby!.tabBar,
+        briefing: parsed.decision.lobby!.briefing,
+        pilotTab: parsed.decision.lobby!.pilotTab,
+      },
+      stories: parsed.decision.stories,
+    };
+  } catch {
+    return null;
+  }
+}
+
+/** Persist a live shell decision (ON or OFF, so emergency OFF immediately clears cached ON). */
+export function saveCachedShellDecision(
+  storage: ShellStorageLike | null,
+  shellVersion: number,
+  decision: ShellDecision,
+  now = Date.now(),
+): void {
+  if (!storage) return;
+  try {
+    const rec: CachedShellRecord = {
+      version: 1,
+      shellVersion,
+      savedAt: now,
+      decision: decision.on && decision.lobby
+        ? {
+            on: true,
+            reason: "on",
+            lobby: {
+              tabBar: decision.lobby.tabBar,
+              briefing: decision.lobby.briefing,
+              pilotTab: decision.lobby.pilotTab,
+            },
+            stories: decision.stories,
+          }
+        : OFF(decision.reason),
+    };
+    storage.setItem(SHELL_CACHE_KEY, JSON.stringify(rec));
+  } catch {
+    // storage unavailable or quota exceeded
+  }
+}
+
+/**
+ * Resolve the shell decision with cold-launch cache fallback:
+ * - Live flags always win (including `app.shell` emergency OFF) and update the cache.
+ * - Forced crew preview (`forced: true`) never reads or writes the cache.
+ * - Only when live flags did not arrive (`!flagsLoaded`) do we fall back to a valid cached ON decision.
+ */
+export function resolveShellDecisionWithCache(
+  input: ShellDecisionInput,
+  storage: ShellStorageLike | null,
+  opts: { forced?: boolean; now?: number } = {},
+): ShellDecision {
+  const live = shellDecision(input);
+  if (input.shellVersion === null || opts.forced) return live;
+  const now = opts.now ?? Date.now();
+  if (input.flagsLoaded) {
+    saveCachedShellDecision(storage, input.shellVersion, live, now);
+    return live;
+  }
+  const cached = loadCachedShellDecision(storage, input.shellVersion, now);
+  return cached ?? live;
 }
