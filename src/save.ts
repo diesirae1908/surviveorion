@@ -424,8 +424,7 @@ export function effectiveScreenShake(
   hasExplicitPref: boolean,
   microShakeDefault: boolean,
 ): boolean {
-  if (hasExplicitPref) return settings.screenShake;
-  return microShakeDefault ? true : settings.screenShake;
+  return hasExplicitPref ? settings.screenShake : microShakeDefault;
 }
 
 export function loadSettings(opts?: { microShakeDefault?: boolean }): Settings {

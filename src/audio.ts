@@ -456,8 +456,9 @@ export class AudioSystem {
   }
 
   droneKill(): void {
+    if (!this.ctx || !this.sfxGain) return;
     if (this.audioParams) {
-      const now = this.ctx ? this.ctx.currentTime : 0;
+      const now = this.ctx.currentTime;
       const limit = Math.max(1, Math.min(16, Math.floor(this.audioParams.killVoiceLimit ?? 4)));
       while (this.killTimes.length > 0 && now - this.killTimes[0] >= KILL_VOICE_WINDOW_S) {
         this.killTimes.shift();

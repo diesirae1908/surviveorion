@@ -36,7 +36,7 @@
 .briefing-emblem.briefing-emblem-double { width: min(72vw, 280px); aspect-ratio: auto; gap: 12px; }
 .briefing-emblem svg { width: 100%; height: 100%; display: block; }
 .briefing-emblem.briefing-emblem-double svg { width: min(32vw, 132px); height: min(32vw, 132px); }
-.briefing-emblem svg polygon { fill: rgba(10, 10, 18, 0.78); }
+.briefing-emblem svg > polygon:first-child { fill: rgba(10, 10, 18, 0.78); }
 .briefing-cond { display: flex; flex-direction: column; align-items: center; gap: 4px; }
 .briefing-cond-label { font-size: 12px; letter-spacing: 0.3em; color: var(--orion-bronze); }
 .briefing-name {
@@ -67,7 +67,8 @@
   font-size: 11px; font-weight: 700; letter-spacing: 0.24em; color: var(--orion-brass);
   opacity: 0.75; transition: opacity 0.18s ease;
 }
-.briefing-ready .briefing-skip-cue { opacity: 0; }
+.briefing-anim .briefing-skip-cue { animation: bf-fade 0.22s ease-out 600ms both; }
+.briefing-ready .briefing-skip-cue { animation: none; opacity: 0; pointer-events: none; }
 
 /* animated sequence scaled to --bf-dur (4000ms legacy, 1400ms ui.funnel) */
 .briefing-anim .briefing-emblem { animation: bf-spin calc(var(--bf-dur, 4000ms) * 0.22) var(--orion-ease-out, cubic-bezier(0.16, 1, 0.3, 1)) both; }

@@ -213,8 +213,8 @@ export async function maybeShowBriefing(ctx: BriefingContext): Promise<boolean> 
     const launch = el("button", "briefing-launch", "LAUNCH");
     launch.type = "button";
     foot.append(launch);
-    foot.append(el("div", "briefing-skip-cue", model.skipCue));
     root.append(foot);
+    root.append(el("div", "briefing-skip-cue", model.skipCue));
 
     let done = false;
     let ready = false; // LAUNCH state: everything resolved
@@ -259,7 +259,7 @@ export async function maybeShowBriefing(ctx: BriefingContext): Promise<boolean> 
     });
     root.addEventListener("pointerdown", (e) => {
       e.stopPropagation();
-      if (!ready && performance.now() - shownAt >= model.skipAfterMs) toLaunch();
+      if (!ready && performance.now() - shownAt >= model.skipAfterMs) finish(true);
     });
     window.addEventListener("keydown", onKey, true);
 

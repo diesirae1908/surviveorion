@@ -131,9 +131,9 @@ export interface DroneStamps {
   halo: HTMLCanvasElement;
 }
 
-const STAMP_SIZE = 64;
+const STAMP_SIZE = 128;
 const STAMP_HALF = STAMP_SIZE / 2;
-const STAMP_HEX_R = 24;
+const STAMP_HEX_R = 48;
 const STAMP_DRAW_RATIO = STAMP_HALF / STAMP_HEX_R;
 let cachedDroneStamps: DroneStamps | null | undefined;
 
@@ -174,12 +174,12 @@ function bakeHexStamp(
   g.fillStyle = dg;
   g.fill();
   g.strokeStyle = stroke;
-  g.lineWidth = 2.8;
+  g.lineWidth = 5.6;
   g.stroke();
 
   if (crystalFacets) {
     g.strokeStyle = "rgba(223,250,255,0.45)";
-    g.lineWidth = 1.2;
+    g.lineWidth = 2.4;
     g.beginPath();
     for (let i = 0; i < 3; i++) {
       const a = (Math.PI / 3) * i;
