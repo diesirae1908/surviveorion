@@ -14,7 +14,13 @@ import {
 } from "./mutators";
 import { blackoutOverlayAmount, blackoutTelegraphMul } from "./blackout";
 import { blastRadius, ionConeRadius, thunderRayWidth } from "./powers";
-import { lighthouseBeamLength, lighthouseBeamWidth, lighthouseBodyRadius } from "./lighthouse";
+import {
+  isLighthouseArmed,
+  LIGHTHOUSE_ARM_SECONDS,
+  lighthouseBeamLength,
+  lighthouseBeamWidth,
+  lighthouseBodyRadius,
+} from "./lighthouse";
 import type { Particles } from "./particles";
 import type { Popups } from "./popups";
 import type { Pickup, World } from "./types";
@@ -64,6 +70,8 @@ export interface RenderOpts {
   bestScore: number;
   /** Daily Patrol run/launch: tags the HUD and warp so the mode is visible. */
   daily: boolean;
+  /** Unranked practice replay of today's Daily Patrol after ranked attempts are spent. */
+  unranked?: boolean;
   touch: TouchStickView | null;
   fx: TransitionFx | null;
   /** Presentation switches for today (null entry = off). */
@@ -1159,6 +1167,9 @@ export class Renderer {
     }
 
     ctx.save();
+    if ((s.shieldIFrames ?? 0) > 0 && Math.floor(opts.uiTime * 24) % 2 === 0) {
+      ctx.globalAlpha = 0.42;
+    }
     ctx.translate(x, y);
     ctx.rotate(angle);
     ctx.scale(SHIP.visualScale, SHIP.visualScale);
@@ -1801,21 +1812,21 @@ export class Renderer {
       const progress = clamp01(1 - t.timer / t.duration); // 0 -> 1 as impact nears
       const pulse = 0.7 + 0.3 * Math.sin(time * 10 + t.x * 2.5);
 
-      // converging ring: starts wide, contracts down onto the blast radius
+      // converging ring: starts wide, contracts down onto the lethal blast radius
       const outerR = t.radius * (1.8 - 0.8 * progress);
       ctx.globalAlpha = (0.35 + 0.45 * progress) * pulse * blackoutMul;
-      ctx.strokeStyle = PALETTE.meteors;
+      ctx.strokeStyle = PALETTE.redBright;
       ctx.lineWidth = 0.05;
       ctx.beginPath();
       ctx.arc(t.x, t.y, outerR, 0, Math.PI * 2);
       ctx.stroke();
 
-      // ground footprint: soft glow that brightens as impact nears
+      // ground footprint: crimson warning glow that brightens as impact nears
       ctx.globalAlpha = (0.12 + 0.28 * progress) * blackoutMul;
       const g = ctx.createRadialGradient(t.x, t.y, 0, t.x, t.y, t.radius);
-      g.addColorStop(0, "#fff3c4");
-      g.addColorStop(0.5, PALETTE.meteors);
-      g.addColorStop(1, "rgba(255,206,85,0)");
+      g.addColorStop(0, PALETTE.redBright);
+      g.addColorStop(0.55, PALETTE.red);
+      g.addColorStop(1, "rgba(196,30,58,0)");
       ctx.fillStyle = g;
       ctx.beginPath();
       ctx.arc(t.x, t.y, t.radius, 0, Math.PI * 2);
@@ -1823,7 +1834,7 @@ export class Renderer {
 
       // targeting-lock crosshair ticks: slow spin, freezes just before impact
       ctx.globalAlpha = (0.6 + 0.4 * progress) * blackoutMul;
-      ctx.strokeStyle = "#fff3c4";
+      ctx.strokeStyle = PALETTE.redBright;
       ctx.lineWidth = 0.045;
       const spin = progress < 0.92 ? time * 1.4 : 0;
       for (let i = 0; i < 4; i++) {
@@ -2113,10 +2124,10 @@ export class Renderer {
           ctx.globalAlpha = a.kind === "wheel" ? glow * 0.85 : glow;
           ctx.drawImage(stamps.halo, -haloR, -haloR, haloR * 2, haloR * 2);
           if (a.kind === "bomb") {
-            ctx.globalAlpha = glow * 0.55;
-            ctx.fillStyle = PALETTE.white;
+            ctx.globalAlpha = glow * 0.65;
+            ctx.fillStyle = PALETTE.redBright;
             ctx.beginPath();
-            ctx.arc(0, 0, r * 1.15, 0, Math.PI * 2);
+            ctx.arc(0, 0, r * 1.25, 0, Math.PI * 2);
             ctx.fill();
           } else if (a.kind === "lance") {
             ctx.globalAlpha = glow * 0.45;
@@ -2136,7 +2147,7 @@ export class Renderer {
               color = [PALETTE.redBright, "rgba(255,68,85,0)"];
               break;
             case "bomb":
-              color = [PALETTE.white, "rgba(255,247,224,0)"];
+              color = [PALETTE.redBright, "rgba(196,30,58,0)"];
               break;
             default: // lance
               color = ["#ff7888", "rgba(255,68,85,0)"];
@@ -2501,38 +2512,76 @@ export class Renderer {
       const len = lighthouseBeamLength(lh, world);
       const width = lighthouseBeamWidth(lh);
       const br = lighthouseBodyRadius();
+      const armed = isLighthouseArmed(lh);
+      const armT = clamp01(lh.age / LIGHTHOUSE_ARM_SECONDS);
+
+      // Lethal scanner beam in Alarm Red (#ff4455) / Rising Red (#c41e3a);
+      // pulsing translucent telegraph during the 0.6s non-lethal arming grace.
       ctx.save();
       ctx.translate(lh.x, lh.y);
       ctx.rotate(lh.angle);
       ctx.globalCompositeOperation = "lighter";
-      ctx.strokeStyle = "rgba(255, 210, 80, 0.85)";
-      ctx.lineWidth = width;
       ctx.lineCap = "round";
-      ctx.beginPath();
-      ctx.moveTo(0, 0);
-      ctx.lineTo(len, 0);
-      ctx.stroke();
+      if (!armed) {
+        const blink = 0.35 + 0.45 * (0.5 + 0.5 * Math.sin(time * 28));
+        ctx.strokeStyle = `rgba(255, 68, 85, ${(0.28 + 0.35 * armT) * blink})`;
+        ctx.lineWidth = Math.max(0.06, width * 0.6);
+        ctx.setLineDash([0.35, 0.25]);
+        ctx.beginPath();
+        ctx.moveTo(0, 0);
+        ctx.lineTo(len, 0);
+        ctx.stroke();
+        ctx.setLineDash([]);
+      } else {
+        ctx.strokeStyle = "rgba(196, 30, 58, 0.55)";
+        ctx.lineWidth = width * 1.35;
+        ctx.beginPath();
+        ctx.moveTo(0, 0);
+        ctx.lineTo(len, 0);
+        ctx.stroke();
+
+        ctx.strokeStyle = "rgba(255, 68, 85, 0.9)";
+        ctx.lineWidth = width;
+        ctx.beginPath();
+        ctx.moveTo(0, 0);
+        ctx.lineTo(len, 0);
+        ctx.stroke();
+      }
       ctx.restore();
 
       ctx.save();
       ctx.translate(lh.x, lh.y);
-      const pulse = 0.55 + 0.25 * Math.sin(time * 6 + lh.seed);
+      const pulse = armed
+        ? 0.55 + 0.25 * Math.sin(time * 6 + lh.seed)
+        : 0.35 + 0.45 * (0.5 + 0.5 * Math.sin(time * 24));
       ctx.globalCompositeOperation = "lighter";
       const g = ctx.createRadialGradient(0, 0, br * 0.2, 0, 0, br * 2.2);
-      g.addColorStop(0, `rgba(255,220,120,${pulse})`);
-      g.addColorStop(1, "rgba(255,180,40,0)");
+      g.addColorStop(0, `rgba(255,68,85,${pulse})`);
+      g.addColorStop(1, "rgba(196,30,58,0)");
       ctx.fillStyle = g;
       ctx.beginPath();
       ctx.arc(0, 0, br * 2.2, 0, Math.PI * 2);
       ctx.fill();
+      if (!armed) {
+        // Contracting arming telegraph ring around the scanner body.
+        ctx.strokeStyle = `rgba(255,68,85,${0.4 + 0.5 * armT})`;
+        ctx.lineWidth = 0.05;
+        ctx.beginPath();
+        ctx.arc(0, 0, br * (2.2 - 1.1 * armT), 0, Math.PI * 2);
+        ctx.stroke();
+      }
       ctx.globalCompositeOperation = "source-over";
-      ctx.fillStyle = "#2a1a10";
-      ctx.strokeStyle = PALETTE.gold;
+      ctx.fillStyle = "#280b12";
+      ctx.strokeStyle = armed ? PALETTE.redBright : PALETTE.red;
       ctx.lineWidth = 0.07;
       ctx.beginPath();
       ctx.arc(0, 0, br, 0, Math.PI * 2);
       ctx.fill();
       ctx.stroke();
+      ctx.fillStyle = armed ? PALETTE.redBright : PALETTE.red;
+      ctx.beginPath();
+      ctx.arc(0, 0, br * 0.35, 0, Math.PI * 2);
+      ctx.fill();
       ctx.restore();
     }
   }
@@ -2603,13 +2652,16 @@ export class Renderer {
     }
   }
 
-  private drawRazor(world: World, time: number): void {
+  private drawRazor(world: World, _time: number): void {
     if (world.powers.razorTimer <= 0) return;
     const { ctx } = this;
     const cfg = POWERS.razor;
-    const orbit = cfg.orbitRadius * (world.powers.razorOrbitScale ?? 1);
+    const amp = mutatorPowerAmpScale();
+    const orbit = cfg.orbitRadius * amp * (world.powers.razorOrbitScale ?? 1);
+    const br = cfg.bladeRadius * amp;
     for (let i = 0; i < 2; i++) {
-      const a = time * cfg.spinRate + i * Math.PI;
+      // Must use world.time + mutatorPowerAmpScale() matching updateRazor in powers.ts.
+      const a = world.time * cfg.spinRate + i * Math.PI;
       const bx = world.ship.x + Math.cos(a) * orbit;
       const by = world.ship.y + Math.sin(a) * orbit;
       ctx.save();
@@ -2617,9 +2669,9 @@ export class Renderer {
       ctx.rotate(a + Math.PI / 2);
       ctx.fillStyle = PALETTE.razor;
       ctx.beginPath();
-      ctx.moveTo(0, -cfg.bladeRadius * 1.6);
-      ctx.lineTo(cfg.bladeRadius * 0.45, cfg.bladeRadius);
-      ctx.lineTo(-cfg.bladeRadius * 0.45, cfg.bladeRadius);
+      ctx.moveTo(0, -br * 1.6);
+      ctx.lineTo(br * 0.45, br);
+      ctx.lineTo(-br * 0.45, br);
       ctx.closePath();
       ctx.fill();
       ctx.restore();
@@ -2925,21 +2977,29 @@ export class Renderer {
       const life = b.expandTime + b.holdTime;
       const fade = 1 - clamp01((b.elapsed - b.expandTime) / Math.max(0.01, b.holdTime)) * 0.6;
       const flicker = 0.85 + 0.15 * Math.sin(time * 18 + b.x * 3.1 + b.y * 1.7);
+      const isLethal = b.lethalToShip === true;
+      const rimColor = isLethal ? PALETTE.redBright : b.color;
       ctx.save();
       ctx.globalCompositeOperation = "lighter";
-      ctx.globalAlpha = 0.28 * fade * flicker * clamp01((life - b.elapsed) / 0.25 + 0.4);
+      ctx.globalAlpha = (isLethal ? 0.34 : 0.28) * fade * flicker * clamp01((life - b.elapsed) / 0.25 + 0.4);
       const g = ctx.createRadialGradient(b.x, b.y, r * 0.1, b.x, b.y, r);
-      g.addColorStop(0, "#ffffff");
-      g.addColorStop(0.4, b.color);
-      g.addColorStop(1, "rgba(255,120,40,0)");
+      if (isLethal) {
+        g.addColorStop(0, PALETTE.redBright);
+        g.addColorStop(0.45, PALETTE.red);
+        g.addColorStop(1, "rgba(196,30,58,0)");
+      } else {
+        g.addColorStop(0, "#ffffff");
+        g.addColorStop(0.4, b.color);
+        g.addColorStop(1, "rgba(255,120,40,0)");
+      }
       ctx.fillStyle = g;
       ctx.beginPath();
       ctx.arc(b.x, b.y, r, 0, Math.PI * 2);
       ctx.fill();
       // rim so the lethal edge is readable
-      ctx.globalAlpha = 0.5 * fade * flicker;
-      ctx.strokeStyle = b.color;
-      ctx.lineWidth = 0.06;
+      ctx.globalAlpha = (isLethal ? 0.65 : 0.5) * fade * flicker;
+      ctx.strokeStyle = rimColor;
+      ctx.lineWidth = isLethal ? 0.075 : 0.06;
       ctx.beginPath();
       ctx.arc(b.x, b.y, r, 0, Math.PI * 2);
       ctx.stroke();
@@ -3200,9 +3260,13 @@ export class Renderer {
 
     // daily runs wear their colors the whole flight
     if (opts.daily) {
-      ctx.fillStyle = PALETTE.gold;
+      ctx.fillStyle = opts.unranked ? PALETTE.goldPale : PALETTE.gold;
       ctx.font = canvasFont("bold 12px");
-      ctx.fillText("☀ D A I L Y   P A T R O L", this.cssW / 2, padTop + 28);
+      ctx.fillText(
+        opts.unranked ? "UNRANKED PRACTICE" : "☀ D A I L Y   P A T R O L",
+        this.cssW / 2,
+        padTop + 28,
+      );
       if (boxes.subtitle) {
         ctx.fillStyle = PALETTE.gold;
         ctx.font = canvasFont("bold 11px");

@@ -68,7 +68,7 @@ function strikeMeteor(world: World, x: number, y: number, radius: number): void 
   // (see gameState.ts handleShipBlastCollisions).
   spawnBlast(world, x, y, radius, {
     holdTime: STARFALL_RAIN.holdTime,
-    color: PALETTE.meteors,
+    color: PALETTE.redBright,
     lethalToShip: true,
   });
   world.powers.waves.push({
@@ -77,7 +77,7 @@ function strikeMeteor(world: World, x: number, y: number, radius: number): void 
     elapsed: 0,
     lifetime: STARFALL_RAIN.waveLifetime,
     maxRadius: radius * 1.6,
-    color: PALETTE.meteors,
+    color: PALETTE.redBright,
   });
   world.events.push({ type: "meteorStrike", x, y });
   world.shake = Math.max(world.shake, 0.22);

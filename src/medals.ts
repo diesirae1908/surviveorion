@@ -7,7 +7,8 @@
 // Client-side only for now (see save.ts); a medal calendar and server
 // persistence are a planned later phase.
 
-import { combinedDifficultyFactor, getMutatorsForDate, type Mutator } from "./mutators";
+import { medalsV2ParamsFor } from "./flags";
+import { combinedDifficultyFactor, combinedMedalV2Factor, getMutatorsForDate, type Mutator } from "./mutators";
 
 /**
  * Base thresholds before the day's mutator difficulty factor. Calibrated
@@ -37,17 +38,41 @@ function roundTo5k(n: number): number {
   return Math.max(5_000, Math.round(n / 5_000) * 5_000);
 }
 
-/** Today's (or any date's) medal thresholds: base * combined mutator factor. */
-export function medalThresholdsForDate(date: Date): MedalThresholds {
-  const factor = combinedDifficultyFactor(getMutatorsForDate(date));
-  return {
-    copper: roundTo5k(MEDAL_BASE_SCORE.copper * factor),
-    silver: roundTo5k(MEDAL_BASE_SCORE.silver * factor),
-    gold: roundTo5k(MEDAL_BASE_SCORE.gold * factor),
-  };
+/**
+ * Today's (or any date's) medal thresholds.
+ * Always resolves `medals.v2` by the specific patrol date so archived days
+ * before `medals.v2.from` preserve their historical legacy thresholds.
+ */
+export function medalThresholdsForDate(
+  date: Date,
+  previewFlags?: Record<string, boolean>,
+): MedalThresholds {
+  const dateStr = date.toISOString().slice(0, 10);
+  return medalThresholdsFor(getMutatorsForDate(date), dateStr, previewFlags);
 }
 
-export function medalThresholdsFor(mutators: Mutator[]): MedalThresholds {
+/**
+ * Medal thresholds for a mutator list. When `patrolDate` is supplied and
+ * `medals.v2` is enabled on that date, uses calibrated v2 base thresholds and
+ * (when `invertDifficultyFactor` is true) `combinedMedalV2Factor`. Otherwise
+ * preserves exact legacy `MEDAL_BASE_SCORE * combinedDifficultyFactor`.
+ */
+export function medalThresholdsFor(
+  mutators: Mutator[],
+  patrolDate?: string,
+  previewFlags?: Record<string, boolean>,
+): MedalThresholds {
+  const v2 = patrolDate ? medalsV2ParamsFor(patrolDate, previewFlags) : null;
+  if (v2) {
+    const factor = v2.invertDifficultyFactor
+      ? combinedMedalV2Factor(mutators)
+      : combinedDifficultyFactor(mutators);
+    return {
+      copper: roundTo5k(v2.copper * factor),
+      silver: roundTo5k(v2.silver * factor),
+      gold: roundTo5k(v2.gold * factor),
+    };
+  }
   const factor = combinedDifficultyFactor(mutators);
   return {
     copper: roundTo5k(MEDAL_BASE_SCORE.copper * factor),

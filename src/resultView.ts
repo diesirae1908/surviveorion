@@ -47,6 +47,8 @@ export interface ResultViewStats {
   gameMode: string;
   mutatorNames?: string[];
   preview?: boolean;
+  /** Unranked practice replay of today's seed after ranked attempts are spent. */
+  unranked?: boolean;
   /** Past Daily file tag ("PATROL #12"), already formatted by the caller. */
   archiveTag?: string | null;
   isNewBest: boolean;
@@ -191,10 +193,18 @@ export function hotLine(hotCount: number | undefined): string | null {
 }
 
 /** Subtitle line over the screen: "SIGNAL LOST · DAILY PATROL · MUTATOR". */
-export function headerLine(s: Pick<ResultViewStats, "daily" | "gameMode" | "mutatorNames" | "preview" | "archiveTag">): string {
+export function headerLine(
+  s: Pick<ResultViewStats, "daily" | "gameMode" | "mutatorNames" | "preview" | "unranked" | "archiveTag">,
+): string {
   const parts: string[] = [RESULT_HEADER];
   if (s.daily) {
-    parts.push(s.preview ? "DAILY PATROL PREVIEW" : (s.archiveTag ?? "DAILY PATROL"));
+    parts.push(
+      s.preview
+        ? "DAILY PATROL PREVIEW"
+        : s.unranked
+          ? "UNRANKED PRACTICE"
+          : (s.archiveTag ?? "DAILY PATROL"),
+    );
     if (s.mutatorNames && s.mutatorNames.length > 0) parts.push(s.mutatorNames.join(" + "));
   } else if (s.gameMode === "ironrain") parts.push("IRON RAIN");
   return parts.join(" · ");
@@ -250,6 +260,7 @@ export function buildResultStage(s: ResultViewStats): HTMLElement {
   hero.appendChild(div("rv-sub", `SCORE · SURVIVED ${fmtClock(s.time)}`));
   stage.appendChild(hero);
   const tags = div("rv-tags");
+  if (s.unranked) tags.appendChild(div("rv-tag unranked", "UNRANKED PRACTICE"));
   if (showNewBest(s)) tags.appendChild(div("rv-tag light", "NEW PERSONAL BEST"));
   const rank = div("rv-tag gold");
   rank.id = "result-rank-tag";

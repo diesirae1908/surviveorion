@@ -947,10 +947,14 @@ export function updatePowers(world: World, dt: number): void {
   }
 }
 
+/** Post-shield-break invulnerability window so lingering STARFALL craters never insta-kill next tick. */
+export const SHIELD_IFRAMES_SECONDS = 0.45;
+
 /** Shield absorbed a hit: kill the attacker + detonate radially (Unity ShieldEffect.OnShieldHit). */
 export function detonateShield(world: World): void {
   const p = world.powers;
   p.shieldActive = false;
+  world.ship.shieldIFrames = SHIELD_IFRAMES_SECONDS;
   // OVERDRIVE: a shield banked from a HOT orb detonates wider and refunds
   // part of the meter (so the second hit of a skim run is closer).
   const od = world.rules.overdrive;

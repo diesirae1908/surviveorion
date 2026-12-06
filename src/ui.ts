@@ -42,7 +42,9 @@ import {
   KEY_ACTION_LABELS,
   KEY_ACTIONS,
   PATROL_COMPLETE_BODY_1,
+  PATROL_COMPLETE_BODY_1_FAIR,
   PATROL_COMPLETE_BODY_GOLD,
+  PATROL_COMPLETE_BODY_GOLD_FAIR,
   PATROL_COMPLETE_TITLE,
   formatKeyList,
   loadDailyAttempts,
@@ -73,7 +75,7 @@ import {
   type GameUpdate,
 } from "./updates";
 import { APP_STORE_URL } from "./webGate";
-import type { LobbyParams } from "./flags";
+import { dailyFairnessParamsFor, type LobbyParams } from "./flags";
 import {
   aheadLabel,
   boardV3Model,
@@ -104,6 +106,8 @@ export interface UiCallbacks {
   onPlay: (gameMode: GameMode) => void;
   /** Launch today's Daily Patrol (shared-seed run, daily board — always Classic). */
   onDaily: () => void;
+  /** Launch an unranked practice replay of today's Daily Patrol (strictly after ranked cap). */
+  onLaunchUnranked?: () => void;
   onResume: () => void;
   onRestart: () => void;
   onQuitToMenu: () => void;
@@ -220,6 +224,12 @@ export interface GameOverStats {
   dailyMedal?: { tier: MedalTier | null; hint: string | null };
   /** This run used the ?mutator= preview override — not submitted anywhere. */
   preview?: boolean;
+  /** Unranked practice replay of today's Daily Patrol after ranked attempts are spent. */
+  unranked?: boolean;
+  /** Unranked practice replay is unlocked now (daily.fairness on and attemptsLeft <= 0). */
+  canFlyUnranked?: boolean;
+  /** Gold Patrol fairness copy is active (daily.fairness enforceForGold). */
+  fairnessGoldCopy?: boolean;
   /** "Razor-thin dodge at 1:24" style highlight line, or undefined for no grazes (see highlights.ts). */
   closestCallLabel?: string | null;
   /** Challenge result (ui.challenge). Absent or null: no line, no button. */
@@ -360,6 +370,10 @@ export interface DailyLobbyInfo {
   pendingFriends?: number;
   /** Gold Patrol / admin: Daily launch stays open after the free 3-attempt cap. */
   unlimitedDaily?: boolean;
+  /** Unranked replay of today's patrol is unlocked (strictly after ranked cap). */
+  canFlyUnranked?: boolean;
+  /** Gold Patrol fairness copy is active (daily.fairness enforceForGold). */
+  fairnessGoldCopy?: boolean;
   /** Website: show Gold Patrol upsell (Stripe checkout configured). */
   showWebGoldPatrol?: boolean;
   /** Website: pilot can open Stripe Customer Portal. */
@@ -686,31 +700,39 @@ export class Ui {
     document.getElementById("patrol-complete-catcher")?.remove();
   }
 
+  private isGoldFairness(override?: boolean): boolean {
+    if (override !== undefined) return override;
+    return dailyFairnessParamsFor(patrolDateStr())?.enforceForGold === true;
+  }
+
   /**
    * Chamfered PATROL COMPLETE overlay. Does not wipe the screen underneath
    * (lobby or game-over). Primary dismisses. Secondary is the App Store CTA.
    */
-  showPatrolComplete(): void {
+  showPatrolComplete(opts?: { isGold?: boolean; fairness?: boolean; unrankedOpen?: boolean }): void {
     this.hidePatrolComplete();
+    const fairness = this.isGoldFairness(opts?.fairness);
     const catcher = this.el("div", "patrol-complete-catcher", "");
     catcher.id = "patrol-complete-catcher";
     const card = this.el("div", "patrol-complete-modal chamfer", "");
     card.appendChild(this.el("div", "heading gold", PATROL_COMPLETE_TITLE));
+    const line1 = fairness && opts?.unrankedOpen ? PATROL_COMPLETE_BODY_1_FAIR : PATROL_COMPLETE_BODY_1;
+    const line2 = fairness ? PATROL_COMPLETE_BODY_GOLD_FAIR : PATROL_COMPLETE_BODY_GOLD;
     card.appendChild(
       this.el(
         "div",
         "patrol-complete-body",
-        `<p>${PATROL_COMPLETE_BODY_1}</p>` + `<p>${PATROL_COMPLETE_BODY_GOLD}</p>`,
+        `<p>${line1}</p>` + (opts?.isGold ? "" : `<p>${line2}</p>`),
       ),
     );
     const primary = this.button("See You Tomorrow", true, () => this.hidePatrolComplete());
     primary.classList.add("chamfer");
     card.appendChild(primary);
-    if (this.cb.onUnlockGoldPatrol) {
+    if (!opts?.isGold && this.cb.onUnlockGoldPatrol) {
       const unlock = this.button("Unlock Gold Patrol", false, () => this.cb.onUnlockGoldPatrol?.("patrol_complete"));
       unlock.classList.add("small-btn", "chamfer", "patrol-complete-unlock");
       card.appendChild(unlock);
-    } else if (appStoreCtaLive()) {
+    } else if (!opts?.isGold && appStoreCtaLive()) {
       const store = document.createElement("a");
       store.className = "patrol-complete-store chamfer";
       store.href = APP_STORE_URL;
@@ -730,9 +752,11 @@ export class Ui {
     prices: { monthly: string; yearly: string },
     onSelect: (plan: "monthly" | "yearly") => void,
     onBack: () => void,
+    opts?: { fairness?: boolean },
   ): void {
     this.clear();
     this.pauseBtn.style.display = "none";
+    const fairness = this.isGoldFairness(opts?.fairness);
     const screen = this.el("div", "screen gold-patrol-paywall", "");
     this.makeSubmenu(screen, onBack);
 
@@ -746,17 +770,25 @@ export class Ui {
       this.el(
         "div",
         "field-hint center",
-        "Unlimited Daily runs, plus your full patrol archive.",
+        fairness
+          ? "Full Past-Patrol Archive (140+ daily runs) and personal run history."
+          : "Unlimited Daily runs, plus your full patrol archive.",
       ),
     );
     screen.appendChild(this.el("div", "divider", ""));
 
     const benefits = this.el("div", "paywall-benefits", "");
-    const benefitLines: Array<[string, string]> = [
-      ["∞", "Unlimited Daily Patrol runs today"],
-      ["↻", "Replay any past Daily Patrol with full scores"],
-      ["▤", "Full history: attempts, medals, streaks, trends"],
-    ];
+    const benefitLines: Array<[string, string]> = fairness
+      ? [
+          ["↻", "Full Past-Patrol Archive (140+ daily runs)"],
+          ["▤", "Full personal run history, medals, and streaks"],
+          ["★", "Support indie development"],
+        ]
+      : [
+          ["∞", "Unlimited Daily Patrol runs today"],
+          ["↻", "Replay any past Daily Patrol with full scores"],
+          ["▤", "Full history: attempts, medals, streaks, trends"],
+        ];
     for (const [icon, text] of benefitLines) {
       const row = this.el("div", "paywall-benefit", "");
       row.appendChild(this.el("span", "paywall-benefit-icon", icon));
@@ -2231,6 +2263,15 @@ export class Ui {
   private heroActions(info: DailyLobbyInfo, phase: LobbyPhase): HTMLElement {
     const wrap = this.el("div", "lobby-actions", "");
     if (phase === "out") {
+      if (info.canFlyUnranked && this.cb.onLaunchUnranked) {
+        const unranked = this.button("FLY UNRANKED", false, () => this.cb.onLaunchUnranked?.());
+        unranked.classList.add("launch", "chamfer");
+        unranked.dataset.action = "fly-unranked";
+        wrap.appendChild(unranked);
+        wrap.appendChild(
+          this.el("div", "field-hint center", "Practice today's patrol · not ranked"),
+        );
+      }
       const share = this.shareButton();
       share.classList.add("launch", "primary");
       share.textContent = "SHARE RESULT";
@@ -2239,11 +2280,15 @@ export class Ui {
       if (info.showWebGoldPatrol && this.cb.onUnlockGoldPatrol) {
         // No prices in the info (the app) = no price on the plate; StoreKit's sheet shows it.
         const monthly = info.goldPatrolPrices?.monthly.replace(/\s*USD/i, "").trim();
+        const fairness = this.isGoldFairness(info.fairnessGoldCopy);
+        const upsellSub = fairness
+          ? "Full Past-Patrol Archive (140+ daily runs)."
+          : "Keep flying today. Unlimited runs.";
         const row = document.createElement("button");
         row.type = "button";
         row.className = "lobby-upsell chamfer";
         row.innerHTML =
-          `<span class="t"><b>GOLD PATROL</b><br>Keep flying today. Unlimited runs.</span>` +
+          `<span class="t"><b>GOLD PATROL</b><br>${upsellSub}</span>` +
           `<span class="go">${monthly ? `${escapeHtml(monthly)}/MO ` : ""}›</span>`;
         row.addEventListener("click", () => this.cb.onUnlockGoldPatrol?.("lobby_upsell"));
         wrap.appendChild(row);
@@ -3028,7 +3073,9 @@ export class Ui {
         this.el(
           "span",
           "gold-strip-title",
-          "Every past patrol. Unlimited daily runs.",
+          this.isGoldFairness()
+            ? "Full Past-Patrol Archive (140+ daily runs) and personal history."
+            : "Every past patrol. Unlimited daily runs.",
         ),
       );
       strip.append(copy, this.el("span", "gold-strip-chevron", "›"));
@@ -3904,14 +3951,19 @@ export class Ui {
       const archive = stats.patrolDate && stats.patrolDate !== today ? stats.patrolDate : null;
       const label = stats.preview
         ? "DAILY PATROL PREVIEW"
-        : archive
-          ? archivePatrolTag(archive)
-          : "DAILY PATROL";
+        : stats.unranked
+          ? "UNRANKED PRACTICE"
+          : archive
+            ? archivePatrolTag(archive)
+            : "DAILY PATROL";
       const tag =
         stats.mutatorNames && stats.mutatorNames.length > 0
           ? `${label} &nbsp;·&nbsp; ${escapeHtml(stats.mutatorNames.join(" + "))}`
           : label;
       screen.appendChild(this.el("div", "daily-tag", tag));
+      if (stats.unranked) {
+        screen.appendChild(this.el("div", "preview-badge chamfer", "UNRANKED PRACTICE"));
+      }
     } else if (stats.gameMode === "ironrain") {
       screen.appendChild(this.el("div", "ironrain-tag", "IRON RAIN"));
     }
@@ -3973,7 +4025,7 @@ export class Ui {
     // above, this run pinned below), filled async once the score
     // submission returns (setGameOverRank). Preview runs never score, so
     // skip the Scoring placeholder (OR-23).
-    if (!stats.preview) {
+    if (!stats.preview && !stats.unranked) {
       const rank = this.el("div", "rank-line", `<div class="field-hint center dim">Scoring…</div>`);
       rank.id = "rank-line";
       screen.appendChild(rank);
@@ -3981,10 +4033,18 @@ export class Ui {
 
     // NEXT ACTION: the one thing to do next, front and center.
     const capped = stats.attemptsLeft !== undefined;
-    const canRetry = !capped || stats.attemptsLeft! > 0;
+    const canRetry = !stats.unranked && (!capped || stats.attemptsLeft! > 0);
 
     const actions = this.el("div", "gameover-actions", "");
-    if (canRetry) {
+    if (stats.unranked && this.cb.onLaunchUnranked) {
+      const retryUnranked = this.button("FLY UNRANKED", true, () => this.cb.onLaunchUnranked?.());
+      retryUnranked.classList.add("gameover-primary");
+      retryUnranked.dataset.action = "fly-unranked";
+      actions.appendChild(retryUnranked);
+      actions.appendChild(
+        this.el("div", "field-hint center", "Practice run · does not affect today's rank"),
+      );
+    } else if (canRetry) {
       // retries keep the mode picked at launch, so say which run comes next
       const retryLabel = capped
         ? `Fly again (${stats.attemptsLeft} left)`
@@ -4003,6 +4063,15 @@ export class Ui {
       actions.appendChild(
         this.el("div", "daily-locked-sub", `Next patrol at ${dailyResetLabel()}`),
       );
+      if (stats.canFlyUnranked && this.cb.onLaunchUnranked) {
+        const unranked = this.button("FLY UNRANKED", false, () => this.cb.onLaunchUnranked?.());
+        unranked.classList.add("gameover-primary", "chamfer");
+        unranked.dataset.action = "fly-unranked";
+        actions.appendChild(unranked);
+        actions.appendChild(
+          this.el("div", "field-hint center", "Practice today's patrol · not ranked"),
+        );
+      }
     }
     const challengeBtn = this.challengeBackButton(stats.challenge);
     if (challengeBtn) actions.appendChild(challengeBtn);
@@ -4033,7 +4102,7 @@ export class Ui {
     // of it competes with the score above; one tap gets it back.
     actions.appendChild(this.gameOverDetailsToggle(stats));
 
-    if (stats.showGoldPatrolCta) actions.appendChild(this.goldPatrolPitch());
+    if (stats.showGoldPatrolCta) actions.appendChild(this.goldPatrolPitch(stats.fairnessGoldCopy));
     if (stats.showAnalyticsLink && this.cb.onNativeAnalytics) {
       const analytics = this.el("button", "link-btn", "View Analytics");
       analytics.addEventListener("click", () => this.cb.onNativeAnalytics?.());
@@ -4081,7 +4150,8 @@ export class Ui {
   }
 
   /** Gold Patrol pitch card. Same copy and button on both result screens. */
-  private goldPatrolPitch(): HTMLElement {
+  private goldPatrolPitch(fairnessOverride?: boolean): HTMLElement {
+    const fairness = this.isGoldFairness(fairnessOverride);
     const pitch = this.el("div", "gameover-gold-pitch chamfer", "");
     pitch.appendChild(this.el("div", "gameover-gold-glow", ""));
     const eyebrow = this.el("div", "gameover-gold-eyebrow", "");
@@ -4093,7 +4163,9 @@ export class Ui {
       this.el(
         "div",
         "field-hint center",
-        "Unlimited Daily runs, every past patrol, full history.",
+        fairness
+          ? "Full Past-Patrol Archive (140+ daily runs), full run history, support indie dev."
+          : "Unlimited Daily runs, every past patrol, full history.",
       ),
     );
     const unlock = this.button("Unlock Gold Patrol", false, () => this.cb.onUnlockGoldPatrol?.("gameover"));
@@ -4131,9 +4203,15 @@ export class Ui {
     }
 
     const capped = stats.attemptsLeft !== undefined;
-    const canRetry = !capped || stats.attemptsLeft! > 0;
+    const canRetry = !stats.unranked && (!capped || stats.attemptsLeft! > 0);
     const actions = this.el("div", "gameover-actions", "");
-    if (canRetry) {
+    if (stats.unranked && this.cb.onLaunchUnranked) {
+      const retryUnranked = this.button("", true, () => this.cb.onLaunchUnranked?.());
+      retryUnranked.classList.add("gameover-primary");
+      retryUnranked.dataset.action = "fly-unranked";
+      retryUnranked.innerHTML = `<span>FLY UNRANKED</span><span class="rv-primary-sub">PRACTICE · NOT RANKED</span>`;
+      actions.appendChild(retryUnranked);
+    } else if (canRetry) {
       const sub = capped
         ? `${stats.attemptsLeft} ${stats.attemptsLeft === 1 ? "ATTEMPT" : "ATTEMPTS"} LEFT`
         : stats.daily
@@ -4148,9 +4226,16 @@ export class Ui {
     } else {
       actions.appendChild(this.el("div", "daily-locked", "All patrols complete."));
       actions.appendChild(this.el("div", "daily-locked-sub", `Next patrol at ${dailyResetLabel()}`));
+      if (stats.canFlyUnranked && this.cb.onLaunchUnranked) {
+        const unranked = this.button("", false, () => this.cb.onLaunchUnranked?.());
+        unranked.classList.add("gameover-primary", "chamfer");
+        unranked.dataset.action = "fly-unranked";
+        unranked.innerHTML = `<span>FLY UNRANKED</span><span class="rv-primary-sub">PRACTICE · NOT RANKED</span>`;
+        actions.appendChild(unranked);
+      }
     }
     // GOLD_CARD_BELOW (resultView.ts): false puts the card right under FLY AGAIN
-    if (!GOLD_CARD_BELOW && stats.showGoldPatrolCta) actions.appendChild(this.goldPatrolPitch());
+    if (!GOLD_CARD_BELOW && stats.showGoldPatrolCta) actions.appendChild(this.goldPatrolPitch(stats.fairnessGoldCopy));
     const challengeBtn = this.challengeBackButton(stats.challenge);
     if (challengeBtn) actions.appendChild(challengeBtn);
     const navRow = this.el("div", "gameover-row", "");
@@ -4164,22 +4249,22 @@ export class Ui {
         navRow.appendChild(story);
       }
     }
-    const menuBtn = this.button(capped ? "Base" : "Main menu", false, () => this.cb.onQuitToMenu());
+    const menuBtn = this.button(capped || stats.unranked ? "Base" : "Main menu", false, () => this.cb.onQuitToMenu());
     menuBtn.classList.add("small-btn", "chamfer");
     navRow.appendChild(menuBtn);
     actions.appendChild(navRow);
-    if (!stats.touchDevice && canRetry) {
+    if (!stats.touchDevice && (canRetry || stats.unranked)) {
       actions.appendChild(this.el("div", "field-hint center gameover-space-hint", "Space to fly again"));
     }
     this.appendGameOverClipControls(actions, stats);
     actions.appendChild(this.gameOverDetailsToggle(stats));
-    if (!stats.preview) {
+    if (!stats.preview && !stats.unranked) {
       const rank = this.el("div", "rank-line", `<div class="field-hint center dim">Scoring…</div>`);
       rank.id = "rank-line";
       actions.appendChild(rank);
     }
     // GOLD_CARD_BELOW (resultView.ts): true = below the actions, the chips and the board
-    if (GOLD_CARD_BELOW && stats.showGoldPatrolCta) actions.appendChild(this.goldPatrolPitch());
+    if (GOLD_CARD_BELOW && stats.showGoldPatrolCta) actions.appendChild(this.goldPatrolPitch(stats.fairnessGoldCopy));
     if (stats.showAnalyticsLink && this.cb.onNativeAnalytics) {
       const analytics = this.el("button", "link-btn", "View Analytics");
       analytics.addEventListener("click", () => this.cb.onNativeAnalytics?.());

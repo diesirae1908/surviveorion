@@ -9,6 +9,15 @@ import { mutatorLighthouseActive } from "./mutators";
 import { registerKill } from "./scoring";
 import type { Lighthouse, World } from "./types";
 
+/** Non-lethal arming telegraph duration after a scanner spawns (seconds). */
+export const LIGHTHOUSE_ARM_SECONDS = 0.6;
+/** Preferred minimum spawn standoff distance from the ship (world units). */
+export const LIGHTHOUSE_SHIP_STANDOFF = 4.0;
+
+export function isLighthouseArmed(lh: Lighthouse): boolean {
+  return lh.age >= LIGHTHOUSE_ARM_SECONDS;
+}
+
 export function lighthouseBodyRadius(): number {
   return LIGHTHOUSE.bodyRadius;
 }
@@ -78,7 +87,22 @@ function trySpawnLighthouse(world: World): void {
   const alive = world.lighthouses.filter((l) => l.alive).length;
   if (alive >= LIGHTHOUSE.maxActive) return;
 
-  const { x, y } = candidates[0];
+  // Pick the candidate farthest from the ship (naturally prefers >= 4.0u standoff)
+  // using only the 12 already-drawn candidates (zero extra RNG draws).
+  let best = candidates[0];
+  let bestDistSq = -1;
+  const sx = world.ship.x;
+  const sy = world.ship.y;
+  for (const c of candidates) {
+    const dx = c.x - sx;
+    const dy = c.y - sy;
+    const d2 = dx * dx + dy * dy;
+    if (d2 > bestDistSq) {
+      bestDistSq = d2;
+      best = c;
+    }
+  }
+  const { x, y } = best;
   const angle = scheduleRange(0, Math.PI * 2);
   world.lighthouses.push({
     x,

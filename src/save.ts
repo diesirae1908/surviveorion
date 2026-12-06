@@ -205,6 +205,10 @@ export const PATROL_COMPLETE_TITLE = "PATROL COMPLETE";
 export const PATROL_COMPLETE_BODY_1 = "Zero attempts remain. See you tomorrow, pilot.";
 export const PATROL_COMPLETE_BODY_GOLD =
   "Gold Patrol: unlimited Daily runs, plus every past patrol.";
+export const PATROL_COMPLETE_BODY_1_FAIR =
+  "All ranked attempts flown. Unranked practice is open now.";
+export const PATROL_COMPLETE_BODY_GOLD_FAIR =
+  "Gold Patrol: Full Past-Patrol Archive (140+ daily runs) and full history.";
 
 /** Daily deaths inside this window don't count — the attempt is returned. */
 export const DAILY_FREE_DEATH_SECONDS = 15;
@@ -327,8 +331,43 @@ function saveDailyAttempts(state: DailyAttempts): void {
   localStorage.setItem(DAILY_ATTEMPTS_KEY, JSON.stringify(state));
 }
 
-export function dailyAttemptsLeft(): number {
-  return Math.max(0, DAILY_MAX_ATTEMPTS - loadDailyAttempts().used);
+export function dailyAttemptsLeft(maxAttempts = DAILY_MAX_ATTEMPTS): number {
+  const cap = Number.isFinite(maxAttempts) && maxAttempts > 0 ? Math.floor(maxAttempts) : DAILY_MAX_ATTEMPTS;
+  return Math.max(0, cap - loadDailyAttempts().used);
+}
+
+/**
+ * Fold server-reported today attempts & best (from GET /api/me `dailyToday`)
+ * into localStorage so cross-device play (desktop -> phone) never shows stale
+ * attempts remaining. Uses Math.max(localUsed, serverUsed) and keeps the
+ * higher daily best.
+ */
+export function syncDailyAttemptsFromServer(server: {
+  date: string;
+  used: number;
+  best: number;
+}): DailyAttempts {
+  const state = loadDailyAttempts();
+  if (!server || server.date !== state.date) return state;
+  const serverUsed = Number.isFinite(server.used) ? Math.max(0, Math.floor(server.used)) : 0;
+  const serverBest = Number.isFinite(server.best) ? Math.max(0, Math.floor(server.best)) : 0;
+  let dirty = false;
+  if (serverUsed > state.used) {
+    state.used = serverUsed;
+    dirty = true;
+  }
+  if (serverBest > 0 && (!state.best || serverBest > state.best.score)) {
+    state.best = {
+      score: serverBest,
+      time: state.best?.time ?? 0,
+      maxMultiplier: state.best?.maxMultiplier ?? 1,
+      rank: state.best?.rank ?? null,
+      attempt: Math.max(1, state.used),
+    };
+    dirty = true;
+  }
+  if (dirty) saveDailyAttempts(state);
+  return state;
 }
 
 /** Consume one attempt (called when a daily run actually starts). */

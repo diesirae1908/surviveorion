@@ -48,7 +48,7 @@ import { patrolDateStr } from "./patrolDate.mjs";
 import { isStaticMethod, serveStatic } from "./serve-static.mjs";
 import { clipInboxAllowed, handleClipInboxPublic, handleClipInboxUpload, handleClipCutsPublic } from "./clip-inbox.mjs";
 import { applyCors, isAppOrigin, isCorsPreflight } from "./cors.mjs";
-import { userTier, resolveDailySubmit, clampMutatorRange, dailyAttemptBlocked, PREMIUM_PRODUCTS } from "./tier.mjs";
+import { userTier, resolveDailySubmit, clampMutatorRange, dailyAttemptBlocked, dailyFairnessLimit, PREMIUM_PRODUCTS } from "./tier.mjs";
 import { verifyPremiumTransaction, sandboxTrustAllowed, entitlementFromPayload, decodeJws } from "./apple-iap.mjs";
 import {
   billingConfigured,
@@ -551,6 +551,16 @@ function ordersContext(dateStr) {
   }
 }
 
+/** Active `daily.fairness` params for a patrol date, or null when off. */
+function dailyFairnessFor(dateStr) {
+  try {
+    const r = flags.resolveFlag("daily.fairness", dateStr, flags.rowsForKey("daily.fairness"));
+    return r && r.enabled ? r.params : null;
+  } catch {
+    return null;
+  }
+}
+
 /** GET /api/me additions; empty when the `orders` switch is off for today. */
 function meOrdersFields(user) {
   const today = patrolToday();
@@ -990,6 +1000,12 @@ const routes = {
   "GET /api/me": (req, res, user) => {
     if (!user) return json(res, 401, { error: "not signed in" });
     const t = userTier(user);
+    const today = patrolToday();
+    const dailyUsed = Math.max(
+      store.countDailyScores(user.id, today),
+      store.getDailyAttemptLedgerCount(user.callsign, today, Date.now()),
+    );
+    const dailyBest = store.getUserCombinedDailyBest(user.id, today);
     let creatorPreview;
     try {
       creatorPreview = clipInboxAllowed(user) ? flags.activeCreatorPreview() : null;
@@ -999,6 +1015,7 @@ const routes = {
     json(res, 200, {
       user: publicUser(user),
       best: store.getUserBest(user.id),
+      dailyToday: { date: today, used: dailyUsed, best: dailyBest },
       pendingFriends: store.pendingFriendCount(user.id),
       // guest accounts have no password yet — the profile screen offers to set one
       hasPassword: !!user.pass_hash,
@@ -1287,16 +1304,43 @@ const routes = {
     const odHot = bodyOdCount(body.odHot);
     const odFires = bodyOdCount(body.odFires);
 
+    const fairness = dailyDate && dailyDate === today ? dailyFairnessFor(dailyDate) : null;
+    const fairnessCap = fairness ? dailyFairnessLimit(fairness) : DAILY_MAX_ATTEMPTS;
+
     const txResult = store.withTransaction(() => {
-      // Server-enforced 3-attempts-per-day budget for free pilots. Count max of
-      // filed scores and daily_attempt_ledger so DELETE /api/me + recreate same
-      // callsign cannot reset attempts on the same day.
+      // Server-enforced ranked Daily budget. Count max of filed scores and
+      // daily_attempt_ledger so DELETE /api/me + recreate same callsign cannot
+      // reset attempts on the same day. When daily.fairness is ON on today's
+      // live board, enforceForGold caps both Free and Gold at rankedAttempts.
       let filedBefore = 0;
       if (dailyDate) {
         const filedScores = store.countDailyScores(user.id, dailyDate);
         const ledgerCount = store.getDailyAttemptLedgerCount(user.callsign, dailyDate, now);
         filedBefore = Math.max(filedScores, ledgerCount);
-        if (dailyAttemptBlocked(user, filedBefore, DAILY_MAX_ATTEMPTS)) {
+        const blocked = dailyAttemptBlocked(user, filedBefore, fairnessCap, {
+          fairness: fairness ? { enabled: true, params: fairness } : null,
+          dailyDate,
+          today,
+        });
+        if (blocked) {
+          // Legacy client safety (iOS 1.1 Gold, etc.): when daily.fairness is ON
+          // and the caller did not declare fairnessAware: true, accept with 200
+          // and write telemetry-only (runs row with ranked=0, no scores insert,
+          // no ledger bump, no Orders credit) so older builds never retry-loop.
+          if (fairness && body.fairnessAware !== true) {
+            store.insertRun(user.id, {
+              ...run,
+              platform,
+              deviceHash,
+              runIndex,
+              ruleset,
+              mutator,
+              odHot,
+              odFires,
+              ranked: 0,
+            });
+            return { errorStatus: 0, unrankedLegacy: true };
+          }
           return {
             errorStatus: 429,
             errorBody: { error: "daily attempt limit reached, next patrol at midnight Pacific" },
@@ -1339,6 +1383,7 @@ const routes = {
         mutator,
         odHot,
         odFires,
+        ranked: 1,
       });
 
       // Skip all-time full-history worldRank scan on Daily Patrol submissions.
@@ -1348,10 +1393,20 @@ const routes = {
         store.awardBadge(user.id, id),
       );
       const best = store.getUserBest(user.id, run.mode, gameMode);
-      return { errorStatus: 0, worldRank, newBadges, ordersResult, best };
+      return { errorStatus: 0, unrankedLegacy: false, worldRank, newBadges, ordersResult, best };
     });
 
     if (txResult.errorStatus) return json(res, txResult.errorStatus, txResult.errorBody);
+    if (txResult.unrankedLegacy) {
+      return json(res, 200, {
+        ok: true,
+        ranked: false,
+        dailyRank: null,
+        worldRank: null,
+        countryRank: null,
+        newBadges: [],
+      });
+    }
 
     if (dailyDate) invalidateDailyBoard(dailyDate);
     const { worldRank, newBadges, ordersResult, best } = txResult;
@@ -1466,6 +1521,7 @@ const routes = {
         mutator: bodyMutator(body),
         odHot: bodyOdCount(body.odHot),
         odFires: bodyOdCount(body.odFires),
+        ranked: body.ranked === false ? 0 : null,
       });
     });
     json(res, 200, { ok: true });

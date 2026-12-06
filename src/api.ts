@@ -5,7 +5,7 @@
 import type { GameMode } from "./config";
 import { apiBase, isAppBinary } from "./native";
 import { loadDeviceId } from "./device";
-import { loadRunCount } from "./save";
+import { loadRunCount, syncDailyAttemptsFromServer } from "./save";
 import { setCreatorPreview, setRemoteFeatures } from "./flags";
 import { setOrdersSession } from "./orders";
 import type { ChallengeMintResponse, ChallengeResolveResponse, ChallengeStep } from "./challenge";
@@ -95,10 +95,18 @@ export interface MeOrders {
   ordersToday: { date: string; done: string[] } | null;
 }
 
+export interface DailyTodayInfo {
+  date: string;
+  used: number;
+  best: number;
+}
+
 export interface SubmitResult {
   best: number;
   worldRank: number | null;
   countryRank: number | null;
+  /** False when a legacy-compat capped submission was accepted as unranked telemetry. */
+  ranked?: boolean;
   /** Badge ids earned by this run (see src/badges.ts for display data). */
   newBadges?: string[];
   /** Pilot directly above on the world board (gap-to-goal messaging). */
@@ -263,6 +271,9 @@ export class Api {
     localStorage.setItem(TOKEN_KEY, token);
   }
 
+  /** Server-reported today's Daily attempts & best (cross-device sync from GET /api/me). */
+  dailyToday: DailyTodayInfo | null = null;
+
   /** Load server config + restore the saved session if still valid. */
   private applyMeFields(me: {
     clipInbox?: boolean;
@@ -275,6 +286,7 @@ export class Api {
     ladder?: LadderInfo;
     cosmetics?: { trail?: string | null };
     ordersToday?: { date: string; done: string[] };
+    dailyToday?: DailyTodayInfo;
   }): void {
     this.clipInbox = !!me.clipInbox;
     // Switch registry creator preview: only the allowlisted account ever gets one.
@@ -288,6 +300,14 @@ export class Api {
     this.premiumSource = me.premiumSource ?? null;
     this.stripeCustomer = !!me.stripeCustomer;
     if (me.stripeBilling !== undefined) this.stripeBilling = !!me.stripeBilling;
+    if (me.dailyToday && typeof me.dailyToday.date === "string") {
+      this.dailyToday = me.dailyToday;
+      try {
+        syncDailyAttemptsFromServer(me.dailyToday);
+      } catch {
+        // private mode / storage unavailable
+      }
+    }
     this.setMeOrders(me.ladder
       ? { ladder: me.ladder, cosmetics: me.cosmetics ?? {}, ordersToday: me.ordersToday ?? null }
       : null);
@@ -457,6 +477,7 @@ export class Api {
     this.hasPassword = true;
     this.joinedAt = null;
     this.pendingFriends = 0;
+    this.dailyToday = null;
     this.setMeOrders(null);
     localStorage.removeItem(TOKEN_KEY);
   }
@@ -661,6 +682,7 @@ export class Api {
   }): Promise<SubmitResult> {
     return this.request<SubmitResult>("POST", "/api/scores", {
       ...run,
+      fairnessAware: true,
       deviceId: loadDeviceId(),
       // 0-based index of the run just finished. onGameOver bumps the count first.
       runIndex: Math.max(0, loadRunCount() - 1),
@@ -680,6 +702,8 @@ export class Api {
     gameMode: GameMode;
     platform: string;
     daily?: boolean;
+    /** False for unranked practice replays after the daily cap. */
+    ranked?: boolean;
     ruleset?: string;
     /** Mutator ids this bundle flew ("a" or "a,b"). Reporting only; older servers ignore it. */
     mutator?: string;

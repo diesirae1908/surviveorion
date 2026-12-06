@@ -16,6 +16,7 @@ import { droneRadius, killDrone, killDronesInRadius } from "./enemies";
 import { killMinesInRadius } from "./mines";
 import { mutatorGrazeBandScale, mutatorOverdriveChargeScaleRaw, mutatorSwarmAlwaysHot } from "./mutators";
 import { detonateShockwave } from "./powers";
+import type { OverdriveParams } from "./flags";
 import type { OverdriveState, World } from "./types";
 
 /** Powers that have an Overdrive form (generation 1 and 2). Others get the burst only. */
@@ -106,18 +107,37 @@ function addCharge(world: World, amount: number): void {
   }
 }
 
+/** Classify graze clearance into tier (1=outer, 2=mid, 3=razor) and charge scale. */
+export function grazeTierForClearance(
+  od: Pick<OverdriveParams, "razorClearance" | "razorGrazeScale" | "outerClearance" | "outerGrazeScale">,
+  clearance: number,
+): { tier: 1 | 2 | 3; scale: number } {
+  if (clearance < od.razorClearance) return { tier: 3, scale: od.razorGrazeScale };
+  if (clearance > od.outerClearance) return { tier: 1, scale: od.outerGrazeScale };
+  return { tier: 2, scale: 1 };
+}
+
 /** A graze charges the hull; razor-thin ones charge more, loose ones less. */
 export function chargeFromGraze(world: World, clearance: number): void {
   const od = world.rules.overdrive;
   if (!od || world.overdrive.hot || world.overdrive.armed) return;
-  const tier =
-    clearance < od.razorClearance
-      ? od.razorGrazeScale
-      : clearance > od.outerClearance
-        ? od.outerGrazeScale
-        : 1;
+  const { scale } = grazeTierForClearance(od, clearance);
   world.overdrive.drainTimer = od.drainDelay;
-  addCharge(world, od.chargePerGraze * tier * mutatorOverdriveChargeScale(world));
+  addCharge(world, od.chargePerGraze * scale * mutatorOverdriveChargeScale(world));
+}
+
+/**
+ * Generation 3 (`bestClearanceInBand`): incremental Overdrive charge upgrade
+ * when a drone already on graze cooldown reaches a strictly closer tier
+ * (outer -> mid, mid -> razor, or outer -> razor).
+ */
+export function upgradeGrazeCharge(world: World, prevScale: number, nextScale: number): void {
+  const od = world.rules.overdrive;
+  if (!od || world.overdrive.hot || world.overdrive.armed) return;
+  const delta = nextScale - prevScale;
+  if (delta <= 0) return;
+  world.overdrive.drainTimer = od.drainDelay;
+  addCharge(world, od.chargePerGraze * delta * mutatorOverdriveChargeScale(world));
 }
 
 /** Kills add a trickle: capped per second, and locked out right after a spend. */
@@ -199,8 +219,14 @@ export function updateOverdrive(world: World, dt: number): void {
     o.hotTime += dt;
     if (od.hotMaxSeconds > 0 && o.hotTime >= od.hotMaxSeconds) {
       o.hot = false;
-      o.charge = 0;
       o.hotTime = 0;
+      if (od.smoothHotDecay === true) {
+        // Generation 3: exit HOT and drain charge smoothly instead of hard-wiping to 0.
+        o.drainTimer = 0;
+        o.charge = Math.max(0, Math.min(0.95, 1 - od.drainPerSec * dt));
+      } else {
+        o.charge = 0;
+      }
       world.events.push({ type: "overdriveCool" });
     }
   } else if (o.charge > 0) {

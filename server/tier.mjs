@@ -25,8 +25,36 @@ export function userTier(user) {
   return { tier, admin, premiumActive, clipInbox };
 }
 
-/** Free pilots stop at `max` filed Daily scores that day. Gold Patrol / admin do not. */
-export function dailyAttemptBlocked(user, filedCount, max = 3) {
+/** Clamp daily.fairness rankedAttempts into [3, 10] (default 3). */
+export function dailyFairnessLimit(params) {
+  const raw = Number(params?.rankedAttempts);
+  if (!Number.isFinite(raw)) return 3;
+  return Math.min(10, Math.max(3, Math.floor(raw)));
+}
+
+/**
+ * Legacy: free pilots stop at `max` filed Daily scores that day; Gold Patrol /
+ * admin do not.
+ * With `daily.fairness` active on today's live board (`dailyDate === today`),
+ * `enforceForGold: true` caps BOTH Free and Gold at `rankedAttempts` (clamped
+ * [3, 10]). Past archive dates (`dailyDate < today`) stay unlimited for Gold
+ * and future rehearsal dates (`dailyDate > today`) stay unlimited for Admin.
+ */
+export function dailyAttemptBlocked(user, filedCount, max = 3, opts = {}) {
+  const fairness = opts?.fairness;
+  const fairnessLiveToday =
+    !!fairness &&
+    fairness.enabled !== false &&
+    typeof opts.dailyDate === "string" &&
+    typeof opts.today === "string" &&
+    opts.dailyDate === opts.today;
+  if (fairnessLiveToday) {
+    const params = fairness.params ?? fairness;
+    const limit = dailyFairnessLimit(params);
+    if (!Number.isFinite(filedCount) || filedCount < limit) return false;
+    if (params.enforceForGold === true) return true;
+    return !userTier(user).premiumActive;
+  }
   if (!Number.isFinite(filedCount) || filedCount < max) return false;
   return !userTier(user).premiumActive;
 }

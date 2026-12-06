@@ -194,7 +194,13 @@ export function updateDrones(world: World, dt: number): void {
     d.prevX = d.x;
     d.prevY = d.y;
 
-    if (d.grazeTimer && d.grazeTimer > 0) d.grazeTimer -= dt;
+    if (d.grazeTimer && d.grazeTimer > 0) {
+      d.grazeTimer -= dt;
+      if (d.grazeTimer <= 0) {
+        d.grazeTier = undefined;
+        d.grazeBestClearance = undefined;
+      }
+    }
 
     if (d.frozen > 0) {
       d.frozen -= dt;
@@ -700,11 +706,20 @@ function spawnAmbient(world: World, minutes: number, count = 1): void {
   }
 }
 
+/** Minimum ship standoff for THE FLOOD edge pops (world units). */
+export const FLOOD_SHIP_STANDOFF = 3.0;
+
 /** THE FLOOD metronome pop: one drone from a random edge. Always consumes
- * the same draws (edge + spawnAt jitter) even if the field is already full. */
+ * the same draws (edge + spawnAt jitter) even if the field is already full.
+ * If the edge point is within FLOOD_SHIP_STANDOFF of the ship, the drone spawns
+ * deterministically on the opposite edge (-x, -y) with zero extra RNG draws;
+ * the returned anchor stays the seeded point so the beat script is invariant. */
 export function spawnFloodPop(world: World, minutes: number): { x: number; y: number } {
   const p = randomEdgePoint(world, openingEdgeMargin(world));
-  spawnAt(world, p.x, p.y, minutes);
+  const dx = p.x - world.ship.x;
+  const dy = p.y - world.ship.y;
+  const tooClose = dx * dx + dy * dy < FLOOD_SHIP_STANDOFF * FLOOD_SHIP_STANDOFF;
+  spawnAt(world, tooClose ? -p.x : p.x, tooClose ? -p.y : p.y, minutes);
   return p;
 }
 
@@ -852,15 +867,28 @@ function spawnRingAt(
     Math.max(3, Math.round(cfg.count * formationIntensity(minutes))) +
     formationCountBonus(minutes);
   const startAngle = rand() * Math.PI * 2;
+  const maxCx = Math.max(0, world.viewW / 2 - cfg.radius);
+  const maxCy = Math.max(0, world.viewH / 2 - cfg.radius);
+  const cx = clamp(world.ship.x, -maxCx, maxCx);
+  const cy = clamp(world.ship.y, -maxCy, maxCy);
+  const minShipDist = cfg.radius * 0.95;
+  const minShipDistSq = minShipDist * minShipDist;
 
   for (let i = 0; i < count; i++) {
     const a = startAngle + (Math.PI * 2 * i) / count;
-    telegraphAt(
-      world,
-      world.ship.x + Math.cos(a) * cfg.radius,
-      world.ship.y + Math.sin(a) * cfg.radius,
-      cfg.telegraphDuration,
-    );
+    const ox = Math.cos(a) * cfg.radius;
+    const oy = Math.sin(a) * cfg.radius;
+    let tx = cx + ox;
+    let ty = cy + oy;
+    // When clamping the ring center pulls the wall-side arc onto a wall-hugging
+    // ship, mirror that telegraph onto the opposite arc of the same on-screen circle.
+    const ddx = tx - world.ship.x;
+    const ddy = ty - world.ship.y;
+    if (ddx * ddx + ddy * ddy < minShipDistSq) {
+      tx = cx - ox;
+      ty = cy - oy;
+    }
+    telegraphAt(world, tx, ty, cfg.telegraphDuration);
   }
   world.events.push({ type: "ringWarning" });
 }

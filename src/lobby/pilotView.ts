@@ -14,6 +14,7 @@ import { BADGES, TIER_LABEL, type BadgeProgressStats } from "../badges";
 import { countryFlag } from "../countries";
 import { dayInfoFor, daysInMonth, leadingPadding, utcDateStr } from "../dailyHistory";
 import { medalForScore, medalThresholdsForDate, MEDAL_LABEL, type MedalTier } from "../medals";
+import { dailyFairnessParamsFor } from "../flags";
 import type { DailyDayLog } from "../save";
 import { DEFAULT_TRAIL_ID, ORDERS_UI_COPY, insigniaMarkup, ladderModel, trailPickerModel, type TrailPickItem } from "../ladder";
 
@@ -349,7 +350,14 @@ export function pilotDossierModel(data: PilotDossierData): PilotDossierModel {
     ladderSlot: ladderSectionModel(data),
     flightLog: log,
     goldPlate: data.goldPlate.show
-      ? { title: "GOLD PATROL", sub: "Keep flying today. Unlimited runs.", go: data.goldPlate.priceLabel ?? "" }
+      ? {
+          title: "GOLD PATROL",
+          sub:
+            dailyFairnessParamsFor(data.today)?.enforceForGold === true
+              ? "Full Past-Patrol Archive (140+ daily runs) and full history."
+              : "Keep flying today. Unlimited runs.",
+          go: data.goldPlate.priceLabel ?? "",
+        }
       : null,
     signIn: ghost ? { text: "Sign in to keep your rank", button: "SIGN IN" } : null,
     badges: badgesModel(data, ghost),

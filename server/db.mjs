@@ -258,6 +258,8 @@ for (const stmt of [
   `ALTER TABLE users ADD COLUMN cosmetics TEXT`,
   // 1 = token-verified, 0 = unverified tokenless, NULL = pre-migration or switch off.
   `ALTER TABLE scores ADD COLUMN verified INTEGER`,
+  // 1 = ranked score run, 0 = unranked practice or legacy fairness-capped run, NULL = pre-migration/anonymous.
+  `ALTER TABLE runs ADD COLUMN ranked INTEGER`,
 ]) {
   try {
     db.exec(stmt);
@@ -1740,12 +1742,14 @@ export function insertRun(
     mutator = null,
     odHot = null,
     odFires = null,
+    ranked = null,
     at = Date.now(),
   },
 ) {
+  const rankedVal = ranked === null || ranked === undefined ? null : ranked ? 1 : 0;
   db.prepare(
-    `INSERT INTO runs (user_id, score, time_survived, kills, max_multiplier, mode, game_mode, platform, device_hash, run_index, ruleset, mutator, od_hot, od_fires, created_at)
-     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+    `INSERT INTO runs (user_id, score, time_survived, kills, max_multiplier, mode, game_mode, platform, device_hash, run_index, ruleset, mutator, od_hot, od_fires, ranked, created_at)
+     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
   ).run(
     userId,
     score,
@@ -1761,6 +1765,7 @@ export function insertRun(
     mutator,
     odHot,
     odFires,
+    rankedVal,
     at,
   );
   if (deviceHash) upsertDevice(deviceHash, at);

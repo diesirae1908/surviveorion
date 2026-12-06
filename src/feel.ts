@@ -549,6 +549,15 @@ export function onEvent(e: GameEvent, ctx: FxContext): void {
       if (!firePopQuiet(ctx)) grazePop(ctx, e.x, e.y, e.points);
       if (ctx.flags.hud?.pops && ctx.effects === "full") particles.ringPulse();
       break;
+    case "grazeUpgrade":
+      if (e.tier === 3) {
+        particles.burst(e.x, e.y, [PALETTE.gold, PALETTE.white], 6, 3.0, 0.32, 0.065);
+        particles.grazeArc(Math.atan2(e.y - world.ship.y, e.x - world.ship.x));
+        audio.graze();
+        void hapticGraze();
+        if (ctx.flags.hud?.pops && ctx.effects === "full") particles.ringPulse();
+      }
+      break;
     case "shieldDetonate": {
       const hud = ctx.flags.hud;
       if (!hud || ctx.effects !== "full") break;

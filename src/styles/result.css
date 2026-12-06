@@ -167,6 +167,12 @@
   color: #1a1208;
 }
 
+.result-v2 .rv-tag.unranked {
+  background: rgba(170, 136, 68, 0.22);
+  color: var(--orion-starlight);
+  border: 1px solid var(--orion-bronze);
+}
+
 /* medal bar */
 .result-v2 .rv-medal {
   --c: var(--orion-chamfer-lg);

@@ -7,12 +7,19 @@ import { isMineArmed, killMine, mineRadius, shatterFrozenMine, updateMines } fro
 import { circlesOverlap, clampToBounds } from "./physics";
 import { initPickups, updatePickups } from "./pickups";
 import { blastRadius, createPowersState, detonateShield, updatePowers } from "./powers";
-import { chargeFromGraze, createOverdriveState, updateOverdrive } from "./overdrive";
+import {
+  chargeFromGraze,
+  createOverdriveState,
+  grazeTierForClearance,
+  updateOverdrive,
+  upgradeGrazeCharge,
+} from "./overdrive";
 import { registerGraze, updateScoring } from "./scoring";
 import { createShip, updateShip } from "./ship";
 import { updateStarfallRain } from "./starfall";
 import {
   distToBeam,
+  isLighthouseArmed,
   killLighthouse,
   lighthouseBeamWidth,
   lighthouseBodyRadius,
@@ -124,6 +131,9 @@ export function resizeWorld(world: World, viewW: number, viewH: number): void {
 /** One fixed-timestep simulation step. */
 export function tick(world: World, input: InputState, dt: number): void {
   if (world.phase === "playing") {
+    if (world.ship.shieldIFrames && world.ship.shieldIFrames > 0) {
+      world.ship.shieldIFrames = Math.max(0, world.ship.shieldIFrames - dt);
+    }
     updateShip(world, input, dt);
   } else {
     world.deathTimer += dt;
@@ -224,6 +234,8 @@ function handleShipDroneCollisions(world: World): void {
       continue;
     }
 
+    if ((s.shieldIFrames ?? 0) > 0) continue;
+
     // death: knockback impulse away from the drone, then explosion state
     const dx = s.x - d.x;
     const dy = s.y - d.y;
@@ -279,6 +291,8 @@ function handleShipMineCollisions(world: World): void {
       continue;
     }
 
+    if ((s.shieldIFrames ?? 0) > 0) continue;
+
     const dx = s.x - m.x;
     const dy = s.y - m.y;
     const dist = Math.hypot(dx, dy) || 1;
@@ -304,11 +318,17 @@ function handleShipLighthouseCollisions(world: World): void {
     const bodyHit = circlesOverlap(s.x, s.y, shipR, lh.x, lh.y, lighthouseBodyRadius());
     const beamHit = distToBeam(lh, world, s.x, s.y) <= lighthouseBeamWidth(lh) / 2 + SHIP.radius;
     if (!bodyHit && !beamHit) continue;
-    if (invuln || world.powers.shieldActive) {
+    if (invuln) {
       killLighthouse(world, lh);
-      if (world.powers.shieldActive && !invuln) detonateShield(world);
       continue;
     }
+    if (!isLighthouseArmed(lh)) continue;
+    if (world.powers.shieldActive) {
+      killLighthouse(world, lh);
+      detonateShield(world);
+      continue;
+    }
+    if ((s.shieldIFrames ?? 0) > 0) continue;
     const dx = s.x - lh.x;
     const dy = s.y - lh.y;
     const dist = Math.hypot(dx, dy) || 1;
@@ -374,6 +394,8 @@ function handleShipBlastCollisions(world: World): void {
       continue;
     }
 
+    if ((s.shieldIFrames ?? 0) > 0) continue;
+
     const dx = s.x - b.x;
     const dy = s.y - b.y;
     const dist = Math.hypot(dx, dy) || 1;
@@ -400,28 +422,60 @@ function handleGrazes(world: World): void {
   if (isRamInvulnerable(world)) return;
 
   const s = world.ship;
+  const od = world.rules.overdrive;
+  const trackBest = od?.bestClearanceInBand === true;
+  const band = SCORING.grazeBand * mutatorGrazeBandScale();
   for (const d of world.drones) {
     if (!d.alive || d.frozen > 0 || d.allied) continue;
-    if ((d.grazeTimer ?? 0) > 0) continue;
-    const band = SCORING.grazeBand * mutatorGrazeBandScale();
+    const onCooldown = (d.grazeTimer ?? 0) > 0;
+    if (onCooldown && !trackBest) continue;
     const contact = SHIP.radius + droneRadius(d);
     const outer = contact + band;
     const dx = d.x - s.x;
     const dy = d.y - s.y;
     const sq = dx * dx + dy * dy;
     if (sq <= outer * outer && sq > contact * contact) {
-      d.grazeTimer = SCORING.grazeCooldown * mutatorGrazeCooldownScale();
-      registerGraze(world, d.x, d.y);
       const clearance = grazeClearance(Math.sqrt(sq), contact, band);
-      chargeFromGraze(world, clearance);
-      const candidate = {
-        time: world.time,
-        x: d.x,
-        y: d.y,
-        clearance,
-      };
-      world.closestCall = trackClosestCall(world.closestCall, candidate);
-      world.topGrazes = trackTopGrazes(world.topGrazes, candidate);
+      if (!onCooldown) {
+        d.grazeTimer = SCORING.grazeCooldown * mutatorGrazeCooldownScale();
+        registerGraze(world, d.x, d.y);
+        chargeFromGraze(world, clearance);
+        if (trackBest && od) {
+          const { tier } = grazeTierForClearance(od, clearance);
+          d.grazeTier = tier;
+          d.grazeBestClearance = clearance;
+        }
+        const candidate = {
+          time: world.time,
+          x: d.x,
+          y: d.y,
+          clearance,
+        };
+        world.closestCall = trackClosestCall(world.closestCall, candidate);
+        world.topGrazes = trackTopGrazes(world.topGrazes, candidate);
+      } else if (trackBest && od) {
+        const prevBest = d.grazeBestClearance ?? 1;
+        if (clearance < prevBest) {
+          d.grazeBestClearance = clearance;
+          const candidate = {
+            time: world.time,
+            x: d.x,
+            y: d.y,
+            clearance,
+          };
+          world.closestCall = trackClosestCall(world.closestCall, candidate);
+          world.topGrazes = trackTopGrazes(world.topGrazes, candidate);
+          const prevTier = (d.grazeTier ?? 1) as 1 | 2 | 3;
+          const next = grazeTierForClearance(od, clearance);
+          if (next.tier > prevTier) {
+            const prevScale =
+              prevTier === 3 ? od.razorGrazeScale : prevTier === 1 ? od.outerGrazeScale : 1;
+            d.grazeTier = next.tier;
+            upgradeGrazeCharge(world, prevScale, next.scale);
+            world.events.push({ type: "grazeUpgrade", x: d.x, y: d.y, tier: next.tier as 2 | 3 });
+          }
+        }
+      }
     }
   }
 }

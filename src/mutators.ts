@@ -1214,6 +1214,29 @@ export function combinedDifficultyFactor(mutators: Mutator[]): number {
   return mutators.reduce((acc, m) => acc * m.difficultyFactor, 1);
 }
 
+/**
+ * Zero-ambient / starved-kill days whose legacy `difficultyFactor` (< 1) was
+ * already calibrated as a direct score-ceiling multiplier rather than an
+ * inverse difficulty rating. Under `medals.v2` (`invertDifficultyFactor: true`),
+ * these keep their direct `< 1` score ratio while all standard mutators invert
+ * (`1 / difficultyFactor`) so harder days lower the Gold bar and high-scoring
+ * days raise it.
+ */
+const MEDALS_V2_DIRECT_SCORE_IDS = new Set([
+  "great-wall",
+  "year-of-the-serpent",
+  "hunting-party",
+]);
+
+/** Combined score-threshold scale for `medals.v2` (`invertDifficultyFactor: true`). */
+export function combinedMedalV2Factor(mutators: Mutator[]): number {
+  return mutators.reduce((acc, m) => {
+    const f = m.difficultyFactor > 0 ? m.difficultyFactor : 1;
+    const scale = MEDALS_V2_DIRECT_SCORE_IDS.has(m.id) ? f : 1 / f;
+    return acc * scale;
+  }, 1);
+}
+
 // --- runtime application: getters the gameplay modules read from ---
 //
 // Set once before a mutated Daily Patrol world is created (main.ts,

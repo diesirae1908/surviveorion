@@ -15,6 +15,8 @@ export interface Ship {
   angle: number; // radians, 0 = +x, forward = (cos, sin)
   prevAngle: number;
   thrusting: number; // 0..1 current thrust input (for visuals/audio)
+  /** Post-shield-break invulnerability seconds (0.45s so craters/hazards never insta-kill frame 2). */
+  shieldIFrames?: number;
 }
 
 export interface Drone {
@@ -40,6 +42,10 @@ export interface Drone {
   followTarget?: Drone | null; // previous segment in a train
   /** Seconds until this drone can pay another graze reward. */
   grazeTimer?: number;
+  /** OVERDRIVE gen-3 (`bestClearanceInBand`): highest graze tier (1=outer, 2=mid, 3=razor) in current grazeTimer. */
+  grazeTier?: number;
+  /** OVERDRIVE gen-3 (`bestClearanceInBand`): tightest clearance seen in current grazeTimer. */
+  grazeBestClearance?: number;
   /** HOWLERS: fighting for the ship. Harmless to the ship. */
   allied?: boolean;
   alliedTimer?: number;
@@ -403,6 +409,7 @@ export type GameEvent =
   | { type: "chainBonus"; x: number; y: number; points: number; count: number }
   | { type: "pulseMultiKill"; x: number; y: number; points: number; hits: number }
   | { type: "graze"; x: number; y: number; points: number }
+  | { type: "grazeUpgrade"; x: number; y: number; tier: 2 | 3 }
   | { type: "missileBlast"; x: number; y: number }
   | { type: "assembly"; x: number; y: number; kind: AssemblyKind }
   | { type: "assemblyBurst"; x: number; y: number; kind: AssemblyKind }

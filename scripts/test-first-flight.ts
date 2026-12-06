@@ -54,8 +54,8 @@ assert.match(
 );
 assert.match(
   main,
-  /if \(DAILY_ONLY && runIsDaily && !PREVIEW_ACTIVE && !isArchiveRun\(\)\) useDailyAttempt\(\)/,
-  "useDailyAttempt stays behind runIsDaily (First Flight is not daily)",
+  /if \(DAILY_ONLY && runIsDaily && !PREVIEW_ACTIVE && !isArchiveRun\(\) && !runIsUnranked\) useDailyAttempt\(\)/,
+  "useDailyAttempt stays behind runIsDaily and !runIsUnranked (First Flight and unranked practice never spend an attempt)",
 );
 assert.doesNotMatch(
   main,

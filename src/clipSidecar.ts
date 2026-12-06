@@ -98,9 +98,9 @@ export function sampleShipTrack(
 }
 
 /** This-run medal vs the supplied mutators' thresholds; null if none or no tier. */
-export function sidecarMedal(score: number, mutators: Mutator[]): MedalTier | null {
+export function sidecarMedal(score: number, mutators: Mutator[], patrolDate?: string): MedalTier | null {
   if (mutators.length === 0) return null;
-  return medalForScore(Math.floor(score), medalThresholdsFor(mutators));
+  return medalForScore(Math.floor(score), medalThresholdsFor(mutators, patrolDate));
 }
 
 export function buildClipSidecar(input: ClipSidecarInput): ClipSidecar {

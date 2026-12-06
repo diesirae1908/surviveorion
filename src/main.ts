@@ -27,6 +27,7 @@ import { closestCallLabel } from "./highlights";
 import {
   appFlags,
   clientFlagsSnapshot,
+  dailyFairnessParamsFor,
   flagsLoaded,
   flagsNeedWait,
   flagsReady,
@@ -40,6 +41,7 @@ import {
   ordersParamsFor,
   activeCreatorPreview,
   type ChallengeParams,
+  type DailyFairnessParams,
 } from "./flags";
 import {
   bannerModel,
@@ -241,8 +243,53 @@ const PHONE_LANDING = shouldShowPhoneLanding({
   sessionOverride: WEB_OVERRIDE,
 });
 
-function unlimitedDailyRuns(): boolean {
+/** Account holds Gold Patrol / admin entitlement (archive access, analytics, no upsell). */
+function isGoldPatrol(): boolean {
   return nativeGold() || api.goldPatrolUnlimited;
+}
+
+/** Active `daily.fairness` params for today's live patrol, or null when off. */
+function todayFairness(): DailyFairnessParams | null {
+  return dailyFairnessParamsFor(patrolDateStr(), PREVIEW_FLAGS);
+}
+
+/** Ranked daily attempt cap for today's live patrol (default 3, clamped [3, 10]). */
+function rankedDailyCap(): number {
+  const f = todayFairness();
+  if (!f) return DAILY_MAX_ATTEMPTS;
+  const raw = Number(f.rankedAttempts);
+  if (!Number.isFinite(raw)) return DAILY_MAX_ATTEMPTS;
+  return Math.min(10, Math.max(3, Math.floor(raw)));
+}
+
+/**
+ * True when the pilot has unlimited ranked runs on today's live board.
+ * Legacy (daily.fairness off): Gold Patrol / admin are unlimited.
+ * With daily.fairness on and enforceForGold true: Gold pilots share the same
+ * rankedAttempts cap on today's live board (past archive days stay unlimited via isGoldPatrol).
+ */
+function unlimitedDailyRuns(): boolean {
+  if (!isGoldPatrol()) return false;
+  if (todayFairness()?.enforceForGold === true) return false;
+  return true;
+}
+
+/**
+ * Unlimited unranked practice replays of today's seed unlock STRICTLY AFTER
+ * all ranked attempts are spent (`attemptsLeft <= 0`) when `daily.fairness`
+ * is ON with `unrankedAfterCap: true`.
+ */
+function unrankedDailyUnlocked(): boolean {
+  const f = todayFairness();
+  return (
+    DAILY_ONLY &&
+    !PREVIEW_ACTIVE &&
+    !isArchiveRun() &&
+    !!f &&
+    f.unrankedAfterCap === true &&
+    !unlimitedDailyRuns() &&
+    dailyAttemptsLeft(rankedDailyCap()) <= 0
+  );
 }
 
 function webGoldPatrolPrices(): { monthly: string; yearly: string } {
@@ -458,7 +505,7 @@ function currentChallengeBanner(): BannerModel | null {
   if (!t) return null;
   return bannerModel(t, {
     params: challengeParams(),
-    attemptsLeft: unlimitedDailyRuns() ? null : dailyAttemptsLeft(),
+    attemptsLeft: unlimitedDailyRuns() ? null : dailyAttemptsLeft(rankedDailyCap()),
     dayBest: loadDailyAttempts().best?.score ?? null,
   });
 }
@@ -532,13 +579,13 @@ function noteChallengeShared(url: string | undefined): void {
   if (t) fireChallengeEvent(t.code, "back");
 }
 
-/** Free pilots hit the local 3-attempt lock. Gold Patrol / admin do not. */
+/** Ranked daily launch is blocked once rankedAttempts are spent (unless unlimitedDailyRuns). */
 function dailyLaunchBlocked(): boolean {
   return (
     DAILY_ONLY &&
     !PREVIEW_ACTIVE &&
     !isArchiveRun() &&
-    dailyAttemptsLeft() <= 0 &&
+    dailyAttemptsLeft(rankedDailyCap()) <= 0 &&
     !unlimitedDailyRuns()
   );
 }
@@ -771,6 +818,9 @@ let recordBeaten = false;
 /** Daily Patrol: shared-seed run, files on today's board too. */
 let pendingDaily = false;
 let runIsDaily = false;
+/** Unranked practice replay of today's Daily Patrol (strictly after ranked cap). */
+let pendingUnranked = false;
+let runIsUnranked = false;
 /** Today's Daily Mutator arena-size override, applied to viewW/viewH (1 = normal). */
 let currentViewScale = 1;
 /** Training Ground (daily-only site): free, unscored practice run. */
@@ -1012,7 +1062,7 @@ function shareCurrent(format: ShareFormat): Promise<ShareOutcome> {
     sourceMedal !== undefined
       ? sourceMedal
       : mutatorsToday.length > 0
-        ? medalForScore(dailyBestScoreToday(), medalThresholdsFor(mutatorsToday))
+        ? medalForScore(dailyBestScoreToday(), medalThresholdsFor(mutatorsToday, currentPatrolDateStr(), PREVIEW_FLAGS))
         : undefined;
   // ui.challenge: {} unless the switch is on and the pilot's own link is already cached
   const extras = challengeShareExtras(state === "gameover" && lastRunShare ? lastRunShare.score : null);
@@ -1038,6 +1088,7 @@ function shareCurrent(format: ShareFormat): Promise<ShareOutcome> {
 const ui = new Ui(settings, {
   onPlay: (gameMode) => beginLaunch(false, gameMode),
   onDaily: () => beginLaunch(true),
+  onLaunchUnranked: () => beginLaunch(true, "classic", false, true),
   onResume: resume,
   // restarts keep the mode chosen at launch (no picker friction) and use the
   // quick warp — the "one more go" loop stays under ~1.5s
@@ -1256,10 +1307,13 @@ function menuCommunityExtras(): Pick<
 function dailyLobbyInfo(): DailyLobbyInfo {
   const attempts = loadDailyAttempts();
   const mutatorsToday = todaysMutators();
+  const cap = rankedDailyCap();
+  const lobbyDate = PREVIEW_REHEARSAL_DATE ?? patrolDateStr();
+  const gold = isGoldPatrol();
   return {
     dayNumber: dailyNumber(PREVIEW_REHEARSAL_DATE ? previewDailyDate() : undefined),
-    attemptsLeft: DAILY_MAX_ATTEMPTS - attempts.used,
-    maxAttempts: DAILY_MAX_ATTEMPTS,
+    attemptsLeft: Math.max(0, cap - attempts.used),
+    maxAttempts: cap,
     best: attempts.best,
     online: api.online,
     touchDevice: isTouchDevice(),
@@ -1267,7 +1321,8 @@ function dailyLobbyInfo(): DailyLobbyInfo {
     // pre-launch-gate days: mutatorsToday is empty (see mutators.ts
     // MUTATORS_START_DATE), so leave thresholds undefined too. The
     // lobby then skips the whole briefing card.
-    medalThresholds: mutatorsToday.length > 0 ? medalThresholdsFor(mutatorsToday) : undefined,
+    medalThresholds:
+      mutatorsToday.length > 0 ? medalThresholdsFor(mutatorsToday, lobbyDate, PREVIEW_FLAGS) : undefined,
     preview: PREVIEW_ACTIVE,
     previewDate: PREVIEW_REHEARSAL_DATE ?? undefined,
     creator: creatorAccess,
@@ -1276,8 +1331,10 @@ function dailyLobbyInfo(): DailyLobbyInfo {
     country: api.user?.country,
     pendingFriends: api.pendingFriends,
     unlimitedDaily: unlimitedDailyRuns(),
-    showWebGoldPatrol: goldOfferAvailable() && !unlimitedDailyRuns(),
-    showManageGoldPatrol: webStripeBillingAvailable() && api.stripeCustomer && unlimitedDailyRuns(),
+    canFlyUnranked: unrankedDailyUnlocked(),
+    fairnessGoldCopy: todayFairness()?.enforceForGold === true,
+    showWebGoldPatrol: goldOfferAvailable() && !gold,
+    showManageGoldPatrol: webStripeBillingAvailable() && api.stripeCustomer && gold,
     hasStripeCustomer: manageGoldRow(),
     tier: api.tier,
     goldPatrolPrices: webStripeBillingAvailable() ? webGoldPatrolPrices() : undefined,
@@ -1559,7 +1616,7 @@ function playArchiveDay(date: string): void {
     beginLaunch(true);
     return;
   }
-  if (!unlimitedDailyRuns()) {
+  if (!isGoldPatrol()) {
     if (goldOfferAvailable()) openGoldPatrol("archive_day");
     return;
   }
@@ -1610,6 +1667,7 @@ function buildCalendarMonth(key: MonthKey, loading: boolean, serverUnavailable: 
   const afterMax = key.year > bounds.max.year || (key.year === bounds.max.year && key.month >= bounds.max.month);
 
   const attempts = loadDailyAttempts();
+  const gold = isGoldPatrol();
   return {
     label: monthLabel(key.year, key.month),
     weeks,
@@ -1618,12 +1676,12 @@ function buildCalendarMonth(key: MonthKey, loading: boolean, serverUnavailable: 
     signedIn: api.signedIn,
     loading,
     serverUnavailable,
-    canFlyArchive: unlimitedDailyRuns(),
-    showWebGoldPatrol: goldOfferAvailable() && !unlimitedDailyRuns(),
+    canFlyArchive: gold,
+    showWebGoldPatrol: goldOfferAvailable() && !gold,
     todayDate: today,
-    attemptsLeft: Math.max(0, DAILY_MAX_ATTEMPTS - attempts.used),
+    attemptsLeft: Math.max(0, rankedDailyCap() - attempts.used),
     unlimitedDaily: unlimitedDailyRuns(),
-    isPremiumOrAdmin: unlimitedDailyRuns(),
+    isPremiumOrAdmin: gold,
     showFutureCalendarDays,
   };
 }
@@ -1664,17 +1722,23 @@ function renderPatrolCalendar(): void {
  * choice between the default touch stick and tilt mode.
  * Desktop has no sensor, so it goes straight in.
  */
-function beginLaunch(daily: boolean, gameMode: GameMode = "classic", training = false): void {
+function beginLaunch(daily: boolean, gameMode: GameMode = "classic", training = false, unranked = false): void {
   ensureSessionRecording();
   if (state === "launching") return;
   if (daily && !training && !api.online) {
     ui.toast("Can't reach patrol command. Training Ground is open offline.");
     return;
   }
+  const wantUnranked = unranked && daily && !training;
+  if (wantUnranked && !unrankedDailyUnlocked()) {
+    quitToMenu();
+    return;
+  }
   let firstFlight = false;
   if (
     daily &&
     !training &&
+    !wantUnranked &&
     !PREVIEW_ACTIVE &&
     !webArchiveDate &&
     !NATIVE_ARCHIVE &&
@@ -1683,15 +1747,16 @@ function beginLaunch(daily: boolean, gameMode: GameMode = "classic", training = 
     firstFlight = true;
     training = true;
   }
-  // daily-only site: out of attempts → back to the lobby (shows the countdown).
-  // Preview runs don't spend attempts, so they never hit this lockout.
-  if (daily && !training && dailyLaunchBlocked()) {
+  // daily-only site: out of attempts -> back to the lobby (shows the countdown).
+  // Preview runs and unlocked unranked replays never hit this lockout.
+  if (daily && !training && !wantUnranked && dailyLaunchBlocked()) {
     quitToMenu();
     return;
   }
   pendingDaily = daily;
   pendingTraining = training;
   pendingFirstFlight = firstFlight;
+  pendingUnranked = wantUnranked;
   if (!daily && !training) {
     pendingGameMode = gameMode;
     saveGameMode(gameMode); // the menu remembers the last mode flown
@@ -1739,8 +1804,12 @@ function doLaunch(quick = false): void {
     return;
   }
   // daily-only retry path (Fly again / Space): the attempt budget still
-  // rules, except for a preview run, which never spends one.
-  if (pendingDaily && dailyLaunchBlocked()) {
+  // rules, except for a preview run or an unlocked unranked practice replay.
+  if (pendingUnranked && !unrankedDailyUnlocked()) {
+    quitToMenu();
+    return;
+  }
+  if (pendingDaily && !pendingUnranked && dailyLaunchBlocked()) {
     quitToMenu();
     return;
   }
@@ -1837,7 +1906,7 @@ function openPilotDossier(): void {
       show: !!lobbyInfo.showWebGoldPatrol,
       priceLabel: lobbyInfo.showWebGoldPatrol ? goldPlatePrice() : null,
     },
-    canFlyArchive: unlimitedDailyRuns(),
+    canFlyArchive: isGoldPatrol(),
     ladder: api.me ? { merit: api.me.ladder.merit, equippedTrail: api.me.cosmetics.trail ?? null } : null,
   };
   const dossierCb: PilotDossierCallbacks = {
@@ -1927,14 +1996,15 @@ function startRun(): void {
   runIsTraining = pendingTraining;
   runIsFirstFlight = pendingFirstFlight;
   runIsDaily = pendingDaily && !pendingTraining;
+  runIsUnranked = pendingUnranked && runIsDaily && !PREVIEW_ACTIVE && !isArchiveRun();
   runGameMode = runIsDaily || runIsTraining ? "classic" : pendingGameMode;
-  // an attempt is spent the moment a daily run starts (quitting mid-run
-  // counts) — a preview run is sandboxed from the budget entirely
-  if (DAILY_ONLY && runIsDaily && !PREVIEW_ACTIVE && !isArchiveRun()) useDailyAttempt();
+  // an attempt is spent the moment a ranked daily run starts (quitting mid-run
+  // counts); preview and unranked practice runs never spend attempts
+  if (DAILY_ONLY && runIsDaily && !PREVIEW_ACTIVE && !isArchiveRun() && !runIsUnranked) useDailyAttempt();
   runRefunded = false;
   activeRunToken = null;
   const tokenSeq = ++activeRunTokenSeq;
-  if (!runIsTraining && !runIsFirstFlight && !PREVIEW_ACTIVE && api.online) {
+  if (!runIsTraining && !runIsFirstFlight && !runIsUnranked && !PREVIEW_ACTIVE && api.online) {
     void api.requestRunToken().then((tok) => {
       if (activeRunTokenSeq === tokenSeq) activeRunToken = tok;
     });
@@ -1980,18 +2050,19 @@ function startRun(): void {
     patrolDate: runPatrolDate,
     daily: runIsDaily,
     today: runPatrolDate === patrolDateStr() && !isArchiveRun(),
-    preview: PREVIEW_ACTIVE || world.rules.preview,
+    preview: PREVIEW_ACTIVE || world.rules.preview || runIsUnranked,
     training: runIsTraining,
     params: ordersParamsFor(runPatrolDate, PREVIEW_FLAGS),
   });
   // ui.challenge: the target is frozen here (no network mid-run). Absent unless the pilot
   // arrived on a live link with paceTarget on; then pace.ts pins the chip's second line to it.
-  const runTarget = runIsDaily && !runIsFirstFlight && !runIsTraining ? activeChallengeTarget() : null;
+  const runTarget =
+    runIsDaily && !runIsFirstFlight && !runIsTraining && !runIsUnranked ? activeChallengeTarget() : null;
   const paceTarget = paceTargetFor(runTarget, challengeParams());
   pace.onRunStart({
     daily: runIsDaily,
     archive: isArchiveRun(),
-    preview: PREVIEW_ACTIVE || world.rules.preview,
+    preview: PREVIEW_ACTIVE || world.rules.preview || runIsUnranked,
     online: api.online,
     fetchBoard: () => api.dailyLeaderboardCombined(100).then(toPaceRows),
     ...(paceTarget ? { target: paceTarget, firstFlight: runIsFirstFlight } : {}),
@@ -2058,7 +2129,7 @@ function completeFirstFlight(): void {
   audio.setThrustLevel(0);
   audio.pauseMusic();
   void setPlayChrome(false);
-  ui.showTrainingEnd(DAILY_ONLY ? dailyAttemptsLeft() : 1, {
+  ui.showTrainingEnd(DAILY_ONLY ? dailyAttemptsLeft(rankedDailyCap()) : 1, {
     firstFlight: true,
     onFlyPatrol: launchDailyAfterFirstFlight,
   });
@@ -2132,6 +2203,8 @@ function resume(): void {
 
 function quitToMenu(): void {
   webArchiveDate = null;
+  pendingUnranked = false;
+  runIsUnranked = false;
   if (IS_NATIVE_PLAY) {
     audio.setThrustLevel(0);
     audio.pauseMusic();
@@ -2213,11 +2286,11 @@ function onGameOver(): void {
   if (runIsTraining) return;
   // instant wipeouts are free: a daily death inside the grace window hands
   // the attempt back so a botched start doesn't burn the day's budget
-  runRefunded = DAILY_ONLY && runIsDaily && world.time < DAILY_FREE_DEATH_SECONDS;
-  // A preview run (creator preview or ?flags=) is sandboxed: it never spent an
-  // attempt, so it refunds none, and it never touches the run count or personal
-  // bests (QA bug 6).
-  const recordLocal = shouldRecordLocalBest(world.rules, PREVIEW_ACTIVE);
+  runRefunded = DAILY_ONLY && runIsDaily && !runIsUnranked && world.time < DAILY_FREE_DEATH_SECONDS;
+  // A preview run (creator preview or ?flags=) or unranked practice replay is
+  // sandboxed: it never spent an attempt, so it refunds none, and it never
+  // touches the run count or personal bests.
+  const recordLocal = shouldRecordLocalBest(world.rules, PREVIEW_ACTIVE) && !runIsUnranked;
   if (runRefunded && recordLocal) refundDailyAttempt();
   if (recordLocal) bumpRunCount(); // new-pilot grace fades out with completed runs
   prevBestScore = bestScore;
@@ -2310,7 +2383,7 @@ function showGameOverUi(): void {
       pendingTraining = false;
       pendingFirstFlight = false;
     }
-    ui.showTrainingEnd(DAILY_ONLY ? dailyAttemptsLeft() : 1, {
+    ui.showTrainingEnd(DAILY_ONLY ? dailyAttemptsLeft(rankedDailyCap()) : 1, {
       firstFlight: runIsFirstFlight,
       onFlyPatrol: runIsFirstFlight ? launchDailyAfterFirstFlight : undefined,
       challengeLine: runIsFirstFlight ? firstFlightLine(activeChallengeTarget(), challengeParams()) : null,
@@ -2320,15 +2393,14 @@ function showGameOverUi(): void {
   }
   const cappedDaily = DAILY_ONLY && runIsDaily;
   const mutatorsToday = cappedDaily ? todaysMutators() : [];
-  // a refunded run never happened as far as the daily books are concerned:
-  // no best-of-day entry, no share card, no daily board submission. A
-  // preview run is the same story for a different reason: it's sandboxed by
-  // design, so it never touches the best-of-day record either.
+  const runPatrolDate = currentPatrolDateStr();
+  // a refunded, preview, or unranked practice run never updates today's
+  // best-of-day entry, medal record, or daily board submission.
   let dailyMedal: { tier: import("./medals").MedalTier | null; hint: string | null } | undefined;
   let resultThresholds: import("./medals").MedalThresholds | undefined;
   // best-of-day before this run lands, for the review prompt's "first medal / upgrade" test
-  const dayBestBefore = cappedDaily && !PREVIEW_ACTIVE ? dailyBestScoreToday() : 0;
-  if (cappedDaily && !runRefunded) {
+  const dayBestBefore = cappedDaily && !PREVIEW_ACTIVE && !runIsUnranked ? dailyBestScoreToday() : 0;
+  if (cappedDaily && !runRefunded && !runIsUnranked) {
     if (!PREVIEW_ACTIVE) {
       // remember the run for the share card (rank arrives with the submit)
       recordDailyResult({
@@ -2339,13 +2411,9 @@ function showGameOverUi(): void {
       });
     }
     // best-of-day medal (score): the real day's running best, or (preview)
-    // this run's own score against the forced mutator's thresholds — a
-    // preview never touches the locally-recorded best-of-day. Pre-launch-gate
-    // days: mutatorsToday is empty (see mutators.ts MUTATORS_START_DATE), so
-    // dailyMedal stays undefined and the game-over screen shows no medal UI,
-    // exactly like it did before this feature shipped.
+    // this run's own score against the forced mutator's thresholds.
     if (mutatorsToday.length > 0) {
-      const thresholds = medalThresholdsFor(mutatorsToday);
+      const thresholds = medalThresholdsFor(mutatorsToday, runPatrolDate, PREVIEW_FLAGS);
       resultThresholds = thresholds;
       const scoreNow = Math.floor(world.score);
       const bestScoreToday = PREVIEW_ACTIVE ? scoreNow : dailyBestScoreToday();
@@ -2378,14 +2446,16 @@ function showGameOverUi(): void {
   // ui.result (presentation only, resolved for this run): result v2, the slide
   // after the death moment. Nothing below is submitted anywhere.
   const resultFlags = clientFlagsSnapshot(PREVIEW_FLAGS).result;
-  // ui.challenge: win/lose line against the arrival link (null when off, preview, archive or refunded)
+  // ui.challenge: win/lose line against the arrival link (null when off, preview, archive, unranked or refunded)
   lastChallengeScore = Math.floor(world.score);
   const challengeResult =
-    cappedDaily && !runRefunded ? challengeResultFor(lastChallengeScore, !api.signedIn) : null;
+    cappedDaily && !runRefunded && !runIsUnranked ? challengeResultFor(lastChallengeScore, !api.signedIn) : null;
   if (challengeResult && challengeTarget) {
     fireChallengeEvent(challengeTarget.code, challengeResult.outcome);
     refreshChallengeTarget();
   }
+  const gold = isGoldPatrol();
+  const cap = rankedDailyCap();
   ui.showGameOver({
     challenge: challengeResult,
     resultV2: !!resultFlags?.resultV2,
@@ -2412,15 +2482,19 @@ function showGameOverUi(): void {
     daily: runIsDaily,
     gameMode: runGameMode,
     touchDevice: isTouchDevice(),
-    // a preview run's retry never draws from the real budget — same
-    // "uncapped" retry-button styling Classic/Iron Rain use
+    // a preview run's retry never draws from the real budget
     attemptsLeft:
-      cappedDaily && !PREVIEW_ACTIVE && !unlimitedDailyRuns() ? dailyAttemptsLeft() : undefined,
-    showShare: cappedDaily && !runRefunded,
+      cappedDaily && !PREVIEW_ACTIVE && !runIsUnranked && !unlimitedDailyRuns()
+        ? dailyAttemptsLeft(cap)
+        : undefined,
+    showShare: cappedDaily && !runRefunded && !runIsUnranked,
     refunded: runRefunded,
     mutatorNames: mutatorsToday.length > 0 ? mutatorsToday.map((m) => m.name) : undefined,
     dailyMedal,
     preview: cappedDaily && PREVIEW_ACTIVE,
+    unranked: runIsUnranked,
+    canFlyUnranked: unrankedDailyUnlocked(),
+    fairnessGoldCopy: todayFairness()?.enforceForGold === true,
     closestCallLabel: closestCallLabel(world.closestCall),
     prevBest: prevBestScore,
     runCount: loadRunCount(),
@@ -2428,18 +2502,19 @@ function showGameOverUi(): void {
     clipCapped: lastClipCapped,
     clipInbox: api.clipInbox,
     patrolDate: archivePatrolDate() ?? undefined,
-    showGoldPatrolCta:
-      !unlimitedDailyRuns() && (IS_NATIVE_PLAY || goldOfferAvailable()),
-    showAnalyticsLink: (IS_NATIVE_PLAY || isShellHost()) && unlimitedDailyRuns(),
+    showGoldPatrolCta: !gold && (IS_NATIVE_PLAY || goldOfferAvailable()),
+    showAnalyticsLink: (IS_NATIVE_PLAY || isShellHost()) && gold,
   });
   submitRun();
   // shell: keep Swift's Keychain copy and the SwiftUI fallback's attempts in step after every run
   if (isShellHost()) exportNativeSession();
-  recordReviewCandidate({
-    medalBefore: resultThresholds ? medalForScore(dayBestBefore, resultThresholds) : null,
-    medalAfter: dailyMedal?.tier ?? null,
-    refunded: runRefunded,
-  });
+  if (!runIsUnranked) {
+    recordReviewCandidate({
+      medalBefore: resultThresholds ? medalForScore(dayBestBefore, resultThresholds) : null,
+      medalAfter: dailyMedal?.tier ?? null,
+      refunded: runRefunded,
+    });
+  }
   if (IS_NATIVE_PLAY) void emitNativePlayGameOver(dailyMedal?.tier ?? null);
   else maybeShowPatrolComplete(true);
 }
@@ -2447,10 +2522,14 @@ function showGameOverUi(): void {
 /** Once-per-day PATROL COMPLETE overlay. Game-over path only after a daily that spent the last attempt. */
 function maybeShowPatrolComplete(fromGameOver: boolean): void {
   if (!DAILY_ONLY || PREVIEW_ACTIVE || IS_NATIVE_PLAY) return;
-  if (fromGameOver && (!runIsDaily || runRefunded || runIsTraining)) return;
-  if (!consumePatrolCompletePopup(dailyAttemptsLeft(), undefined, unlimitedDailyRuns())) return;
+  if (fromGameOver && (!runIsDaily || runRefunded || runIsTraining || runIsUnranked)) return;
+  if (!consumePatrolCompletePopup(dailyAttemptsLeft(rankedDailyCap()), undefined, unlimitedDailyRuns())) return;
   audio.playOneShot(PATROL_COMPLETE_TRACK, PATROL_COMPLETE_VOLUME);
-  ui.showPatrolComplete();
+  ui.showPatrolComplete({
+    isGold: isGoldPatrol(),
+    fairness: todayFairness()?.enforceForGold === true,
+    unrankedOpen: unrankedDailyUnlocked(),
+  });
 }
 
 /** Paint the rank line + badge celebration from a score-submit response. */
@@ -2522,6 +2601,11 @@ function submitRun(): void {
     orderStats: orders.runStats() ?? undefined,
     runToken: activeRunToken ?? undefined,
   };
+  if (runIsUnranked) {
+    // Unranked practice replay: telemetry-only /api/runs (never submits to /api/scores).
+    void api.logRun({ ...run, daily: true, ranked: false }).catch(() => {});
+    return;
+  }
   if (!api.signedIn) {
     void api.logRun(run).catch(() => {}); // analytics only, fire-and-forget
     const guestHandlers = {
@@ -2934,6 +3018,10 @@ function frame(now: number): void {
       state === "launching"
         ? pendingDaily
         : (state === "playing" || state === "paused") && runIsDaily,
+    unranked:
+      state === "launching"
+        ? pendingUnranked
+        : (state === "playing" || state === "paused") && runIsUnranked,
     touch: state === "playing" || state === "tutorial" ? input.getTouchView() : null,
     fx,
     flags: clientFlagsSnapshot(PREVIEW_FLAGS),

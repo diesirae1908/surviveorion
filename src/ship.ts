@@ -22,6 +22,7 @@ export function createShip(): Ship {
     angle: Math.PI / 2, // facing up
     prevAngle: Math.PI / 2,
     thrusting: 0,
+    shieldIFrames: 0,
   };
 }
 
