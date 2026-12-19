@@ -47,10 +47,11 @@ class El {
   title = "";
   type = "";
   disabled = false;
-  style: any = {};
+  style: any = { setProperty: noop };
+  parent: El | null = null;
   dataset: any = {};
   children: El[] = [];
-  clicks: (() => void)[] = [];
+  clicks: ((e?: any) => void)[] = [];
   #html = "";
   classList = {
     add: (...c: string[]) => void (this.className = [this.className, ...c].join(" ").trim()),
@@ -68,18 +69,30 @@ class El {
     return this.children.at(-1) ?? null;
   }
   appendChild(c: El): El {
+    c.parent = this;
     this.children.push(c);
     return c;
   }
   append(...c: El[]): void {
-    this.children.push(...c);
+    c.forEach((e) => this.appendChild(e));
   }
+  remove(): void {
+    if (this.parent) this.parent.children = this.parent.children.filter((c) => c !== this);
+  }
+  focus(): void {}
   setAttribute(): void {}
-  addEventListener(type: string, f: () => void): void {
+  addEventListener(type: string, f: (e?: any) => void): void {
     if (type === "click") this.clicks.push(f);
   }
   all(): El[] {
     return this.children.flatMap((c) => [c, ...c.all()]);
+  }
+  /** By the last class of the selector, enough for the lobby and its news mark. */
+  querySelectorAll(selector: string): El[] {
+    return this.all().filter((e) => e.classList.contains(selector.split(".").at(-1)!));
+  }
+  querySelector(selector: string): El | null {
+    return this.querySelectorAll(selector)[0] ?? null;
   }
 }
 const heard = new Map<string, Set<(e: any) => void>>();
@@ -105,20 +118,20 @@ const main = (await transformWithOxc(fs.readFileSync(new URL("../src/main.ts", i
 const LIFTED = [
   "beginLaunch", "launchOnTilt", "clearedToLaunch", "doLaunch", "holdLaunch", "checkBudget", "budgetUnchecked", "dailyLaunchBlocked",
   "enableTilt", "failTiltToStick", "setStickMode", "currentPilot", "launchPilot", "knownPilot", "pilotStillOn", "showMenu", "refreshLobby", "playArchiveDay",
-  "launchWithFlags", "repaintMenu",
+  "launchWithFlags", "repaintMenu", "loadChallengeTarget",
 ];
-const js = LIFTED.map((name) => {
+const js = [...new Set(LIFTED)].map((name) => { // a probe may add a name that is already here
   const fn = main.match(new RegExp(`^(?:async )?function ${name}\\([\\s\\S]*?^}`, "m"));
   if (!fn) throw new Error(`main.ts no longer has ${name}()`);
   return fn[0];
 }).join("\n");
 /** The callbacks main.ts gives the lobby and Pause. */
 const callback = (name: string): string => {
-  const m = main.match(new RegExp(`^\\t${name}: ([\\s\\S]*?^\\t}),?$`, "m"));
+  const m = main.match(new RegExp(`^\\t${name}: (.*[^{,]|[\\s\\S]*?^\\t}),?$`, "m")); // on one line, or a block
   if (!m) throw new Error(`main.ts no longer has ${name}`);
   return `${name}: ${m[1]}`;
 };
-const callbacks = ["onDaily", "onControlModeChange"].map(callback).join(",\n");
+const callbacks = ["onDaily", "onControlModeChange", "launchPending"].map(callback).join(",\n");
 /** What main.ts does when the switch rows change the day's mutators. */
 const newRows = main.match(/^onFlagsChange\((\(\) => \{\n\tconst before = getMutatorsForDateStr[\s\S]*?^\})\);/m)?.[1];
 if (!newRows) throw new Error("main.ts no longer repaints when the switch rows change the day");
@@ -174,6 +187,7 @@ function page(o: Opts = {}) {
   if (o.who === "unconfirmed") Object.assign(api, { joinedAt: null, user: null, signedIn: false, accountPending: true });
 
   const root = new El();
+  g.document.getElementById = (id: string) => (id === "ui" ? root : (root.all().find((e) => e.id === id) ?? null));
   const ui: any = Object.create(Ui.prototype);
   const toasts: string[] = [];
   const canvas = { addEventListener: noop } as any;
@@ -222,7 +236,7 @@ function page(o: Opts = {}) {
   o.flags?.onFlagsChange(onRows);
   Object.assign(ui, {
     root, pauseBtn: new El(), clear: () => (root.innerHTML = ""), toast: (s: string) => toasts.push(s), hideToast: noop, setChallengeBanner: noop,
-    toggleRow: () => new El(), senseButton: () => new El(),
+    toggleRow: () => new El(), senseButton: () => new El(), lobbyUpdatesGen: 0, lobbyInfo: { online: true, maxAttempts: 3, attemptsLeft: 3 },
     showDailyLobby: () => {
       root.innerHTML = "";
       root.appendChild(Object.assign(new El(), { className: "daily-lobby" }));
@@ -254,7 +268,7 @@ function page(o: Opts = {}) {
     tap: async (label: string, times = 1): Promise<void> => {
       const b = find(label);
       assert.ok(b, `no "${label}" button`);
-      for (let i = 0; i < times; i++) tap(() => b.clicks.forEach((f) => f()));
+      for (let i = 0; i < times; i++) tap(() => b.clicks.forEach((f) => f({ stopPropagation: noop })));
       await flush();
     },
     fly: async (...a: unknown[]): Promise<void> => {
@@ -974,6 +988,145 @@ await test("an archive day keeps its date if the tilt dialog is answered after C
   await t.answer("granted");
   await t.tap("Touch");
   await t.flew({ on: "stick", day: "2026-12-10" });
+});
+
+// --- the mission briefing (the real one) and a lobby that repaints by itself under it ---
+
+const briefing = await import("../src/lobby/briefing");
+const BRIEFING = {
+  mode: "daily", allowed: true, params: { briefing: true }, funnel: { briefingMs: 1400 }, effects: "full",
+  mutators: [], patrolDate: "2026-12-18", patrolNumber: 1, playStamp: noop,
+};
+/** Press, with the briefing due: it is up, not yet ready to launch. */
+async function briefed(o: Opts = {}): Promise<Page> {
+  const t = page({ mode: "stick", ...o });
+  Object.assign(t.env, { briefing, buildBriefingContext: () => BRIEFING, audio: { unlock: noop } });
+  await t.fly();
+  assert.ok(t.env.briefingOpen && t.sees("LAUNCH"));
+  return t;
+}
+const REPAINTS: Record<string, (t: Page) => unknown> = {
+  "the startup load": (t) => t.call.repaintMenu(),
+  "a challenge answer": (t) => {
+    Object.assign(t.env, { challengeAllowed: () => true, loadChallengeContext: () => "code", readChallenge: async () => true, ownsChallenge: () => false, fireChallengeEvent: noop });
+    return t.call.loadChallengeTarget();
+  },
+  "any other lobby repaint": (t) => t.call.showMenu(),
+};
+for (const [name, repaint] of Object.entries(REPAINTS)) {
+  for (const when of ["opening", "ready"]) {
+    await test(`briefing ${when}: ${name} leaves it up, Launch flies once, Back goes to the lobby and the next press flies`, async () => {
+      for (const back of [false, true]) {
+        const t = await briefed();
+        if (when === "ready") await pass(1400);
+        await repaint(t);
+        await pass(1400);
+        assert.ok(t.env.briefingOpen && t.sees("LAUNCH"), "still up");
+        if (back) {
+          await t.tap("\u2039 BACK");
+          assert.deepEqual([t.flown.length, t.env.briefingOpen, t.env.launchCheck, t.ui.lobbyInFront()], [0, false, null, true]);
+          await t.fly();
+          await pass(1400);
+        }
+        await t.tap("LAUNCH");
+        await t.flew({ daily: true });
+      }
+    });
+  }
+}
+
+await test("briefing: another pilot signs in and the lobby repaints: Launch goes back to their lobby, and their press flies", async () => {
+  const t = await briefed({ who: "guest" });
+  t.signIn("Somebody");
+  t.call.showMenu();
+  await pass(1400);
+  await t.tap("LAUNCH");
+  assert.deepEqual([t.flown.length, t.env.launchCheck, t.ui.lobbyInFront()], [0, null, true]);
+  await t.fly();
+  await pass(1400);
+  await t.tap("LAUNCH");
+  await t.flew({ daily: true });
+});
+
+// --- news opens by itself on the lobby, but never over a launch ---
+
+/** Read the news feed on this lobby; `land` is its answer arriving. Returns what has been marked as read. */
+function feed(t: Page, newcomer = false): { land: () => Promise<void>; read: () => string | null; pill: El } {
+  const store = new Map(newcomer ? [] : [["orion.runCount", "5"]]);
+  g.localStorage = { getItem: (k: string) => store.get(k) ?? null, setItem: (k: string, v: string) => void store.set(k, v), removeItem: noop };
+  let arrive: (r: any) => void = noop;
+  g.fetch = () => new Promise((r) => (arrive = r));
+  const pill = Object.assign(new El(), { className: "update-pill", hidden: true });
+  t.ui.frontScreen().appendChild(pill);
+  t.ui.bootLobbyUpdates();
+  return {
+    pill,
+    read: () => store.get("orion.lastSeenUpdateId") ?? null,
+    land: async () => {
+      arrive({ ok: true, json: async () => ({ updates: [{ id: "news", date: "2026-12-18", title: "News", body: ["News"] }] }) });
+      await flush();
+      assert.equal(t.ui.latestLobbyUpdate?.id, "news");
+    },
+  };
+}
+
+await test("news: with no launch under way it opens by itself, and GOT IT marks it read", async () => {
+  const t = page({ mode: "stick" });
+  const news = feed(t);
+  await news.land();
+  await t.tap("GOT IT");
+  assert.equal(news.read(), "news");
+  await t.fly();
+  await t.flew({ daily: true });
+});
+
+for (const when of ["account", "rows", "motion", "briefing", "warp"] as const) {
+  await test(`news during the launch (${when}): the launch goes on, the news stays unread, and the bell still opens it`, async () => {
+    const t = page({ mode: when === "motion" ? "tilt" : "stick", who: when === "account" ? "unconfirmed" : "pilot", ...(when === "rows" && { flags: await unloaded() }) });
+    if (when === "briefing") Object.assign(t.env, { briefing, buildBriefingContext: () => BRIEFING, audio: { unlock: noop } });
+    const news = feed(t);
+    await t.fly();
+    assert.equal(t.flown.length, when === "warp" ? 1 : 0);
+    await news.land();
+    assert.deepEqual([t.sees("GOT IT"), news.read(), (news.pill as any).hidden], [false, null, false]);
+    if (when === "account") await t.account(true);
+    if (when === "rows") await t.rows("arrive");
+    if (when === "motion") {
+      await t.answer("granted");
+      await t.lean();
+    }
+    if (when === "briefing") {
+      await pass(1400);
+      await t.tap("LAUNCH");
+    }
+    await t.flew({ daily: true });
+    t.ui.openLatestFieldUpdate();
+    await t.tap("GOT IT");
+    assert.equal(news.read(), "news");
+  });
+}
+
+await test("news held back by a launch that is then cancelled opens on the next lobby", async () => {
+  const t = page({ mode: "stick" });
+  Object.assign(t.env, { briefing, buildBriefingContext: () => BRIEFING, audio: { unlock: noop } });
+  const held = feed(t);
+  await t.fly();
+  await held.land();
+  assert.deepEqual([t.sees("GOT IT"), held.read()], [false, null]);
+  await t.tap("\u2039 BACK");
+  const next = feed(t); // the lobby painted by Back reads the feed again
+  await next.land();
+  assert.deepEqual([t.sees("GOT IT"), next.read()], [true, null]);
+});
+
+await test("news: a first visit still marks it read and shows nothing, with a launch under way or not", async () => {
+  for (const flying of [false, true]) {
+    const t = page({ mode: "stick", who: "guest" });
+    const news = feed(t, true);
+    if (flying) await t.fly();
+    await news.land();
+    assert.deepEqual([t.sees("GOT IT"), news.read()], [false, "news"]);
+  }
 });
 
 console.log(failures ? `\n${failures} failed` : "\nAll tilt launch checks passed");

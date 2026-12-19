@@ -52,7 +52,11 @@ const LIFTED = [
   "datedBoard", "rivalsOn", "readCombinedDaily", "comparesWithToday", "refreshResultBoard",
   "knownPilot", "pilotOwner", "fitsPilot", "holdsDay", "pilotDay", "rankedAttemptsLeft", "flightDay", "keepPageDay", "earlyFlights", "catchUpDays",
   "budgetUnchecked", "holdLaunch", "launchWithFlags", "checkBudget", "clearedToLaunch", "refreshLobby", "dropCappedRun",
+  "doLaunch", "doLaunchAfterBriefing",
 ];
+/** The frame that ends the launch warp, as one function. */
+const warpEnd = main.code.match(/else if \((state === "launching" && fx\?\.kind === "warp")\) (\{[\s\S]*?^\t\})/m);
+if (!warpEnd) throw new Error("main.ts no longer ends the launch warp in frame()");
 const constant = (name: string): string => {
   const line = main.code.match(new RegExp(`^const ${name} = [\\s\\S]*?;$`, "m"));
   if (!line) throw new Error(`main.ts no longer has ${name}`);
@@ -101,6 +105,9 @@ function boot(over: Env = {}): { env: Env; pending: Pending[]; ui: Record<string
     runIsFirstFlight: false, runIsUnranked: false, runRefunded: false, runGameMode: "classic", runMode: "desktop",
     bestScore: 0, bestTime: 0, prevBestScore: 0, prevBestTime: 0, lastRunWasBest: false, lastRunWasBestTime: false,
     recordBeaten: false, reviewCandidate: null, lastRunShare: null, finishedRun: null, latestDailyResult: null,
+    // the launch, up to the flight: no switch rows to wait for and no briefing unless a case asks
+    briefingOpen: false, briefing: { shouldShow: () => false }, buildBriefingContext: noop, refreshPreviewActive: noop, flagsNeedWait: () => false,
+    warpSeconds: 0, WARP_SECONDS: 2.1, RETRY_WARP_SECONDS: 0.5, leaves: 0, postNativeLeave: () => void env.leaves++,
     activeRunToken: null, activeRunTokenSeq: 0, activeFlight: {}, pageDay: null, launchCheck: null, pageFlights: [], safeRetryOn: () => false, activeRecording: null, sessionRecording: null, lastClipBlob: null,
     lastClipReady: null, lastClipCapped: false, lastClipSidecar: null, lastClipBasename: null, clipPowerLog: [],
     currentViewScale: 1, runChallengeTarget: null, lastFirstFlightHint: "", SHARE_TRACE_BOX: { w: 1, h: 1 },
@@ -152,7 +159,8 @@ function boot(over: Env = {}): { env: Env; pending: Pending[]; ui: Record<string
   });
   // startRun reads import.meta.env.DEV (dev console handle): off here
   const body = js.replaceAll("import.meta.env.DEV", "false");
-  const call = new Function("scope", `with (scope) { ${body}\nreturn { ${LIFTED.join(", ")} }; }`)(scope);
+  const warpFrame = `function warpFrame(dt) { if (${warpEnd![1]}) ${warpEnd![2]} }`;
+  const call = new Function("scope", `with (scope) { ${body}\n${warpFrame}\nreturn { ${LIFTED.join(", ")}, warpFrame }; }`)(scope);
   return { env, pending, ui: calls, call };
 }
 type Tab = ReturnType<typeof boot>;
@@ -795,6 +803,144 @@ await scenario("sandboxed runs", async () => {
     die(p, time, 800);
     check(`preview ${time}s: today unchanged, nothing submitted`, same(today(), SEED) && p.pending.length === 0, today());
   }
+});
+
+// --- from the press to the flight: the briefing and the warp belong to the pilot who pressed ---
+
+/** A new sign-in on the page (null: signed out). The same callsign is the same account. */
+function as(t: Tab, callsign: string | null): void {
+  Object.assign(t.env.api, {
+    signIn: {}, user: callsign ? { callsign, country: "CA" } : null, joinedAt: callsign ? callsign.length : null,
+    holdsSession: !!callsign, signedIn: !!callsign, accountPending: false, sessionReplaced: false,
+  });
+}
+/** A session whose account is not known yet, and then /api/me refusing it: the page is a guest's. */
+function unnamed(t: Tab): void {
+  Object.assign(t.env.api, { signIn: {}, user: null, joinedAt: null, holdsSession: true, signedIn: false, accountPending: true });
+}
+function refuse(t: Tab): void {
+  t.env.api.signIn.refused = true;
+  Object.assign(t.env.api, { signIn: { refused: true }, holdsSession: false, accountPending: false });
+}
+type Wait = "briefing" | "warp" | "retry warp";
+/** Press, stop in the briefing or the warp, let `change` happen, then let the launch finish. */
+async function pressed(when: Wait, t: Tab, change: () => void, go = true): Promise<void> {
+  let answer: (go: boolean) => void = noop;
+  t.env.briefing = { shouldShow: () => when === "briefing", maybeShowBriefing: () => new Promise<boolean>((r) => (answer = r)) };
+  t.call.doLaunch(when === "retry warp");
+  if (t.env.started.length || (when === "briefing" ? !t.env.briefingOpen : t.env.state !== "launching")) throw new Error("not waiting");
+  change();
+  answer(go);
+  await flush();
+  t.env.briefing = { shouldShow: () => false };
+  for (let i = 0; i < 4; i++) t.call.warpFrame(1.1);
+  await flush();
+}
+const flights = (t: Tab): number => t.env.started.length;
+const atRest = (t: Tab): boolean => t.env.state === "menu" && t.env.fx === null && t.env.launchCheck === null && !t.env.briefingOpen;
+const setUsed = (used: number): void => void store.set("orion.dailyAttempts", JSON.stringify({ ...today(), used }));
+
+for (const when of ["briefing", "warp", "retry warp"] as const) {
+  const ready = (who: string | null, used = 1, over: Env = {}): Tab => {
+    seed({ ...SEED, used });
+    const t = boot({ gold: false, pendingDaily: true, state: when === "retry warp" ? "gameover" : "menu", ...over });
+    as(t, who);
+    return t;
+  };
+
+  for (const [name, who, change] of [
+    ["a guest", null, noop],
+    ["a pilot", "First", noop],
+    ["a pilot renamed meanwhile", "First", (t) => (t.env.api.user = { callsign: "Renamed", country: "CA" })],
+    ["a pilot whose profile is read again", "First", (t) => (t.env.api.user = { ...t.env.api.user })],
+    ["the same pilot signed in again", "First", (t) => as(t, "First")],
+    ["a pilot who flew once elsewhere, with one left", "First", () => setUsed(2)],
+  ] as [string, string | null, (t: Tab) => unknown][]) {
+    await scenario(`${when}: ${name} flies once`, async () => {
+      const t = ready(who);
+      let before = 1;
+      await pressed(when, t, () => {
+        change(t);
+        before = today().used;
+      });
+      check(`${when}: ${name} flies once`, flights(t) === 1 && t.env.state === "playing" && t.env.launchCheck === null && today().used === before + 1, [flights(t), t.env.state, today()]);
+    });
+  }
+
+  for (const [name, who, change, spent] of [
+    ["a guest, then a pilot signs in", null, (t) => as(t, "Second"), false],
+    ["a pilot, then another", "First", (t) => as(t, "Second"), false],
+    ["a pilot who signs out", "First", (t) => as(t, null), false],
+    ["the last attempt flown elsewhere", "First", () => setUsed(3), true],
+    ["a guest's last attempt flown in another tab", null, () => setUsed(3), true],
+  ] as [string, string | null, (t: Tab) => unknown, boolean][]) {
+    await scenario(`${when}: ${name}`, async () => {
+      const t = ready(who, 2);
+      await pressed(when, t, () => change(t));
+      check(`${when}: ${name}: back in the lobby with no flight, attempt or token`, flights(t) === 0 && atRest(t) && t.env.mints.length === 0 && t.env.pageFlights.length === 0 && today().used === (spent ? 3 : 2), [t.env.state, t.env.fx, today()]);
+      t.env.pendingDaily = true;
+      await pressed("warp", t, noop).catch(noop);
+      check(`${when}: ${name}: the next press ${spent ? "is refused" : "flies"}`, flights(t) === (spent ? 0 : 1) && today().used === 3, [flights(t), today()]);
+    });
+  }
+
+  await scenario(`${when}: what spends no attempt`, async () => {
+    for (const [name, over, flies] of [
+      ["training", { pendingDaily: false, pendingTraining: true }, "runIsTraining"],
+      ["First Flight", { pendingTraining: true, pendingFirstFlight: true }, "runIsFirstFlight"],
+      ["archive", { webArchiveDate: PAST }, "runIsDaily"],
+      ["classic", { DAILY_ONLY: false, pendingDaily: false }, "started"],
+    ] as [string, Env, string][]) {
+      const t = ready("First", 2, over);
+      await pressed(when, t, () => setUsed(3));
+      check(`${when}: ${name} still flies when the last attempt goes meanwhile`, flights(t) === 1 && !!t.env[flies] && today().used === 3, [t.env.state, today()]);
+      if (name === "archive") check(`${when}: archive keeps its date`, t.env.runPatrolDate === PAST, t.env.runPatrolDate);
+    }
+    const practice = ready("First", 3, { fair: true, pendingUnranked: true });
+    await pressed(when, practice, noop);
+    check(`${when}: practice flies and spends nothing`, flights(practice) === 1 && practice.env.runIsUnranked && today().used === 3, today());
+    const classic = ready("First", 1, { DAILY_ONLY: false, pendingDaily: false });
+    await pressed(when, classic, () => as(classic, "Second"));
+    check(`${when}: a classic flight is not handed to another pilot either`, flights(classic) === 0 && atRest(classic), classic.env.state);
+    // an archive day can launch before the account is known
+    for (const [next, want] of [[null, 1], ["Second", 0]] as const) {
+      const t = ready(null, 1, { webArchiveDate: PAST });
+      unnamed(t);
+      await pressed(when, t, () => {
+        refuse(t);
+        if (next) as(t, next);
+      });
+      check(`${when}: a session refused meanwhile ${next ? "does not pass its launch to the next pilot" : "flies on as a guest"}`, flights(t) === want, [flights(t), t.env.state]);
+    }
+  });
+
+  await scenario(`${when}: midnight`, async () => {
+    const daily = ready("First", 2);
+    await pressed(when, daily, () => (clock += 86_400_000));
+    check(`${when}: a Daily pressed before midnight flies the new patrol`, flights(daily) === 1 && daily.env.runPatrolDate === "2026-12-19" && today().used === 1, [daily.env.runPatrolDate, today()]);
+    const practice = ready("First", 3, { fair: true, pendingUnranked: true });
+    await pressed(when, practice, () => (clock += 86_400_000));
+    check(`${when}: practice pressed before midnight goes back to the lobby`, flights(practice) === 0 && atRest(practice) && save.loadDailyAttempts().used === 0, practice.env.state);
+  });
+
+  if (when !== "briefing") {
+    await scenario(`${when}: app`, async () => {
+      const t = ready("First", 2, { IS_NATIVE_PLAY: true, state: when === "warp" ? "gate" : "gameover" });
+      await pressed(when, t, () => as(t, "Second"));
+      check(`${when}: the app goes back to Home once, and later frames start nothing`, t.env.leaves === 1 && flights(t) === 0 && atRest(t) && today().used === 2, [t.env.leaves, flights(t), t.env.state]);
+    });
+  }
+}
+
+await scenario("briefing: Back", async () => {
+  seed({ ...SEED, used: 1 });
+  const t = boot({ gold: false, pendingDaily: true });
+  as(t, "First");
+  await pressed("briefing", t, noop, false);
+  check("briefing: Back spends nothing and holds nothing", flights(t) === 0 && atRest(t) && today().used === 1, [t.env.state, today()]);
+  as(t, "Second");
+  await pressed("warp", t, noop);
+  check("briefing: after Back, the next pilot's own press flies", flights(t) === 1 && today().used === 2, [flights(t), today()]);
 });
 
 if (failures > 0) {

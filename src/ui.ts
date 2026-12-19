@@ -133,6 +133,8 @@ export interface UiCallbacks {
   onControlModeChange: (mode: ControlMode) => Promise<ControlMode>;
   /** Re-capture the current phone attitude as tilt neutral. */
   onRecalibrate: () => void;
+  /** A launch has been pressed and its flight has not started: nothing may open over it by itself. */
+  launchPending: () => boolean;
   getControls: () => { mode: ControlMode; tiltSupported: boolean };
   getKeyBindings: () => KeyBindings;
   /** Assign a key to an action; returns the updated bindings. */
@@ -1370,6 +1372,7 @@ export class Ui {
           this.paintUpdatePill();
           return;
         }
+        if (this.cb.launchPending()) return; // still unread: the bell has it, and the next lobby shows it
         this.showFieldUpdate(latest, { persistOnDismiss: true, clearPillNow: true });
       })
       .catch(() => {});

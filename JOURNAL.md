@@ -4,6 +4,29 @@ Newest first. Every substantive change gets a dated entry here (what changed,
 why, commit hash, follow-ups), committed together with the work. See
 `AGENTS.md` -> "Recording your work".
 
+## 2026-12-19 PT | A launch belongs to its press until the flight starts
+
+Follow-up to the three launch entries below, whose checks stopped at the gates. Sam's probes failed on what comes after them: a pilot change during the briefing or the 2.1 s warp handed the flight and its attempt to the new pilot, a last attempt flown elsewhere meanwhile still let a fourth run start, unread news opening by itself cancelled a waiting launch, and a lobby repaint wiped the briefing and left FLY dead. The delays are modeled; nothing says how often it happens.
+
+- `doLaunch` holds the press (`holdLaunch`) until `startRun`. The end of the briefing and `startRun` ask it again: same pilot, and the flight still open to them (`canFly`). If not, back to the lobby, or Home in the app, with no flight, attempt, token or flash. Fly again is covered too. Nothing is asked of the server.
+- Same pilot means the account: a rename, a profile refresh or signing in again still flies. A session refused meanwhile flies on as a guest, but no longer passes its launch to the next pilot.
+- Training, First Flight, archive days and the full game do not depend on the Daily count. Midnight is as before: a Daily flies the new patrol, practice goes back to the lobby.
+- The lobby does not repaint under an open briefing. Back and Launch both paint what comes next.
+- News does not open by itself while a launch is held. It stays unread, the bell opens it, and the next lobby shows it. First visits as before.
+
+No new request, storage, text, switch, tracking, scoring, cap, server or Swift change. `scores.safeRetry` stays off.
+
+Checks: `test:archive-isolation` runs the real launch, warp end and attempt count; `test:tilt-launch` the real briefing, news and bell. Expectations that changed: none. Both fixtures lift more of `main.ts`, and `test:challenge-flight` has one more stand-in.
+
+Known limits:
+- Simulated clock, screens and accounts. Not tried in a browser or on a phone.
+- A cancelled launch says nothing. Pressing again works.
+- A guest who saves a name on the result and presses Fly again before the answer is a change of pilot: back to the lobby.
+- An attempt flown elsewhere counts only once this page knows about it.
+- If the day's mutators change under an open briefing, it keeps the old ones until it closes.
+
+Local QA only. Find this commit with `git log -1 --format=%h --grep="Keep a launch with its pilot until the flight starts"`.
+
 ## 2026-12-19 PT | The pilot to chase after a Daily comes from that Daily's board
 
 Sam's first-loss probe found two wrong comparisons on the result, on desktop and touch. After a refunded flight (under 15 s) of 400, the Daily result said "11 points to pass Older", who is only on the all-time board. After a refunded 500 or 600, a full Daily of 300 showed "#2 TODAY" with nobody to chase, although the server had returned the next pilot, Today at 500.

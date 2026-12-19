@@ -720,7 +720,7 @@ function budgetUnchecked(): boolean {
   return DAILY_ONLY && !PREVIEW_ACTIVE && !isArchiveRun() && api.accountPending === true && !unlimitedDailyRuns();
 }
 
-/** A launch waiting for an answer: the pilot's account, the motion sensor, or the switch rows. */
+/** A launch on its way: waiting for the pilot's account, the motion sensor or the switch rows, then in the briefing and the warp. */
 interface HeldLaunch {
   /** The screen it was asked from (showMenu moves it along when it repaints the lobby). */
   screen: Element | null;
@@ -729,22 +729,30 @@ interface HeldLaunch {
   here: () => boolean;
   /** Still there, as the same pilot. */
   wanted: () => boolean;
+  /** Past the gates: same pilot, with the flight asked for still open to them. The screen no longer matters. */
+  canFly: () => boolean;
   /** Tidy up after a launch that is no longer wanted. */
   dropped: () => void;
 }
-/** The launch being held. The latest press wins. */
+/** The launch being held, until startRun. The latest press wins. */
 let launchCheck: HeldLaunch | null = null;
 
 /** Hold the launch just asked for, in place of any other, until its answer comes. */
 function holdLaunch(): HeldLaunch {
   const askedIn = state;
   const pilot = launchPilot();
+  // a guest's press is not the go of whoever has signed in since, nor is one under a session refused meanwhile
+  const samePilot = (): boolean => (knownPilot(pilot) ? pilotStillOn({ pilot }) : !launchPilot());
   const held: HeldLaunch = {
     screen: ui.frontScreen(),
     inLobby: ui.lobbyInFront(),
     here: () => state === askedIn && ui.frontScreen() === held.screen,
-    // a guest's press is not the go of whoever has signed in since
-    wanted: () => held.here() && (pilot ? pilotStillOn({ pilot }) : !launchPilot()),
+    wanted: () => held.here() && samePilot(),
+    canFly: () => {
+      if (!samePilot()) return false;
+      if (pendingUnranked) return unrankedDailyUnlocked();
+      return !pendingDaily || pendingTraining || !dailyLaunchBlocked();
+    },
     dropped: () => {
       if (IS_NATIVE_PLAY) {
         // nothing to press again here: back to Home
@@ -1535,6 +1543,7 @@ const ui = new Ui(settings, {
   onManageGoldPatrol: () => manageGoldPatrol(),
   onNativeAnalytics: () => postNativeOpenAnalytics(),
   onNativeSettings: isShellHost() ? () => postShell({ type: "openSettings", section: "pilot" }) : undefined,
+  launchPending: () => launchCheck !== null,
   getControls: () => ({ mode: controls.mode, tiltSupported: TiltControl.supported() }),
   getKeyBindings: () => keybinds,
   onRebind: (action, code) => {
@@ -1691,6 +1700,8 @@ function dailyLobbyInfo(): DailyLobbyInfo {
 }
 
 function showMenu(): void {
+  // a late answer or the startup redraw must not wipe the briefing: its own buttons paint what comes next
+  if (briefingOpen) return;
   if (PHONE_LANDING) {
     ui.showPhoneLanding();
     return;
@@ -2251,6 +2262,7 @@ function doLaunch(quick = false): void {
     return;
   }
   if (!clearedToLaunch(() => doLaunch(quick))) return;
+  const held = holdLaunch(); // the briefing and the warp still belong to this press
   // Mission briefing (ui.lobby, web only). Every early return above stays first,
   // so a blocked or waiting launch never opens it. The stub never shows.
   const briefingCtx = buildBriefingContext(quick);
@@ -2259,8 +2271,9 @@ function doLaunch(quick = false): void {
     briefingOpen = true;
     void briefing.maybeShowBriefing(briefingCtx).then((go) => {
       briefingOpen = false;
-      if (go) doLaunchAfterBriefing(quick);
-      else quitToMenu();
+      if (go && held.canFly()) return doLaunchAfterBriefing(quick);
+      launchCheck = null;
+      quitToMenu();
     });
     return;
   }
@@ -2427,8 +2440,13 @@ function toPaceRows(d: { entries: { callsign: string; best: number }[] }): pace.
 
 function startRun(): void {
   reviewCandidate = null; // a new run voids any held review ask
-  // the patrol rolled over during the launch warp: practice is locked again on the new one
-  if (pendingUnranked && !unrankedDailyUnlocked()) {
+  const held = launchCheck;
+  launchCheck = null;
+  // during the launch warp the pilot changed, the last attempt was flown elsewhere, or the patrol
+  // rolled over (practice is locked again on the new one)
+  if (held?.canFly() === false || (pendingUnranked && !unrankedDailyUnlocked())) {
+    state = "menu"; // the app's play page leaves without changing these itself
+    fx = null;
     quitToMenu();
     return;
   }
@@ -3966,8 +3984,8 @@ function frame(now: number): void {
   } else if (state === "launching" && fx?.kind === "warp") {
     fx.t += dt / warpSeconds;
     if (fx.t >= 1) {
+      fx = { kind: "flash", t: 0 }; // before startRun, which clears it if the launch is refused
       startRun();
-      fx = { kind: "flash", t: 0 };
     }
   } else if (fx?.kind === "flash") {
     fx.t += dt / FLASH_SECONDS;
