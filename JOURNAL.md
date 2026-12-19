@@ -4,6 +4,18 @@ Newest first. Every substantive change gets a dated entry here (what changed,
 why, commit hash, follow-ups), committed together with the work. See
 `AGENTS.md` -> "Recording your work".
 
+## 2026-12-19 PT | The iPhone shell keeps its newest state when iOS ends its page
+
+iOS can end the shell's page process to free memory. The app then reloaded the page with the start script built at launch. That script could put back the earlier account, a signed-out token, an old guest secret and a lower attempt count. The address also kept the Gold hint from launch.
+
+Once the page has reported in, a recovery now loads it without the start script, so it keeps what it saved itself. If the first page never reported in, it still gets the script, built again from the Keychain. The address takes the current Gold state.
+
+A sign-in, sign-out, confirmed expiry or Gold change made while the page is away waits in memory. It is sent in order when the new page reports in, because the page listens only from then on. Nothing new is saved or logged.
+
+`test:native-calendar` runs the real start script, start address, recovery and bridge code over a storage that outlives the page. The recovery checks failed on the previous code. Cold launches and single runs passed before and after. The test page is JavaScriptCore on macOS, not a real WebView, so end the page process on a device before release. No web source, server, score, attempt rule or purchase change. No switch, because this corrects saved state. See `git log` for the commit.
+
+Recovery also stops the old motion stream and resets its grant. The test failed with both still active before the reset. Check that tilt responds on the first flight after recovery on an iPhone.
+
 ## 2026-12-19 PT | An expired session signs out the iPhone calendar and the web shell
 
 When a session expired, the native calendar said it could not reach the server and marked past days MISSED until something else refreshed the account. In the web shell the 401 reached Swift, which cleared the Keychain, but the page was never told. It could reopen the old pilot's cached scores.

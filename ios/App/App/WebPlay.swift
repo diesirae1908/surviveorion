@@ -106,9 +106,14 @@ final class PlayWebController: UIViewController, WKScriptMessageHandler, WKNavig
     private var finished = false
     private let motion = CMMotionManager()
     private var motionGranted = false
-    private var shellURL: URL?
+    /// Without the Gold hint, which can change before a recovery.
+    private var pageAddress = ""
     private var chromePlaying = false
     private var shellReady = false
+    /// iOS ended the shell's page and the new one has not reported in yet.
+    private var recovering = false
+    /// What native sent meanwhile, in order. Memory only: it can hold a token.
+    private var heldScripts: [String] = []
 
     /// Shell: status bar and edge swipes are only taken over while a run is on screen.
     override var prefersStatusBarHidden: Bool { shell ? chromePlaying : true }
@@ -130,11 +135,7 @@ final class PlayWebController: UIViewController, WKScriptMessageHandler, WKNavig
         page.allowsContentJavaScript = true
         config.defaultWebpagePreferences = page
         config.userContentController.add(self, name: "orion")
-        config.userContentController.addUserScript(WKUserScript(
-            source: sessionInjection,
-            injectionTime: .atDocumentStart,
-            forMainFrameOnly: true
-        ))
+        config.userContentController.addUserScript(launchScript)
 
         webView = WKWebView(frame: view.bounds, configuration: config)
         webView.navigationDelegate = self
@@ -178,13 +179,11 @@ final class PlayWebController: UIViewController, WKScriptMessageHandler, WKNavig
             }
             if unranked { q += "&unranked=1" }
         }
-        if goldPatrol { q += "&goldPatrol=1" }
         let args = ProcessInfo.processInfo.arguments
         if args.contains("-QAAutoStick") { q += "&nativeAuto=stick" }
         if args.contains("-QATiltConfirm") { q += "&nativeAuto=tiltconfirm" }
-        let url = URL(string: "\(BundleSchemeHandler.origin)/index.html?\(q)")!
-        if shell { shellURL = url }
-        webView.load(URLRequest(url: url))
+        pageAddress = "\(BundleSchemeHandler.origin)/index.html?\(q)"
+        loadPage()
         if args.contains("-QAAutoLeave") {
             DispatchQueue.main.asyncAfter(deadline: .now() + 2.8) { [weak self] in
                 self?.finish(.quit)
@@ -353,10 +352,23 @@ final class PlayWebController: UIViewController, WKScriptMessageHandler, WKNavig
     }
 
     /// iOS can kill the persistent WebView's content process under memory pressure.
+    /// A page that has started keeps its own storage: a guest, today's attempts or a sign-out
+    /// there is newer than the launch script. Native changes made meanwhile wait for the new page.
     func webViewWebContentProcessDidTerminate(_ webView: WKWebView) {
-        guard shell, let shellURL else { return }
+        guard shell else { return }
+        recovering = true
+        stopMotion()
         setChrome(playing: false)
-        webView.load(URLRequest(url: shellURL))
+        let scripts = webView.configuration.userContentController
+        scripts.removeAllUserScripts()
+        // The first page never started, so it still needs the app's values, read again now.
+        if !shellReady { scripts.addUserScript(launchScript) }
+        goldPatrol = appModel?.isPremium ?? goldPatrol
+        loadPage()
+    }
+
+    private func loadPage() {
+        webView.load(URLRequest(url: URL(string: pageAddress + (goldPatrol ? "&goldPatrol=1" : ""))!))
     }
 
     // MARK: Shell bridge
@@ -375,8 +387,10 @@ final class PlayWebController: UIViewController, WKScriptMessageHandler, WKNavig
         switch type {
         case "shellReady":
             shellReady = true
+            finishRecovery()
             onShellReady?()
         case "shellFallback":
+            finishRecovery()
             onShellFallback?(body["reason"] as? String ?? "unspecified")
         case "openSettings":
             onOpenSettings?(body["section"] as? String)
@@ -398,10 +412,18 @@ final class PlayWebController: UIViewController, WKScriptMessageHandler, WKNavig
         return true
     }
 
+    /// The new page listens now (it reports only after that), so it gets what it missed.
+    private func finishRecovery() {
+        recovering = false
+        let missed = heldScripts
+        heldScripts = []
+        missed.forEach(send)
+    }
+
     /// Tells the web shell the Gold state changed (purchase, restore, expiry).
     func pushTier(_ gold: Bool) {
         let js = "window.dispatchEvent(new CustomEvent('orion-native-tier', {detail:{gold:\(gold ? "true" : "false")}}));"
-        webView?.evaluateJavaScript(js, completionHandler: nil)
+        send(js)
     }
 
     /// Re-syncs the Keychain session into the WebView after a native sign-in or out.
@@ -418,7 +440,7 @@ final class PlayWebController: UIViewController, WKScriptMessageHandler, WKNavig
           window.dispatchEvent(new CustomEvent('orion-native-session', {detail:{signedIn: t !== null}}));
         })();
         """
-        webView?.evaluateJavaScript(js, completionHandler: nil)
+        send(js)
     }
 
     /// Signs the page out of an expired session, only while it still holds that token. A guest
@@ -433,12 +455,21 @@ final class PlayWebController: UIViewController, WKScriptMessageHandler, WKNavig
           window.dispatchEvent(new CustomEvent('orion-native-session', {detail:{signedIn: false}}));
         })();
         """
-        webView?.evaluateJavaScript(js, completionHandler: nil)
+        send(js)
     }
 
     /// Tells the web shell that native Settings closed so cancelled auth callbacks clear cleanly.
     func notifySettingsClosed() {
-        webView?.evaluateJavaScript("window.dispatchEvent(new Event('shellSettingsClosed'))", completionHandler: nil)
+        send("window.dispatchEvent(new Event('shellSettingsClosed'))")
+    }
+
+    /// A script sent to a page that is gone, or not listening yet, would be lost.
+    private func send(_ js: String) {
+        if recovering {
+            heldScripts.append(js)
+        } else {
+            webView?.evaluateJavaScript(js, completionHandler: nil)
+        }
     }
 
     private static func jsLiteral(_ s: String?) -> String {
@@ -487,6 +518,10 @@ final class PlayWebController: UIViewController, WKScriptMessageHandler, WKNavig
           } catch (e) {}
         })();
         """
+    }
+
+    private var launchScript: WKUserScript {
+        WKUserScript(source: sessionInjection, injectionTime: .atDocumentStart, forMainFrameOnly: true)
     }
 
     func userContentController(_ userContentController: WKUserContentController, didReceive message: WKScriptMessage) {

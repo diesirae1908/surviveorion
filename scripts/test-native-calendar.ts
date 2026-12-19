@@ -1,6 +1,7 @@
 /**
  * The iPhone patrol calendar: only the newest request fills it, and a session change clears it.
  * An expired session signs out the calendar and the web shell, once and only when confirmed.
+ * When iOS ends the shell's page, the new page keeps its newer state and hears what it missed.
  *
  * Lifts the real loading code out of CalendarView.swift, the real session code out of
  * AppModel.swift and the real shell bridge out of WebPlay.swift, compiles them with scripts/test-native-calendar.swift and runs them offline.
@@ -43,6 +44,15 @@ check("only the confirmed refusal reports an expiry", model.split("sessionExpire
 check("the shell holds an expiry back while Settings is up",
   /channel\.settingsOpen = true\s*showSettings = true/.test(root) && root.split("showSettings = true").length === 2 &&
   /\$showSettings, onDismiss: \{\s*channel\.settingsOpen = false\s*channel\.pushSession\(\)\s*channel\.notifySettingsClosed\(\)/.test(root));
+check("only the first shell report pushes the tier from RootView",
+  /onReady: \{\s*guard phase == \.loading else \{ return \}[\s\S]{0,160}channel\.pushTier\(model\.isPremium\)/.test(root));
+const boot = lift(read(path.join(ROOT, "src/main.ts")), "async function bootShellHost()", "\n}\n");
+check("the page listens to the app before it reports in",
+  ["orion-native-tier", "orion-native-session", "shellSettingsClosed"].every((e) => {
+    const at = boot.indexOf(`addEventListener("${e}"`);
+    return at > 0 && at < boot.indexOf("await ") && at < boot.indexOf('"shellReady"');
+  }));
+check("a Gold change always reaches the shell", /\.onChange\(of: model\.isPremium\) \{ _, gold in\s*channel\.pushTier\(gold\)/.test(root));
 check("returning to the app refreshes the account", /willEnterForegroundNotification\)\) \{ _ in\s*Task \{[^}]*await model\.refresh\(\)/.test(root));
 
 // --- the real code, offline ---
@@ -58,6 +68,14 @@ if (spawnSync("swiftc", ["--version"]).status !== 0) {
     "calendar-month": lift(calendar, "private func shift(", "private func tap("),
     "calendar-load": lift(calendar, "private func loadMonth()", "\n}\n\nstruct DayDetailSheet"),
     bridge: lift(web, "func pushTier(", "private func requestLandscape()"),
+    "controller-options": lift(web, "static let shellProtocol", "private var webView:"),
+    "controller-state": lift(web, "private var motionGranted", "/// Shell: status bar and edge swipes"),
+    "cold-script": lift(web, "config.userContentController.addUserScript(", "webView = WKWebView("),
+    "cold-load": lift(web, "var q: String\n", "if args.contains(\"-QAAutoLeave\")"),
+    recovery: lift(web, "func webViewWebContentProcessDidTerminate(", "// MARK: Shell bridge"),
+    "stop-motion": lift(web, "private func stopMotion()", "private func intValue("),
+    messages: lift(web, "func handleShellMessage(", "/// Tells the web shell the Gold state changed"),
+    injection: lift(web, "private var sessionInjection", "func userContentController("),
     channel: lift(web, "final class ShellChannel", "/// The web lobby (`?shell=`)"),
     session: lift(model, "private func clearPilotBoard()", "var appVersion:") + lift(model, "func applyBridgeSession(", "func showPremiumToast()"),
   };

@@ -112,18 +112,37 @@ enum AccountTier: String { case free, premium, admin }
     #else
     let sessionExpired = ExpiryObserver()
     #endif
+    let appVersion = "1.2"
+    var isPremium = false
     func syncAttempts() {}
     func refreshOverlayLabels() {}
     // LIFT session
 }
 
 #if os(macOS)
-/// The page in the shell. It runs the scripts the app sends over a small storage and event log.
+struct WKUserScript {
+    enum InjectionTime { case atDocumentStart }
+    let source: String
+    init(source: String, injectionTime: InjectionTime, forMainFrameOnly: Bool) { self.source = source }
+}
+
+/// The page in a WebView. It runs the scripts the app sends over a small storage and event log.
+/// Storage outlives the page's process, like the website data store.
 @MainActor final class Page {
+    final class Scripts {
+        private(set) var installed: [WKUserScript] = []
+        func addUserScript(_ script: WKUserScript) { installed.append(script) }
+        func removeAllUserScripts() { installed = [] }
+    }
+    final class Configuration { let userContentController = Scripts() }
+    let configuration = Configuration()
     private let js = JSContext()!
-    init(_ token: String) {
+    private(set) var loads: [String] = []
+    private(set) var running = true
+
+    init(_ token: String?) {
         js.evaluateScript("""
-        var items = {'orion.session': '\(token)'}, log = [];
+        var items = {}, log = [], listening = true, account = null;
         var localStorage = {
           getItem: function(k) { return k in items ? items[k] : null; },
           setItem: function(k, v) { items[k] = String(v); },
@@ -131,19 +150,69 @@ enum AccountTier: String { case free, premium, admin }
         };
         function Event(type) { this.type = type; }
         function CustomEvent(type, o) { this.type = type; this.detail = o.detail; }
-        var window = { dispatchEvent: function(e) { log.push(e.detail ? e.type + ' ' + e.detail.signedIn : e.type); } };
+        var window = { dispatchEvent: function(e) {
+          if (!listening) return;
+          if (e.type === 'orion-native-session') account = localStorage.getItem('orion.session');
+          log.push(e.detail ? e.type + ' ' + ('gold' in e.detail ? e.detail.gold : e.detail.signedIn) : e.type);
+        } };
         """)
+        if let token { save(token) }
     }
-    func evaluateJavaScript(_ script: String, completionHandler: Any?) { js.evaluateScript(script) }
-    func save(_ token: String) { js.evaluateScript("localStorage.setItem('orion.session', '\(token)')") }
-    var token: String? { js.evaluateScript("items['orion.session'] || ''").toString().flatMap { $0.isEmpty ? nil : $0 } }
+    /// A new document: nothing listens until the page has started. The user scripts run first.
+    func load(_ request: URLRequest) { loads.append(request.url!.absoluteString) }
+    func open() {
+        js.evaluateScript("log = []; listening = false;")
+        running = true
+        configuration.userContentController.installed.forEach { js.evaluateScript($0.source) }
+    }
+    func listen() { js.evaluateScript("listening = true; account = localStorage.getItem('orion.session');") }
+    func end() { running = false }
+    func evaluateJavaScript(_ script: String, completionHandler: Any?) { if running { js.evaluateScript(script) } }
+
+    func save(_ token: String) { self["orion.session"] = token }
+    subscript(key: String) -> String? {
+        get { js.evaluateScript("localStorage.getItem('\(key)')").flatMap { $0.isNull ? nil : $0.toString() } }
+        set {
+            js.setObject(newValue, forKeyedSubscript: "next" as NSString)
+            js.evaluateScript(newValue == nil ? "localStorage.removeItem('\(key)')" : "localStorage.setItem('\(key)', next)")
+        }
+    }
+    var token: String? { self["orion.session"] }
+    /// The pilot the running page shows, read at start and again on a session event.
+    var account: String? { js.evaluateScript("account").flatMap { $0.isNull ? nil : $0.toString() } }
     var events: [String] { js.evaluateScript("log").toArray() as? [String] ?? [] }
+    var query: [String: String] {
+        let items = URLComponents(string: loads.last ?? "")?.queryItems ?? []
+        return Dictionary(items.map { ($0.name, $0.value ?? "") }, uniquingKeysWith: { $1 })
+    }
 }
+typealias WKWebView = Page
+enum BundleSchemeHandler { static let origin = "capacitor://localhost" }
+enum PlayExit {}
+protocol PlayWebControllerDelegate: AnyObject {}
 
 @MainActor final class PlayWebController {
-    var webView: Page?
+    var webView: Page!
     var presentedViewController: AnyObject?
+    final class Motion {
+        var active = false
+        func stopDeviceMotionUpdates() { active = false }
+    }
+    let motion = Motion()
+    // LIFT stop-motion
+    // LIFT controller-options
+    // LIFT controller-state
+    func setChrome(playing: Bool) { chromePlaying = playing }
+    /// The parts of viewDidLoad that decide what a cold page starts with.
+    func viewDidLoad() {
+        let config = webView.configuration
+        // LIFT cold-script
+        // LIFT cold-load
+    }
+    // LIFT recovery
+    // LIFT messages
     // LIFT bridge
+    // LIFT injection
 }
 
 @MainActor
@@ -151,11 +220,12 @@ enum AccountTier: String { case free, premium, admin }
 
 /// The shell on screen. The TypeScript half pins the same wiring in RootView.
 @MainActor final class Shell {
-    let model = AppModel(), channel = ShellChannel(), controller = PlayWebController(), page = Page("a")
+    let model = AppModel(), channel = ShellChannel(), controller = PlayWebController(), page: Page
     private(set) var expiries = 0
     private var bag: AnyCancellable?
 
-    init() {
+    init(page token: String? = "a") {
+        page = Page(token)
         KeychainStore.token = "a"
         controller.webView = page
         channel.controller = controller
@@ -168,6 +238,42 @@ enum AccountTier: String { case free, premium, admin }
         channel.settingsOpen = false
         channel.pushSession()
         channel.notifySettingsClosed()
+    }
+
+    private var ready = false
+    /// A cold launch through the real start code. `native` is what the Keychain holds.
+    static func launch(native: String? = "a", page: String? = nil, secret: String? = nil, gold: Bool = false) -> Shell {
+        let s = Shell(page: page)
+        KeychainStore.token = native
+        KeychainStore.guestSecret = secret
+        s.model.isPremium = gold
+        s.controller.shell = true
+        s.controller.sessions = 4
+        s.controller.goldPatrol = gold
+        s.controller.appModel = s.model
+        // RootView.onReady: only the first report pushes the tier
+        s.controller.onShellReady = { [unowned s] in
+            guard !s.ready else { return }
+            s.ready = true
+            s.channel.pushTier(s.model.isPremium)
+        }
+        s.controller.viewDidLoad()
+        return s
+    }
+    /// The document starts, then the web lobby listens and reports in.
+    func start(_ report: String = "shellReady") {
+        page.open()
+        page.listen()
+        _ = controller.handleShellMessage(report, [:])
+    }
+    /// iOS ends the page's process and tells the app.
+    func end() {
+        page.end()
+        controller.webViewWebContentProcessDidTerminate(page)
+    }
+    func gold(_ on: Bool) {
+        model.isPremium = on
+        channel.pushTier(on)
     }
 }
 
@@ -512,6 +618,189 @@ enum AccountTier: String { case free, premium, admin }
         try? await shell.model.signIn(callsign: "Nova", password: "")
         try? await shell.model.deleteAccount()
         check("signing in, out or deleting is not an expiry", shell.expiries == 0)
+
+        // iOS ends the page's process. PreferencesStore reads these registered values, nothing is written to disk.
+        func attempts(_ used: Int) -> String { "{\"date\":\"\(PatrolDate.dateString())\",\"used\":\(used)}" }
+        func used(_ page: Page) -> Int? {
+            page["orion.dailyAttempts"].flatMap { try? JSONDecoder().decode(PreferencesStore.DailyAttempts.self, from: Data($0.utf8)).used }
+        }
+        func native(attempts n: Int) { UserDefaults.standard.register(defaults: ["orion.dailyAttempts": Data(attempts(n).utf8)]) }
+        native(attempts: 1)
+
+        // Cold launch: the Keychain still decides
+        shell = Shell.launch(page: "old", secret: "s1", gold: true)
+        shell.page["orion.settings"] = "{\"sound\":false}"
+        shell.start()
+        check("a cold launch starts from the app's session, secret and attempts", shell.page.account == "a"
+            && shell.page["orion.guestSecret"] == "s1" && used(shell.page) == 1)
+        check("a cold launch keeps the other page settings", shell.page["orion.settings"]?.contains("\"sound\":false") == true
+            && shell.page["orion.settings"]?.contains("\"recordRuns\":false") == true)
+        check("a cold launch has one address and one tier event", shell.page.loads.count == 1 && shell.page.events == ["orion-native-tier true"]
+            && shell.page.query == ["shell": "1", "appv": "1.2", "sessions": "4", "goldPatrol": "1"])
+        shell = Shell.launch(native: nil, page: "guest")
+        shell.start()
+        check("a cold launch without a native session leaves the page's own", shell.page.account == "guest")
+
+        // Recovery: the four values the launch script used to put back
+        shell = Shell.launch(secret: "s1")
+        shell.start()
+        KeychainStore.token = "b"
+        shell.closeSettings()
+        shell.controller.motion.active = true
+        shell.controller.motionGranted = true
+        shell.end()
+        shell.start()
+        check("recovery releases the old tilt stream and resets its grant",
+              !shell.controller.motion.active && !shell.controller.motionGranted)
+        check("recovery keeps the account chosen in Settings", shell.page.account == "b" && shell.page.token == "b")
+
+        shell = Shell.launch()
+        shell.start()
+        KeychainStore.token = nil
+        shell.closeSettings()
+        shell.end()
+        shell.start()
+        check("recovery does not bring back a signed-out account", shell.page.account == nil && shell.page.token == nil)
+
+        shell = Shell.launch()
+        shell.start()
+        api.meError = .unauthorized
+        await shell.model.refresh()
+        api.meError = nil
+        shell.end()
+        shell.start()
+        check("recovery does not bring back an expired account", shell.page.account == nil && shell.page.token == nil && shell.expiries == 1)
+
+        shell = Shell.launch(secret: "s1")
+        shell.start()
+        shell.page.save("guest")
+        shell.page["orion.guestSecret"] = "s2"
+        shell.page["orion.dailyAttempts"] = attempts(3)
+        shell.page["orion.settings"] = "{\"recordingMode\":true}"
+        for _ in 0..<2 {
+            shell.end()
+            shell.start()
+        }
+        check("recovery keeps a guest the app has not heard of, twice", shell.page.account == "guest" && shell.page["orion.guestSecret"] == "s2")
+        check("recovery keeps the attempts used in the page", used(shell.page) == 3)
+        check("recovery keeps the page's settings", shell.page["orion.settings"] == "{\"recordingMode\":true}")
+        check("recovery sends nothing the page did not miss", shell.page.events.isEmpty && KeychainStore.token == "a" && shell.page.loads.count == 3)
+
+        // Native changes while the page is away
+        for moment in ["before the page loads", "before the page listens"] {
+            func away(_ shell: Shell, _ change: () async -> Void) async {
+                shell.start()
+                shell.end()
+                if moment == "before the page listens" { shell.page.open() }
+                await change()
+                if moment == "before the page loads" { shell.page.open() }
+                shell.page.listen()
+                _ = shell.controller.handleShellMessage("shellReady", [:])
+            }
+            shell = Shell.launch()
+            await away(shell) {
+                KeychainStore.token = "b"
+                shell.closeSettings()
+            }
+            check("a sign-in closed \(moment) reaches it once", shell.page.account == "b"
+                && shell.page.events == ["orion-native-session true", "shellSettingsClosed"])
+
+            shell = Shell.launch()
+            await away(shell) {
+                KeychainStore.token = nil
+                shell.closeSettings()
+            }
+            check("a sign-out closed \(moment) reaches it once", shell.page.account == nil && shell.page.token == nil
+                && shell.page.events == [signedOutEvent, "shellSettingsClosed"])
+
+            shell = Shell.launch()
+            await away(shell) {
+                api.meError = .unauthorized
+                await shell.model.refresh()
+                api.meError = nil
+            }
+            check("an expiry confirmed \(moment) reaches it once", shell.page.account == nil && shell.page.token == nil
+                && shell.page.events == [signedOutEvent])
+
+            shell = Shell.launch()
+            await away(shell) {
+                shell.page.save("guest")
+                api.meError = .unauthorized
+                await shell.model.refresh()
+                api.meError = nil
+            }
+            check("an old expiry confirmed \(moment) leaves a saved guest alone", shell.page.token == "guest" && shell.page.events.isEmpty)
+
+            for gold in [true, false] {
+                shell = Shell.launch(gold: !gold)
+                await away(shell) { shell.gold(gold) }
+                check("Gold \(gold ? "on" : "off") \(moment) reaches it once", shell.page.events == ["orion-native-tier \(gold)"])
+            }
+        }
+
+        shell = Shell.launch()
+        shell.start()
+        shell.end()
+        KeychainStore.token = "b"
+        shell.closeSettings()
+        shell.page.open()
+        shell.end()
+        shell.start()
+        check("a second end before the page is back loses nothing", shell.page.account == "b" && shell.page.events.count == 2)
+        shell.end()
+        shell.start()
+        check("a delivered change is not sent again", shell.page.account == "b" && shell.page.events.isEmpty)
+
+        shell = Shell.launch()
+        shell.start()
+        shell.end()
+        KeychainStore.token = "b"
+        shell.closeSettings()
+        shell.start("shellFallback")
+        check("a page that reports the shell off still hears the change", shell.page.account == "b")
+
+        // Gold in the address
+        shell = Shell.launch(gold: true)
+        shell.start()
+        shell.gold(false)
+        shell.end()
+        check("an ended Gold is not in the recovery address", shell.page.query == ["shell": "1", "appv": "1.2", "sessions": "4"])
+        shell.start()
+        shell.gold(true)
+        shell.end()
+        check("a new Gold is in the recovery address", shell.page.query["goldPatrol"] == "1" && shell.page.loads.last == shell.page.loads.first)
+
+        // The process ends before the first page has started: it still needs the app's values, as they are now
+        shell = Shell.launch(secret: "s1")
+        shell.end()
+        shell.start()
+        check("a first page that never ran still gets the app's session", shell.page.account == "a" && shell.page["orion.guestSecret"] == "s1" && used(shell.page) == 1)
+        shell = Shell.launch()
+        shell.page.open()
+        api.meError = .unauthorized
+        await shell.model.refresh()
+        api.meError = nil
+        shell.end()
+        shell.start()
+        check("an expiry during the first start is not undone", shell.page.account == nil && shell.page.token == nil)
+
+        // The single-run page has no recovery and keeps its own start
+        let run = PlayWebController(), runPage = Page("old")
+        KeychainStore.token = "a"
+        run.webView = runPage
+        run.mode = .daily
+        run.patrolDate = "2026-12-01"
+        run.unranked = true
+        run.goldPatrol = true
+        run.appModel = AppModel()
+        run.viewDidLoad()
+        runPage.open()
+        runPage.listen()
+        check("a single run starts as before", runPage.account == "a" && used(runPage) == 1 && runPage.configuration.userContentController.installed.count == 1
+            && runPage.loads == ["capacitor://localhost/index.html?nativePlay=daily&date=2026-12-01&unranked=1&goldPatrol=1"])
+        runPage.end()
+        run.webViewWebContentProcessDidTerminate(runPage)
+        check("a single run is not reloaded", runPage.loads.count == 1 && runPage.configuration.userContentController.installed.count == 1 && run.goldPatrol)
         #else
         print("SKIP  Swift shell bridge checks require Combine and JavaScriptCore on macOS")
         #endif
