@@ -21,7 +21,8 @@ struct HomeView: View {
     @State private var recordingMode = PreferencesStore.recordingMode
 
     private var midnight: Date { PatrolDate.nextMidnight(after: now) }
-    private var canLaunchDaily: Bool { model.online && (model.attemptsLeft > 0 || model.isPremium) }
+    private var dailyOffer: DailyOffer { model.online ? model.dailyOffer : .locked }
+    private var canLaunchDaily: Bool { dailyOffer != .locked }
     private var twoColumn: Bool { hSize == .regular || vSize == .compact }
 
     var body: some View {
@@ -134,7 +135,7 @@ struct HomeView: View {
             BoardView()
         }
         .navigationDestination(isPresented: $showCalendar) {
-            CalendarView { mode, date in startPlay(mode, date: date) }
+            CalendarView { startPlay($0.mode, date: $0.date, unranked: $0.unranked) }
         }
         .navigationDestination(isPresented: $showWingmates) {
             SquadronsView()
@@ -238,6 +239,8 @@ struct HomeView: View {
         .overlay {
             if showPatrolComplete {
                 PatrolCompleteSheet(
+                    unlimitedDaily: model.goldRankedUnlimited,
+                    practiceOpen: model.practiceOpen,
                     onDismiss: { showPatrolComplete = false },
                     onGoldPatrol: {
                         showPatrolComplete = false
@@ -295,9 +298,24 @@ struct HomeView: View {
         )
     }
 
-    private func startPlay(_ mode: PlayMode, date: String? = nil) {
+    private func startPlay(_ mode: PlayMode, date: String? = nil, unranked: Bool = false) {
         LobbyMusic.shared.pause()
-        playLaunch = PlayLaunch(mode: mode, date: date)
+        playLaunch = PlayLaunch(mode: mode, date: date, unranked: unranked)
+    }
+
+    /// Flies exactly what the button said. If the day, count or rules moved since it was
+    /// drawn, nothing launches and Home refreshes: a practice tap never spends an attempt.
+    private func launchDaily(_ shown: DailyOffer) {
+        model.syncAttempts()
+        guard dailyOffer == shown else {
+            Task { await model.refresh() }
+            return
+        }
+        switch shown {
+        case .ranked: startPlay(.daily)
+        case .practice: startPlay(.daily, unranked: true)
+        case .locked: break
+        }
     }
 
     private func openWingmates() {
@@ -372,15 +390,22 @@ struct HomeView: View {
         .accessibilityElement(children: .contain)
     }
 
+    private var pitch: String {
+        switch model.rankedAllowance {
+        case .unlimited: return "Dodge the swarm. Unlimited Daily runs today. Same run for every pilot."
+        case .unknown: return "Dodge the swarm. Same run for every pilot."
+        case .capped(let cap):
+            return "Dodge the swarm. \(cap == 3 ? "Three" : "\(cap)") attempts. Same run for every pilot."
+        }
+    }
+
     private var header: some View {
         VStack(alignment: .leading, spacing: 6) {
             Text("DAILY PATROL")
                 .font(OrionFont.body(13, weight: .bold))
                 .foregroundStyle(OrionColor.bronze)
                 .tracking(2)
-            Text(model.isPremium
-                 ? "Dodge the swarm. Unlimited Daily runs today. Same run for every pilot."
-                 : "Dodge the swarm. Three attempts. Same run for every pilot.")
+            Text(pitch)
                 .font(OrionFont.body(16))
                 .foregroundStyle(OrionColor.starlight)
             Text("Next patrol in \(PatrolDate.countdown(to: midnight, now: now)) PT")
@@ -427,15 +452,20 @@ struct HomeView: View {
 
     private var attemptRow: some View {
         HStack(spacing: 8) {
-            if model.isPremium {
+            switch model.rankedAllowance {
+            case .unlimited:
                 Image(systemName: "infinity")
                     .font(.system(size: 16, weight: .bold))
                     .foregroundStyle(OrionColor.hullGold)
                 Text("Unlimited today")
                     .font(OrionFont.body(16, weight: .bold))
                     .foregroundStyle(OrionColor.starlight)
-            } else {
-                ForEach(0..<3, id: \.self) { i in
+            case .unknown:
+                Text("Gold Patrol")
+                    .font(OrionFont.body(16, weight: .bold))
+                    .foregroundStyle(OrionColor.starlight)
+            case .capped(let cap):
+                ForEach(0..<cap, id: \.self) { i in
                     AttemptPip(available: i < model.attemptsLeft)
                 }
                 Text(model.attemptsLeft > 0 ? "\(model.attemptsLeft) left today" : "PATROL COMPLETE")
@@ -459,8 +489,10 @@ struct HomeView: View {
             GridItem(.flexible(), spacing: 12),
         ]
 
+        let offer = dailyOffer
+
         return VStack(spacing: 12) {
-            Button("Launch Patrol") { startPlay(.daily) }
+            Button(offer == .practice ? "Fly Unranked" : "Launch Patrol") { launchDaily(offer) }
                 .buttonStyle(OrionButtonStyle(kind: .primary, enabled: canLaunchDaily))
                 .disabled(!canLaunchDaily)
                 .background {
@@ -470,6 +502,11 @@ struct HomeView: View {
                             .blur(radius: 16)
                     }
                 }
+            if offer == .practice {
+                Text("Practice today's patrol. Not ranked.")
+                    .font(OrionFont.body(14))
+                    .foregroundStyle(OrionColor.bronze)
+            }
             LazyVGrid(columns: secondaryColumns, spacing: 12) {
                 Button("Training Ground") { startPlay(.training) }
                     .buttonStyle(OrionButtonStyle(kind: .secondary))

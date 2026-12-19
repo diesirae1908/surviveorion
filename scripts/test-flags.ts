@@ -322,6 +322,7 @@ check("expected switch keys, all default off", (() => {
     "mutators.overlay",
     "anticheat",
     "daily.fairness",
+    "daily.lateFinish",
     "medals.v2",
     "bots.v2",
     "board.realOnly",

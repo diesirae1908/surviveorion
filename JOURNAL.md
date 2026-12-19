@@ -4,6 +4,28 @@ Newest first. Every substantive change gets a dated entry here (what changed,
 why, commit hash, follow-ups), committed together with the work. See
 `AGENTS.md` -> "Recording your work".
 
+## 2026-12-19 PT | A Daily that crosses midnight stays on the patrol it was launched on
+
+- Integration with iPhone practice. Reset during the launch animation returns the pilot Home without spending an attempt. Practice already underway may finish. A retry after reset returns Home. The native tests exercise those paths separately.
+- Why: a free Daily launched 15s before midnight Pacific and finished 15s after was sent with no date, so the server filed it on the new day's board although it flew the old day's script. The new local day showed 0 used with that score as its best. The bundled native play sent the old date and got 403 `PREMIUM_REQUIRED`.
+- What (`src/main.ts`, `src/save.ts`), not behind a switch: the patrol date is read once at launch (`runPatrolDate`) and used for the seed, mutators, rules, attempt, refund, best, rank, medal, share, clip and submit. A run that ends after midnight writes to its own day's local record; the next launch flies the new patrol with a full budget. Archive picks are decided when picked, so midnight never turns a live run into an archive one. No challenge link or "today" rank for a closed patrol. Practice started on one side of midnight cannot open the next patrol for free.
+- What (`src/api.ts`, `server/index.mjs`, `server/tier.mjs`): the client always sends `dailyDate`, plus `liveLaunch` for a live Daily. `liveLaunch` grants nothing: it selects the refusal text and keeps the launch day's ranked cap on Gold. Launch tokens gain a signed `ld` claim when the launch is that day's live Daily. Signature, device, wall-clock, single-use and score checks are unchanged.
+- What (`server/flags-registry.json`): new switch `daily.lateFinish`, default OFF, no row shipped. On = such a run files on its own board, only for the patrol that just closed, within `anticheat` `maxRankedSeconds` + `submitGraceSeconds` (120) of launch. Off = free pilots are told the patrol closed and the run is not ranked; Gold files through its existing past-day access.
+- Limits: needs `anticheat` on with `runToken`. Older clients are unchanged: an old web tab still files a crossing run on the new day, an old native bundle still gets 403. Late finishes earn no Daily Orders. A device whose clock shows another patrol date is now refused instead of filed on today's board.
+- Tests: new `scripts/test-late-finish-server.mjs` (real server over HTTP, driven clock); `scripts/test-archive-isolation.ts` gains the midnight cases. Commit: see `git log`.
+
+## 2026-12-19 PT | iPhone Home offers unranked practice after the ranked cap
+
+- Why: with `daily.fairness` on, native Home (the SwiftUI screen used when the web shell is off) locked Free pilots out after 3 runs and let Gold tap a ranked launch the game then refused. The website already offers unranked practice there.
+- What (new `ios/App/App/DailyFairness.swift`, `AppModel.swift`, `HomeView.swift`, `CalendarView.swift`): Home reads the `daily.fairness` rows from the `/api/config` answer it already fetches. At the cap, when `unrankedAfterCap` is on, Free and Gold see "Fly Unranked" with "Practice today's patrol. Not ranked."; today's calendar tile does the same. The offer is checked again at the tap, so a tap drawn before midnight launches nothing.
+- What (`src/native.ts`, `src/main.ts`, `WebPlay.swift`): Home opens the page with `&unranked=1`. It is only a request: when practice is not unlocked the page returns to Home and never flies ranked instead.
+- What (native results): practice flown after a ranked run in the same session sent that ranked run's share text and card to the app. Practice results now carry no share and are not kept as the native result.
+- What (attempt count): the phone kept the count but dropped its `owner`, so the next pilot on the device could inherit it. `owner` now survives, and Home uses the higher of the phone count and `dailyToday` from the `/api/me` answer it already fetches (right after a restore or on a second device).
+- What (copy): "Unlimited Daily runs" shows only when the switch is known to leave Gold uncapped. Prices, products, entitlements and store listings unchanged.
+- Switch: no new one. `daily.fairness` (`/admin` > Switches) drives it: off = Home as before. Until `/api/config` answers, launches work as before and Gold copy promises no run count.
+- Unchanged: ranked cap, scoring, boards, archive, Training Ground, web shell, server. Ships only with a future app build.
+- Tests: new `scripts/test-native-practice.ts` and `scripts/test-daily-fairness.swift` (real launch and result functions; Swift and web rules compared over 220 states; the Swift half is skipped without `swiftc`). Follow-up: check both tiers on a device or simulator before the app release. Commit: see `git log`.
+
 ## 2026-12-18 PT: Reproducible calendar and game test runner
 
 - Review of `2f1359f` found that a clean install lacked the TypeScript test runner. Pin the tested `tsx` 4.23.16 as a dev dependency so the Mac calendar check and Linux tests can run offline after installation.

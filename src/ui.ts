@@ -4563,6 +4563,16 @@ export class Ui {
   }
 
   /** Submission failed: say so loudly and offer a retry (daily runs especially). */
+  /** The run's patrol closed before it could be filed: no retry and no other board to send it to. */
+  showGameOverPatrolClosed(patrolDate: string): void {
+    const line = document.getElementById("rank-line");
+    if (!line) return;
+    line.innerHTML = "";
+    line.appendChild(
+      this.el("div", "form-error", `The ${formatPatrolShort(patrolDate)} patrol has closed. This run is not ranked.`),
+    );
+  }
+
   showGameOverSubmitError(onRetry: () => void): void {
     const line = document.getElementById("rank-line");
     if (!line) return;

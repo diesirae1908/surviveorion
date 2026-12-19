@@ -62,15 +62,25 @@ export function dailyAttemptBlocked(user, filedCount, max = 3, opts = {}) {
 /**
  * Daily score date for POST /api/scores.
  * Today always allowed for Gold Patrol / admin. Free still hits the 3-attempt cap later.
- * Past dates require premium/admin. Future dates require admin.
+ * Past dates require premium/admin, or `lateFinish` (see lateFinishAllowed). Future dates require admin.
  */
-export function resolveDailySubmit(body, user, today) {
+export function resolveDailySubmit(body, user, today, { lateFinish = false } = {}) {
   if (body?.daily !== true) return { dailyDate: null };
   const raw = body.dailyDate;
   const requested =
     typeof raw === "string" && isValidUtcDateStr(raw) ? raw : today;
   const t = userTier(user);
-  if (requested < today && !t.premiumActive) {
+  if (requested < today && !t.premiumActive && !lateFinish) {
+    // `liveLaunch` is the client's word: it only picks the honest message, never access.
+    if (body.liveLaunch === true) {
+      return {
+        error: {
+          status: 403,
+          error: "That patrol has closed. This run is not ranked.",
+          code: "PATROL_EXPIRED",
+        },
+      };
+    }
     return {
       error: {
         status: 403,
@@ -89,6 +99,21 @@ export function resolveDailySubmit(body, user, today) {
     };
   }
   return { dailyDate: requested };
+}
+
+/**
+ * `daily.lateFinish`: may a run launched live just before the reset still file on its
+ * own board? `token` is the verified run token of this submit (signature, device and
+ * wall-clock already checked; the nonce is spent with the insert). Its `ld` claim is
+ * signed at launch only for that day's live Daily, so a token from an archive flight
+ * or an older client never qualifies. Only the patrol that just closed, and only while
+ * the launch is younger than one ranked run plus the submit grace.
+ */
+export function lateFinishAllowed({ dailyDate, today, token, now, maxRankedSeconds, submitGraceSeconds }) {
+  if (!token?.dh || typeof dailyDate !== "string") return false;
+  if (token.ld !== dailyDate || token.d !== dailyDate) return false;
+  if (dailyDate !== addCivilDays(today, -1)) return false;
+  return now - token.t <= (maxRankedSeconds + submitGraceSeconds) * 1000;
 }
 
 export function addCivilDays(dateStr, days) {

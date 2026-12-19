@@ -28,6 +28,7 @@ import {
   appFlags,
   clientFlagsSnapshot,
   dailyFairnessParamsFor,
+  dailyLateFinishOn,
   flagsLoaded,
   flagsNeedWait,
   flagsReady,
@@ -130,6 +131,7 @@ import {
   consumePatrolCompletePopup,
   dailyAttemptsLeft,
   dailyBestScoreToday,
+  loadDailyDay,
   firstFlightHint,
   loadDailyAttempts,
   loadDailyHistory,
@@ -170,6 +172,7 @@ import {
   nativeGold,
   parseNativePlay,
   parseNativePlayDate,
+  parseNativeUnranked,
   parseNativeShell,
   postNativeGameOver,
   postNativeLeave,
@@ -257,14 +260,14 @@ function isGoldPatrol(): boolean {
   return nativeGold() || api.goldPatrolUnlimited;
 }
 
-/** Active `daily.fairness` params for today's live patrol, or null when off. */
-function todayFairness(): DailyFairnessParams | null {
-  return dailyFairnessParamsFor(patrolDateStr(), PREVIEW_FLAGS);
+/** Active `daily.fairness` params for a live patrol (today's by default), or null when off. */
+function todayFairness(date = patrolDateStr()): DailyFairnessParams | null {
+  return dailyFairnessParamsFor(date, PREVIEW_FLAGS);
 }
 
-/** Ranked daily attempt cap for today's live patrol (default 3, clamped [3, 10]). */
-function rankedDailyCap(): number {
-  const f = todayFairness();
+/** Ranked daily attempt cap for a live patrol, today's by default (default 3, clamped [3, 10]). */
+function rankedDailyCap(date?: string): number {
+  const f = todayFairness(date);
   if (!f) return DAILY_MAX_ATTEMPTS;
   const raw = Number(f.rankedAttempts);
   if (!Number.isFinite(raw)) return DAILY_MAX_ATTEMPTS;
@@ -449,15 +452,16 @@ function manageGoldPatrol(): void {
   })();
 }
 
-/** Past Daily file in play (native `?date=` or website calendar). Not today. */
+/**
+ * Patrol picked on purpose (native `?date=` or website calendar), decided when it is
+ * picked. A live patrol never turns into an archive one because midnight passed.
+ */
 function archivePatrolDate(): string | null {
-  const d = NATIVE_PATROL_DATE ?? webArchiveDate;
-  if (!d || d === patrolDateStr()) return null;
-  return d;
+  return NATIVE_ARCHIVE ? NATIVE_PATROL_DATE : webArchiveDate;
 }
 
 function isArchiveRun(): boolean {
-  return NATIVE_ARCHIVE || archivePatrolDate() !== null;
+  return archivePatrolDate() !== null;
 }
 
 // --- Challenge links (ui.challenge). Presentation and counters only: nothing here
@@ -794,9 +798,9 @@ if (PREVIEW_ACTIVE) {
   console.log(`Valid mutator ids: ${MUTATOR_POOL.map((m) => m.id).join(", ")}`);
 }
 
-/** Patrol date label for preview/rehearsal / archive runs (today's PT date otherwise). */
+/** Patrol a launch now would fly: archive pick, rehearsal date, else today's PT date. A run in progress reads `runPatrolDate`. */
 function currentPatrolDateStr(): string {
-  return NATIVE_PATROL_DATE ?? webArchiveDate ?? PREVIEW_REHEARSAL_DATE ?? patrolDateStr();
+  return archivePatrolDate() ?? (NATIVE_PATROL_DATE ? null : PREVIEW_REHEARSAL_DATE) ?? patrolDateStr();
 }
 
 /** UTC date whose shared daily script preview/rehearsal runs use (today otherwise). */
@@ -805,12 +809,10 @@ function previewDailyDate(): Date {
 }
 
 /** Today's Daily Mutator(s): date-hash pick, preview override, or rehearsed day. */
-function todaysMutators(): Mutator[] {
+function todaysMutators(date = archivePatrolDate() ?? patrolDateStr()): Mutator[] {
   if (PREVIEW_MUTATORS.length > 0) return PREVIEW_MUTATORS;
   if (PREVIEW_ACTIVE && PREVIEW_DAY) return getMutatorsForDate(PREVIEW_DAY);
-  if (NATIVE_PATROL_DATE) return getMutatorsForDateStr(NATIVE_PATROL_DATE);
-  if (webArchiveDate) return getMutatorsForDateStr(webArchiveDate);
-  return getMutatorsForDateStr(patrolDateStr());
+  return getMutatorsForDateStr(date);
 }
 
 const canvas = document.getElementById("game") as HTMLCanvasElement;
@@ -847,6 +849,8 @@ let recordBeaten = false;
 /** Daily Patrol: shared-seed run, files on today's board too. */
 let pendingDaily = false;
 let runIsDaily = false;
+/** Patrol date of the run in progress or on the result screen, read once at launch. */
+let runPatrolDate = patrolDateStr();
 /** Unranked practice replay of today's Daily Patrol (strictly after ranked cap). */
 let pendingUnranked = false;
 let runIsUnranked = false;
@@ -951,11 +955,9 @@ let lastRunShare: RunShare | null = null;
  */
 interface FinishedRun {
   daily: boolean;
-  /** Past patrol flown, or null for today's. */
-  archiveDate: string | null;
-  /** Feeds today's local best and rank (never archive, preview, unranked or refunded). */
+  /** Feeds its own day's local best and rank (never archive, preview, unranked or refunded). */
   countsToday: boolean;
-  /** Pacific patrol day the result was recorded on. */
+  /** Patrol date the run was launched on, whatever the clock says now. */
   day: string;
   score: number;
   time: number;
@@ -1103,9 +1105,11 @@ function setStickMode(): void {
  */
 function shareCurrent(format: ShareFormat): Promise<ShareOutcome> {
   // game over shares the run that just ended; the lobby shares today's best
-  const source =
-    state === "gameover" && lastRunShare ? lastRunShare : loadDailyAttempts().best;
+  const runShare = state === "gameover" ? lastRunShare : null;
+  const source = runShare ?? loadDailyAttempts().best;
   if (!source) return Promise.resolve("failed" as const);
+  // a result shared after its patrol closed: no "today" rank, no link to the new day
+  const closed = runShare !== null && runPatrolDate !== patrolDateStr();
   // the lobby's "today's best" doesn't carry mutator/medal metadata (it's
   // a DailyBestResult, not a lastRunShare), so fill it in from today's
   // date the same way the briefing card does
@@ -1124,12 +1128,13 @@ function shareCurrent(format: ShareFormat): Promise<ShareOutcome> {
         ? medalForScore(dailyBestScoreToday(), medalThresholdsFor(mutatorsToday, currentPatrolDateStr(), PREVIEW_FLAGS))
         : undefined;
   // ui.challenge: {} unless the switch is on and the pilot's own link is already cached
-  const extras = challengeShareExtras(state === "gameover" && lastRunShare ? lastRunShare.score : null);
+  const extras = closed ? {} : challengeShareExtras(runShare ? runShare.score : null);
   return sharePatrol(
     {
       dayNumber: dailyNumber(),
       ...source,
-      maxAttempts: rankedDailyCap(),
+      ...(closed ? { rank: null } : {}),
+      maxAttempts: rankedDailyCap(runShare ? runPatrolDate : undefined),
       mutatorNames: sourceMutatorNames ?? todaysMutatorNames,
       medal,
       preview: PREVIEW_ACTIVE,
@@ -2085,12 +2090,12 @@ function currentCosmetics(): { trail: TrailCosmetic | null } {
   return cosmeticsFor.value;
 }
 
-/** Seed for today's Daily Patrol: same patrol date label → same opening script. */
+/** Seed for the run's Daily Patrol: same patrol date label → same opening script. */
 function dailySeed(): number {
   const dateStr =
     runIsDaily && PREVIEW_ACTIVE && PREVIEW_REHEARSAL_DATE
       ? PREVIEW_REHEARSAL_DATE
-      : currentPatrolDateStr();
+      : runPatrolDate;
   return hashString(`orion-daily-${dateStr}`);
 }
 
@@ -2104,6 +2109,11 @@ function toPaceRows(d: { entries: { callsign: string; best: number }[] }): pace.
 
 function startRun(): void {
   reviewCandidate = null; // a new run voids any held review ask
+  // the patrol rolled over during the launch warp: practice is locked again on the new one
+  if (pendingUnranked && !unrankedDailyUnlocked()) {
+    quitToMenu();
+    return;
+  }
   finishedRun = null; // late answers for the previous run no longer own the screen
   pendingNativeAuth = null;
   audio.unlock();
@@ -2114,14 +2124,17 @@ function startRun(): void {
   runIsDaily = pendingDaily && !pendingTraining;
   runIsUnranked = pendingUnranked && runIsDaily && !PREVIEW_ACTIVE && !isArchiveRun();
   runGameMode = runIsDaily || runIsTraining ? "classic" : pendingGameMode;
+  // Read the clock once: everything below, the result and the submit use this date,
+  // so a run that lasts past midnight stays on the patrol it was launched on.
+  runPatrolDate = currentPatrolDateStr();
   // an attempt is spent the moment a ranked daily run starts (quitting mid-run
   // counts); preview and unranked practice runs never spend attempts
-  if (DAILY_ONLY && runIsDaily && !PREVIEW_ACTIVE && !isArchiveRun() && !runIsUnranked) useDailyAttempt();
+  if (DAILY_ONLY && runIsDaily && !PREVIEW_ACTIVE && !isArchiveRun() && !runIsUnranked) useDailyAttempt(runPatrolDate);
   runRefunded = false;
   activeRunToken = null;
   const tokenSeq = ++activeRunTokenSeq;
   if (!runIsTraining && !runIsFirstFlight && !runIsUnranked && !PREVIEW_ACTIVE && api.online) {
-    void api.requestRunToken().then((tok) => {
+    void api.requestRunToken(undefined, runIsDaily && !isArchiveRun() ? runPatrolDate : undefined).then((tok) => {
       if (activeRunTokenSeq === tokenSeq) activeRunToken = tok;
     });
   }
@@ -2132,7 +2145,7 @@ function startRun(): void {
   // Ground never see an override (see mutators.ts). todaysMutators() folds
   // in the ?mutator= preview override, if one's active.
   if (runIsDaily) {
-    setActiveMutators(todaysMutators(), currentPatrolDateStr());
+    setActiveMutators(todaysMutators(runPatrolDate), runPatrolDate);
   } else {
     clearActiveMutators();
   }
@@ -2143,7 +2156,7 @@ function startRun(): void {
   const grace = runIsDaily || runIsTraining ? 0 : clamp01(1 - loadRunCount() / 3);
   // Switch rules resolve once, from the run's patrol date (archive and
   // rehearsal dates included), so a board never mixes rules.
-  const rules = resolveRunRules(currentPatrolDateStr(), {
+  const rules = resolveRunRules(runPatrolDate, {
     daily: runIsDaily,
     training: runIsTraining,
     gameMode: runGameMode,
@@ -2161,7 +2174,6 @@ function startRun(): void {
     rules,
   );
   world.clipView = { w: canvas.clientWidth, h: canvas.clientHeight };
-  const runPatrolDate = currentPatrolDateStr();
   orders.onRunStart({
     patrolDate: runPatrolDate,
     daily: runIsDaily,
@@ -2387,7 +2399,7 @@ function snapshotClipSidecar(): void {
     daily: runIsDaily,
     gameMode: runGameMode,
     powers: clipPowerLog.slice(),
-    now: PREVIEW_ACTIVE ? previewDailyDate() : undefined,
+    now: PREVIEW_ACTIVE ? previewDailyDate() : runIsDaily ? new Date(`${runPatrolDate}T20:00:00Z`) : undefined,
   };
   lastClipSidecar = buildClipSidecar(input);
   lastClipBasename = clipSidecarBasename(input);
@@ -2426,7 +2438,7 @@ function onGameOver(): void {
   // touches the run count or personal bests.
   const recordLocal = shouldRecordLocalBest(world.rules, PREVIEW_ACTIVE) && !runIsUnranked;
   // Same for an archive run: it spent nothing, so today's count stays put.
-  if (runRefunded && recordLocal && !isArchiveRun()) refundDailyAttempt();
+  if (runRefunded && recordLocal && !isArchiveRun()) refundDailyAttempt(runPatrolDate);
   if (recordLocal) bumpRunCount(); // new-pilot grace fades out with completed runs
   prevBestScore = bestScore;
   lastRunWasBest = recordLocal && world.score > bestScore;
@@ -2443,6 +2455,8 @@ function onGameOver(): void {
 }
 
 async function emitNativePlayGameOver(medal: string | null): Promise<void> {
+  // read before any await: a practice run must never carry the last ranked run's share
+  const unranked = runIsUnranked;
   if (lastClipReady) {
     await lastClipReady.catch(() => {});
     lastClipReady = null;
@@ -2462,7 +2476,7 @@ async function emitNativePlayGameOver(medal: string | null): Promise<void> {
       reader.readAsDataURL(lastClipBlob as Blob);
     });
   }
-  if (runIsDaily && lastRunShare && !runRefunded) {
+  if (runIsDaily && lastRunShare && !runRefunded && !unranked) {
     const stats = {
       dayNumber: lastRunShare.dayNumber,
       score: lastRunShare.score,
@@ -2506,6 +2520,7 @@ async function emitNativePlayGameOver(medal: string | null): Promise<void> {
     clipBasename: lastClipBasename,
     clipSidecar: lastClipSidecar ? JSON.stringify(lastClipSidecar) : null,
     clipExt: lastClipBlob ? clipExtension(lastClipBlob) : null,
+    unranked,
   });
 }
 
@@ -2527,20 +2542,20 @@ function showGameOverUi(): void {
     return;
   }
   const cappedDaily = DAILY_ONLY && runIsDaily;
-  const mutatorsToday = cappedDaily ? todaysMutators() : [];
-  const runPatrolDate = currentPatrolDateStr();
-  const archiveDate = archivePatrolDate();
+  const mutatorsToday = cappedDaily ? getActiveMutators() : [];
   const archive = isArchiveRun();
-  // a refunded, preview, or unranked practice run never updates today's
+  // launched live, finished after its patrol closed: it still belongs to its own day
+  const closed = cappedDaily && !archive && !PREVIEW_ACTIVE && runPatrolDate !== patrolDateStr();
+  // a refunded, preview, or unranked practice run never updates its day's
   // best-of-day entry, medal record, or daily board submission. An archive run
   // files on its own date's board and never touches today's entry either.
   const countsToday = cappedDaily && !PREVIEW_ACTIVE && !runIsUnranked && !runRefunded && !archive;
-  const runAttempt = Math.max(1, loadDailyAttempts().used);
+  const runAttempt = Math.max(1, loadDailyDay(runPatrolDate).used);
   let runShare: RunShare | null = null;
   let dailyMedal: { tier: import("./medals").MedalTier | null; hint: string | null } | undefined;
   let resultThresholds: import("./medals").MedalThresholds | undefined;
   // best-of-day before this run lands, for the review prompt's "first medal / upgrade" test
-  const dayBestBefore = cappedDaily && !PREVIEW_ACTIVE && !runIsUnranked && !archive ? dailyBestScoreToday() : 0;
+  const dayBestBefore = cappedDaily && !PREVIEW_ACTIVE && !runIsUnranked && !archive ? (loadDailyDay(runPatrolDate).best?.score ?? 0) : 0;
   if (cappedDaily && !runRefunded && !runIsUnranked) {
     if (countsToday) {
       // remember the run for the share card (rank arrives with the submit)
@@ -2549,7 +2564,7 @@ function showGameOverUi(): void {
         time: world.time,
         maxMultiplier: world.maxMultiplier,
         rank: null,
-      });
+      }, runPatrolDate);
     }
     // best-of-day medal (score): the real day's running best, or (preview,
     // archive) this run's own score against that patrol's thresholds.
@@ -2557,16 +2572,16 @@ function showGameOverUi(): void {
       const thresholds = medalThresholdsFor(mutatorsToday, runPatrolDate, PREVIEW_FLAGS);
       resultThresholds = thresholds;
       const scoreNow = Math.floor(world.score);
-      const bestScoreToday = PREVIEW_ACTIVE || archive ? scoreNow : dailyBestScoreToday();
+      const bestScoreToday = PREVIEW_ACTIVE || archive ? scoreNow : (loadDailyDay(runPatrolDate).best?.score ?? 0);
       const medalTier = medalForScore(bestScoreToday, thresholds);
       dailyMedal = {
         tier: medalTier,
-        // an archive run has no board to chase here and no "today" to beat
-        hint: archive
-          ? nextMedalHint(scoreNow, thresholds)
+        // an archive or closed patrol has no board to chase here and no "today" to beat
+        hint: archive || closed
+          ? nextMedalHint(bestScoreToday, thresholds)
           : goalLine(scoreNow, thresholds, rivalsOn(runPatrolDate), bestScoreToday),
       };
-      if (!medalTier && !archive) {
+      if (!medalTier && !archive && !closed) {
         void loadRivalsOn(runPatrolDate).then((board) => {
           if (finishedRun !== finished) return;
           ui.setGameOverGoalLine(goalLine(scoreNow, thresholds, board, bestScoreToday));
@@ -2574,12 +2589,12 @@ function showGameOverUi(): void {
       }
     }
     runShare = lastRunShare = {
-      dayNumber: archiveDate ? dailyNumber(new Date(`${archiveDate}T12:00:00Z`)) : dailyNumber(),
+      dayNumber: PREVIEW_ACTIVE ? dailyNumber() : dailyNumber(new Date(`${runPatrolDate}T20:00:00Z`)),
       score: Math.floor(world.score),
       time: world.time,
       maxMultiplier: world.maxMultiplier,
       rank: null,
-      attempt: archive ? null : PREVIEW_ACTIVE ? 1 : loadDailyAttempts().used,
+      attempt: archive ? null : PREVIEW_ACTIVE ? 1 : loadDailyDay(runPatrolDate).used,
       mutatorNames: mutatorsToday.length > 0 ? mutatorsToday.map((m) => m.name) : undefined,
       medal: dailyMedal?.tier,
       preview: PREVIEW_ACTIVE,
@@ -2591,15 +2606,14 @@ function showGameOverUi(): void {
   }
   const finished: FinishedRun = {
     daily: runIsDaily,
-    archiveDate,
     countsToday,
-    day: patrolDateStr(),
+    day: runPatrolDate,
     score: Math.floor(world.score),
     time: world.time,
     maxMultiplier: world.maxMultiplier,
     attempt: runAttempt,
-    dayOwner: countsToday ? loadDailyAttempts().owner : undefined,
-    dayBest: countsToday ? dailyBestScoreToday() : 0,
+    dayOwner: countsToday ? loadDailyDay(runPatrolDate).owner : undefined,
+    dayBest: countsToday ? (loadDailyDay(runPatrolDate).best?.score ?? 0) : 0,
     share: runShare,
   };
   finishedRun = finished;
@@ -2609,7 +2623,7 @@ function showGameOverUi(): void {
   const resultFlags = clientFlagsSnapshot(PREVIEW_FLAGS).result;
   // ui.challenge: win/lose line against the arrival link (null when off, preview, archive, unranked or refunded)
   const challengeResult =
-    cappedDaily && !runRefunded && !runIsUnranked ? challengeResultFor(finished.score, !api.signedIn) : null;
+    cappedDaily && !runRefunded && !runIsUnranked && !closed ? challengeResultFor(finished.score, !api.signedIn) : null;
   if (challengeResult && challengeTarget) {
     fireChallengeEvent(challengeTarget.code, challengeResult.outcome);
     refreshChallengeTarget();
@@ -2642,6 +2656,7 @@ function showGameOverUi(): void {
     daily: runIsDaily,
     gameMode: runGameMode,
     touchDevice: isTouchDevice(),
+    // what the next launch can use: today's budget, also after a run that crossed midnight.
     // a preview or archive run's retry never draws from the real budget
     attemptsLeft:
       cappedDaily && !PREVIEW_ACTIVE && !archive && !runIsUnranked && !unlimitedDailyRuns()
@@ -2661,13 +2676,13 @@ function showGameOverUi(): void {
     clipReady: lastClipBlob !== null || sessionRecording !== null,
     clipCapped: lastClipCapped,
     clipInbox: api.clipInbox,
-    patrolDate: archiveDate ?? undefined,
+    patrolDate: runIsDaily && !PREVIEW_ACTIVE ? runPatrolDate : undefined,
     showGoldPatrolCta: shouldShowGoldPatrolOnResult({
       isGold: gold,
       offerAvailable: IS_NATIVE_PLAY || goldOfferAvailable(),
       cappedDaily,
       isArchive: archive,
-      dailyAttemptsUsed: loadDailyAttempts().used,
+      dailyAttemptsUsed: (archive ? loadDailyAttempts() : loadDailyDay(runPatrolDate)).used,
     }),
     showAnalyticsLink: (IS_NATIVE_PLAY || isShellHost()) && gold,
   });
@@ -2711,10 +2726,12 @@ function renderRankResult(r: SubmitResult, run: FinishedRun): void {
   // daily-only site: the submit response carries the rank for the share card. An
   // archive rank belongs to another day's board, so it never reaches today's state.
   if (DAILY_ONLY && run.countsToday && r.dailyRank) {
-    if (run.share) run.share.rank = r.dailyRank;
-    // A late rank is stored only while it still describes today's best: same patrol
-    // day, and no better run recorded since.
-    const local = loadDailyAttempts();
+    const closed = run.day !== patrolDateStr();
+    // the share line reads "#N today", so a closed patrol leaves it out
+    if (run.share && !closed) run.share.rank = r.dailyRank;
+    // A late rank is stored only while it still describes its own day's best: no
+    // better run recorded since.
+    const local = loadDailyDay(run.day);
     if (run === latestDailyResult && run.day === local.date && run.dayOwner === local.owner &&
         (local.best?.score ?? 0) === run.dayBest) {
       recordDailyResult({
@@ -2723,12 +2740,15 @@ function renderRankResult(r: SubmitResult, run: FinishedRun): void {
         maxMultiplier: run.maxMultiplier,
         rank: r.dailyRank,
         attempt: run.attempt,
-      });
+      }, run.day);
     }
     // ui.challenge: the score is on the board, so a link can be minted now (cached for share).
     // The send-back button is held disabled until the mint settles (capped at 3 s, then the
     // plain share), so a tap cannot go out without the link. The share never awaits in its handler.
-    if (challengeAllowed() && !onScreen) {
+    // A link always points at today's board, so a closed patrol mints none.
+    if (closed) {
+      // nothing to send back
+    } else if (challengeAllowed() && !onScreen) {
       void prefetchChallengeMint(true);
     } else if (challengeAllowed()) {
       const score = run.score;
@@ -2754,7 +2774,7 @@ function renderRankResult(r: SubmitResult, run: FinishedRun): void {
       callsign: api.user?.callsign ?? "You",
       country: api.user?.country ?? "",
       runScore: run.score,
-      archiveDate: run.archiveDate,
+      archiveDate: run.daily ? run.day : null,
     }),
   );
   const earned = (r.newBadges ?? [])
@@ -2763,6 +2783,9 @@ function renderRankResult(r: SubmitResult, run: FinishedRun): void {
   ui.showEarnedBadges(earned);
   ui.setGameOverOrders(r.orders);
 }
+
+/** Refusals that mean the run's own patrol is over (PREMIUM_REQUIRED: a server without daily.lateFinish). */
+const PATROL_CLOSED_CODES = new Set(["PATROL_EXPIRED", "RUN_TOKEN_EXPIRED", "PREMIUM_REQUIRED"]);
 
 /** Push the finished run to the leaderboards and show the resulting ranks. */
 function submitRun(finished: FinishedRun): void {
@@ -2780,7 +2803,9 @@ function submitRun(finished: FinishedRun): void {
     gameMode: runGameMode,
     platform: isTouchDevice() ? "touch" : "desktop",
     daily: (runIsDaily && !runRefunded) || undefined,
-    dailyDate: runIsDaily ? (NATIVE_PATROL_DATE ?? webArchiveDate ?? undefined) : undefined,
+    // always named, so a finish after midnight can never land on the next day's board
+    dailyDate: runIsDaily ? runPatrolDate : undefined,
+    liveLaunch: (runIsDaily && !runRefunded && !isArchiveRun()) || undefined,
     ruleset: rulesetStamp(world.rules),
     // Reporting only: which mutators this bundle flew (the admin day report
     // counts old-bundle runs on an overlay day). Never read for scoring.
@@ -2795,8 +2820,18 @@ function submitRun(finished: FinishedRun): void {
     void api.logRun({ ...run, daily: true, ranked: false }).catch(() => {});
     return;
   }
+  /** The server has no board left for this run: say so, and never offer a retry. */
+  const patrolClosed = (e: unknown): boolean =>
+    run.liveLaunch === true && e instanceof ApiError && !!e.code && PATROL_CLOSED_CODES.has(e.code);
   if (!api.signedIn) {
     void api.logRun(run).catch(() => {}); // analytics only, fire-and-forget
+    // past midnight a guest can only be filed with launch proof and the switch on: without
+    // them, do not ask for a name the score cannot use
+    const closed = run.liveLaunch === true && finished.day !== patrolDateStr();
+    if (closed && (!run.runToken || !dailyLateFinishOn())) {
+      ui.showGameOverPatrolClosed(finished.day);
+      return;
+    }
     const guestHandlers = {
       onSave: async (name: string) => {
         // skip signup on a retry where the account was created but the score
@@ -2822,15 +2857,23 @@ function submitRun(finished: FinishedRun): void {
         // shell: the guest session now exists, hand it to the Keychain before anything else can fail
         if (isShellHost()) shellSignedOutPosted = false;
         if (isShellHost()) exportNativeSession();
-        renderRankResult(await api.submitScore(run), finished);
+        let filed: SubmitResult;
+        try {
+          filed = await api.submitScore(run);
+        } catch (e) {
+          if (!patrolClosed(e)) throw e;
+          if (finishedRun === finished) ui.showGameOverPatrolClosed(finished.day);
+          return;
+        }
+        renderRankResult(filed, finished);
         // the name matched this device's existing guest pilot: scores merge
         if (reusedName && finishedRun === finished) ui.appendGameOverRankNote(`Welcome back, “${name.trim()}”: this run counts for your existing pilot.`);
       },
       onSignIn: () => community.showAuth(showGameOverUi),
       provisionalRankLine: null as string | null,
     };
-    if (runIsDaily && !runRefunded) {
-      void loadRivalsOn(currentPatrolDateStr())
+    if (runIsDaily && !runRefunded && !closed) {
+      void loadRivalsOn(runPatrolDate)
         .then((board) => {
           if (finishedRun !== finished) return;
           guestHandlers.provisionalRankLine = guestRankLine({
@@ -2854,8 +2897,10 @@ function submitRun(finished: FinishedRun): void {
     api
       .submitScore(run)
       .then((r) => renderRankResult(r, finished))
-      .catch(() => {
-        if (finishedRun === finished) ui.showGameOverSubmitError(trySubmit);
+      .catch((e) => {
+        if (finishedRun !== finished) return;
+        if (patrolClosed(e)) ui.showGameOverPatrolClosed(finished.day);
+        else ui.showGameOverSubmitError(trySubmit);
       });
   };
   trySubmit();
@@ -3504,7 +3549,7 @@ void apiInit.then(async () => {
       postNativeLeave();
       return;
     }
-    beginLaunch(!training, "classic", training);
+    beginLaunch(!training, "classic", training, parseNativeUnranked(location.search));
     return;
   }
   if (PHONE_LANDING) return;

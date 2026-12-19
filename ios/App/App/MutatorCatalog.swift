@@ -28,11 +28,13 @@ struct OverlaySwitchRow: Decodable {
     }
 }
 
-/// Only the `mutators.overlay` rows out of `/api/config`. Lenient on purpose: any
-/// shape problem yields no rows (= the bundled legacy labels), never a throw, and it
-/// is a separate type so `AppConfig` (sign-in) never depends on the features block.
+/// Only the `mutators.overlay` and `daily.fairness` rows out of `/api/config`. Lenient on
+/// purpose: any shape problem yields no rows (= the bundled legacy labels), never a throw,
+/// and it is a separate type so `AppConfig` (sign-in) never depends on the features block.
 struct OverlayConfig: Decodable {
     var rows: [OverlaySwitchRow]
+    /// Nil = not readable (rules unknown). Empty = the switch was never written (off).
+    var fairnessRows: [DailyFairnessRow]?
 
     private enum CodingKeys: String, CodingKey { case features }
     private enum FeatureKeys: String, CodingKey { case flags }
@@ -42,17 +44,23 @@ struct OverlayConfig: Decodable {
         init?(stringValue: String) { self.stringValue = stringValue }
         init?(intValue: Int) { return nil }
     }
-    private struct Versions: Decodable { var versions: [OverlaySwitchRow] }
+    private struct Versions<Row: Decodable>: Decodable { var versions: [Row] }
 
     init(from decoder: Decoder) throws {
         rows = []
         let c = try decoder.container(keyedBy: CodingKeys.self)
         guard let f = try? c.nestedContainer(keyedBy: FeatureKeys.self, forKey: .features),
-              let flags = try? f.nestedContainer(keyedBy: FlagKey.self, forKey: .flags),
-              let key = FlagKey(stringValue: "mutators.overlay"),
-              let v = try? flags.decode(Versions.self, forKey: key)
+              let flags = try? f.nestedContainer(keyedBy: FlagKey.self, forKey: .flags)
         else { return }
-        rows = v.versions
+        if let key = FlagKey(stringValue: "daily.fairness") {
+            fairnessRows = flags.contains(key)
+                ? (try? flags.decode(Versions<DailyFairnessRow>.self, forKey: key))?.versions
+                : []
+        }
+        if let key = FlagKey(stringValue: "mutators.overlay"),
+           let v = try? flags.decode(Versions<OverlaySwitchRow>.self, forKey: key) {
+            rows = v.versions
+        }
     }
 }
 

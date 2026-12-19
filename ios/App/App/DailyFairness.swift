@@ -1,0 +1,102 @@
+import Foundation
+
+/// One `daily.fairness` switch row from `/api/config`. Booleans count only when they
+/// are literally true, as on the web (`=== true`).
+struct DailyFairnessRow: Decodable {
+    var id: Int
+    var from: String
+    var enabled: Bool
+    var rankedAttempts: Double?
+    var unrankedAfterCap: Bool
+    var enforceForGold: Bool
+
+    private enum CodingKeys: String, CodingKey { case id, from, enabled, params }
+    private enum ParamKeys: String, CodingKey { case rankedAttempts, unrankedAfterCap, enforceForGold }
+
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        id = try c.decode(Int.self, forKey: .id)
+        from = try c.decode(String.self, forKey: .from)
+        enabled = try c.decode(Bool.self, forKey: .enabled)
+        let p = try c.nestedContainer(keyedBy: ParamKeys.self, forKey: .params)
+        rankedAttempts = try? p.decode(Double.self, forKey: .rankedAttempts)
+        unrankedAfterCap = (try? p.decode(Bool.self, forKey: .unrankedAfterCap)) ?? false
+        enforceForGold = (try? p.decode(Bool.self, forKey: .enforceForGold)) ?? false
+    }
+}
+
+/// Today's filed Daily runs as the server counts them (`/api/me` `dailyToday`).
+struct ServerDailyAttempts: Codable {
+    var date: String?
+    var used: Int?
+}
+
+/// What Home may offer for today's patrol.
+enum DailyOffer: String {
+    case ranked
+    case practice
+    case locked
+}
+
+/// Ranked runs a pilot gets today. `unknown` = Gold before `/api/config` answered: the
+/// launch stays open (the game decides), but Home promises nothing.
+enum RankedAllowance: Equatable {
+    case capped(Int)
+    case unlimited
+    case unknown
+}
+
+/// The active `daily.fairness` rules for a patrol date. Same rules as `todayFairness`,
+/// `rankedDailyCap`, `unlimitedDailyRuns` and `unrankedDailyUnlocked` in src/main.ts
+/// (pinned by scripts/test-native-practice.ts). Only decides what Home shows: the game
+/// page checks again before every launch.
+struct DailyFairness {
+    static let defaultCap = 3
+
+    var cap: Int
+    var unrankedAfterCap: Bool
+    var enforceForGold: Bool
+
+    /// Newest row on or before the date (ties: higher id). Nil = switch off or no row.
+    static func resolve(_ rows: [DailyFairnessRow]?, date: String) -> DailyFairness? {
+        let live = (rows ?? []).filter { $0.from <= date }
+        guard let row = live.max(by: { ($0.from, $0.id) < ($1.from, $1.id) }), row.enabled else { return nil }
+        let raw = row.rankedAttempts ?? Double(defaultCap)
+        return DailyFairness(
+            cap: Int(min(10, max(3, raw.rounded(.down)))),
+            unrankedAfterCap: row.unrankedAfterCap,
+            enforceForGold: row.enforceForGold
+        )
+    }
+
+    static func allowance(_ rows: [DailyFairnessRow]?, date: String, gold: Bool) -> RankedAllowance {
+        let rules = resolve(rows, date: date)
+        if gold {
+            if rows == nil { return .unknown }
+            if rules?.enforceForGold != true { return .unlimited }
+        }
+        return .capped(rules?.cap ?? defaultCap)
+    }
+
+    static func offer(_ rows: [DailyFairnessRow]?, date: String, gold: Bool, used: Int) -> DailyOffer {
+        guard case .capped(let cap) = allowance(rows, date: date, gold: gold), used >= cap else { return .ranked }
+        return resolve(rows, date: date)?.unrankedAfterCap == true ? .practice : .locked
+    }
+
+    /// Attempts used today: the higher of this phone and the server, so a restored or
+    /// second device is right before the first launch. A count left by another pilot
+    /// (`owner`) is ignored, like `syncDailyAttemptsFromServer` in src/save.ts.
+    static func used(
+        local: Int,
+        owner: String?,
+        server: ServerDailyAttempts?,
+        callsign: String?,
+        date: String
+    ) -> Int {
+        guard let server, server.date == date else { return local }
+        let filed = max(0, server.used ?? 0)
+        let pilot = callsign?.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        if let owner, let pilot, !pilot.isEmpty, owner != pilot { return filed }
+        return max(local, filed)
+    }
+}

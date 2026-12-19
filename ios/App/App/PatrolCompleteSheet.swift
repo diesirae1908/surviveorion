@@ -2,6 +2,9 @@ import SwiftUI
 
 /// Chamfered PATROL COMPLETE overlay. Same copy as the website modal.
 struct PatrolCompleteSheet: View {
+    /// Gold has unlimited ranked runs today (`daily.fairness` known off).
+    var unlimitedDaily: Bool
+    var practiceOpen: Bool
     var onDismiss: () -> Void
     var onGoldPatrol: () -> Void
 
@@ -15,10 +18,14 @@ struct PatrolCompleteSheet: View {
                     .foregroundStyle(OrionColor.goldGradient)
                     .multilineTextAlignment(.center)
                 VStack(spacing: 10) {
-                    Text("Zero attempts remain. See you tomorrow, pilot.")
+                    Text(practiceOpen
+                         ? "All ranked attempts flown. Unranked practice is open now."
+                         : "Zero attempts remain. See you tomorrow, pilot.")
                         .font(OrionFont.body(16))
                         .foregroundStyle(OrionColor.starlight)
-                    Text("Gold Patrol: unlimited Daily runs, plus every past patrol.")
+                    Text(unlimitedDaily
+                         ? "Gold Patrol: unlimited Daily runs, plus every past patrol."
+                         : "Gold Patrol: every past patrol, plus your full history.")
                         .font(OrionFont.body(16))
                         .foregroundStyle(OrionColor.bronze)
                 }

@@ -20,7 +20,9 @@ enum PremiumContext: String, Identifiable {
         }
     }
 
-    var subhead: String {
+    /// `unlimitedDaily`: Gold has unlimited ranked runs today (`daily.fairness` known off).
+    func subhead(unlimitedDaily: Bool) -> String {
+        if !unlimitedDaily && self != .analytics { return "Every past patrol, plus your full history." }
         switch self {
         case .calendar: return "Unlimited Daily runs today, plus every past patrol."
         case .analytics: return "See your whole record, not just today."
@@ -33,13 +35,18 @@ enum PremiumContext: String, Identifiable {
 struct PlayLaunch: Identifiable, Equatable {
     var mode: PlayMode
     var date: String? = nil
+    /// Practice on today's patrol after the ranked cap. The game page refuses it when not
+    /// eligible; it never turns into a ranked run.
+    var unranked = false
 
-    var id: String { "\(mode.rawValue)-\(date ?? "today")" }
+    var id: String { "\(mode.rawValue)-\(date ?? "today")\(unranked ? "-unranked" : "")" }
 }
 
 @MainActor
 final class AppModel: ObservableObject {
-    @Published var callsign: String?
+    @Published var callsign: String? {
+        didSet { if callsign != oldValue { serverDaily = nil } }
+    }
     @Published var board: DailyBoard?
     @Published var online = true
     @Published var attemptsLeft = 3
@@ -79,6 +86,10 @@ final class AppModel: ObservableObject {
     @Published var store = StoreKitManager()
     /// Bumped when the `mutators.overlay` rows arrive so views re-read `MutatorCatalog`.
     @Published var mutatorEpoch = 0
+    /// `daily.fairness` rows from `/api/config`; nil until it answered.
+    @Published private(set) var fairnessRows: [DailyFairnessRow]?
+    /// Today's count for the signed-in pilot, from `/api/me`.
+    private var serverDaily: ServerDailyAttempts?
 
     init() {
         PreferencesStore.resetPreviewTierToCrew()
@@ -118,6 +129,36 @@ final class AppModel: ObservableObject {
     var isPremium: Bool { tier == .premium || tier == .admin }
     var isAdmin: Bool { tier == .admin }
 
+    var rankedAllowance: RankedAllowance {
+        DailyFairness.allowance(fairnessRows, date: PatrolDate.dateString(), gold: isPremium)
+    }
+    /// True only when the switch is known to leave Gold uncapped: gates every "unlimited" line.
+    var goldRankedUnlimited: Bool {
+        DailyFairness.allowance(fairnessRows, date: PatrolDate.dateString(), gold: true) == .unlimited
+    }
+    /// What today's launch button offers right now, read from the stored count.
+    var dailyOffer: DailyOffer {
+        DailyFairness.offer(fairnessRows, date: PatrolDate.dateString(), gold: isPremium, used: attemptsUsed)
+    }
+    var practiceOpen: Bool { dailyOffer == .practice }
+
+    private var attemptsUsed: Int {
+        #if DEBUG
+        if ProcessInfo.processInfo.arguments.contains("-QAPatrolComplete") { return 10 }
+        #endif
+        let today = PatrolDate.dateString()
+        let local = PreferencesStore.loadAttempts(today: today)
+        return DailyFairness.used(
+            local: local.used, owner: local.owner, server: serverDaily, callsign: callsign, date: today
+        )
+    }
+
+    /// Recomputes `attemptsLeft` for the current patrol day, rules and pilot.
+    func syncAttempts() {
+        let cap = DailyFairness.resolve(fairnessRows, date: PatrolDate.dateString())?.cap ?? DailyFairness.defaultCap
+        attemptsLeft = max(0, cap - attemptsUsed)
+    }
+
     func cyclePreviewTier() {
         guard isRealCrew else { return }
         switch previewOverride {
@@ -131,7 +172,7 @@ final class AppModel: ObservableObject {
     private var overlayTask: Task<Void, Never>?
     private var overlayGeneration = 0
 
-    /// Overlay Daily Mutator labels follow the `mutators.overlay` switch (same
+    /// Overlay Daily Mutator labels and the ranked cap follow their switches (same
     /// /api/config the web canvas reads). Fire and forget so the board never waits
     /// on it. A failed, slow or superseded fetch leaves the current rows (bundled
     /// legacy labels at first) in place; only the newest refresh may apply.
@@ -144,18 +185,17 @@ final class AppModel: ObservableObject {
             guard let self, !Task.isCancelled, generation == self.overlayGeneration else { return }
             MutatorCatalog.overlayRows = cfg.rows
             self.mutatorEpoch += 1
+            if let rows = cfg.fairnessRows { self.fairnessRows = rows }
+            self.syncAttempts()
         }
     }
 
     func refresh() async {
-        attemptsLeft = PreferencesStore.attemptsLeft()
+        syncAttempts()
         isSignedIn = KeychainStore.token != nil
         #if DEBUG
         if ProcessInfo.processInfo.arguments.contains("-QAPremium") {
             qaPremium = true
-        }
-        if ProcessInfo.processInfo.arguments.contains("-QAPatrolComplete") {
-            attemptsLeft = 0
         }
         #endif
         refreshOverlayLabels()
@@ -167,6 +207,8 @@ final class AppModel: ObservableObject {
                 do {
                     let me = try await APIClient.shared.me()
                     callsign = me.user.callsign
+                    serverDaily = me.dailyToday
+                    syncAttempts()
                     isSignedIn = true
                     pendingFriends = me.pendingFriends ?? 0
                     clipInbox = me.clipInbox ?? false
@@ -305,7 +347,7 @@ final class AppModel: ObservableObject {
         if let token, !token.isEmpty { KeychainStore.token = token }
         if let guestSecret, !guestSecret.isEmpty { KeychainStore.guestSecret = guestSecret }
         PreferencesStore.applyWebAttemptsJSON(dailyAttempts)
-        attemptsLeft = PreferencesStore.attemptsLeft()
+        syncAttempts()
         isSignedIn = KeychainStore.token != nil
         if KeychainStore.token != previous {
             // Account changed under us: never keep the old account's purchase token.

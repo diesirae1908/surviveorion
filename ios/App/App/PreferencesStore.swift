@@ -37,6 +37,9 @@ enum PreferencesStore {
         var date: String
         var used: Int
         var best: Best?
+        /// Pilot this count belongs to (written by the web). Dropping it here made the next
+        /// page load treat another pilot's attempts as this pilot's own.
+        var owner: String?
         struct Best: Codable {
             var score: Int
             var time: Double
@@ -60,10 +63,6 @@ enum PreferencesStore {
         if let data = try? JSONEncoder().encode(state) {
             defaults.set(data, forKey: attemptsKey)
         }
-    }
-
-    static func attemptsLeft(today: String = PatrolDate.dateString()) -> Int {
-        max(0, 3 - loadAttempts(today: today).used)
     }
 
     static var recordRuns: Bool {

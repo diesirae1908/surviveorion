@@ -57,6 +57,8 @@ struct MeResponse: Codable {
     var premiumSource: String?
     /// Stable per-account UUID the server expects on StoreKit purchases (`.appAccountToken`).
     var appAccountToken: String?
+    /// Server count of today's filed Daily runs (absent on older servers).
+    var dailyToday: ServerDailyAttempts?
 }
 
 struct BillingPortalResponse: Codable {
@@ -175,7 +177,7 @@ actor APIClient {
         try await request("GET", "/api/config")
     }
 
-    /// The same `/api/config` response, read for the `mutators.overlay` switch rows only.
+    /// The same `/api/config` response, read for its switch rows only (see `OverlayConfig`).
     func overlayConfig() async throws -> OverlayConfig {
         try await request("GET", "/api/config")
     }

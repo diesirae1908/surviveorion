@@ -654,7 +654,7 @@ export class Api {
    * Request a server-signed run token asynchronously at run launch. Never
    * throws and never blocks launch; returns null offline or when unconfigured.
    */
-  async requestRunToken(deviceHash?: string | null): Promise<string | null> {
+  async requestRunToken(deviceHash?: string | null, liveDaily?: string): Promise<string | null> {
     if (!this.online) return null;
     try {
       const raw = deviceHash ?? loadDeviceId();
@@ -669,7 +669,9 @@ export class Api {
       const res = await fetch(`${apiBase()}/api/run-token`, {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify(body),
+        // liveDaily: this launch is today's ranked Daily (never an archive pick). The
+        // server signs it only when it agrees on the date (see daily.lateFinish).
+        body: JSON.stringify(liveDaily ? { ...body, liveDaily } : body),
       });
       if (!res.ok) return null;
       const r = (await res.json().catch(() => ({}))) as { token?: unknown };
@@ -690,8 +692,10 @@ export class Api {
     platform: string;
     /** true for Daily Patrol runs (server files on `dailyDate` or today). */
     daily?: boolean;
-    /** Past-day / rehearsal Daily (server gates: premium for past, admin for future). */
+    /** Patrol date the run was flown on (server gates: premium for past, admin for future). */
     dailyDate?: string;
+    /** Launched as that day's ranked Daily, not picked from the archive. Never grants anything by itself. */
+    liveLaunch?: boolean;
     /** Switch set the run was flown under ("base" or overdrive@id#hash). */
     ruleset?: string;
     /** Mutator ids this bundle flew ("a" or "a,b"). Reporting only; older servers ignore it. */

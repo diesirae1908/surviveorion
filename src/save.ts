@@ -330,6 +330,33 @@ export function loadDailyAttempts(): DailyAttempts {
   }
 }
 
+/**
+ * One patrol day's local state: today's entry, or the history record of an earlier
+ * day. A run that crosses midnight keeps writing to the day it launched on.
+ */
+export function loadDailyDay(date: string): DailyAttempts {
+  const today = loadDailyAttempts(); // also archives a day that just ended
+  if (today.date === date) return today;
+  const past = loadDailyHistoryRaw().find((d) => d.date === date);
+  return { date, used: past?.attemptsUsed ?? 0, best: past?.best ?? null };
+}
+
+function saveDailyDay(state: DailyAttempts): void {
+  if (state.date === patrolDayString()) {
+    saveDailyAttempts(state);
+    return;
+  }
+  archiveDailyDay(state);
+  // Until the new day writes its own entry, the live slot still holds the day that
+  // ended and every read archives it again: keep the two in step.
+  try {
+    const slot = JSON.parse(localStorage.getItem(DAILY_ATTEMPTS_KEY) ?? "null") as Partial<DailyAttempts> | null;
+    if (slot?.date === state.date) saveDailyAttempts(state);
+  } catch {
+    // unreadable slot: the history record above is enough
+  }
+}
+
 function saveDailyAttempts(state: DailyAttempts): void {
   localStorage.setItem(DAILY_ATTEMPTS_KEY, JSON.stringify(state));
 }
@@ -409,18 +436,18 @@ export function syncDailyAttemptsFromServer(
 }
 
 /** Consume one attempt (called when a daily run actually starts). */
-export function useDailyAttempt(): DailyAttempts {
-  const state = loadDailyAttempts();
+export function useDailyAttempt(date = patrolDayString()): DailyAttempts {
+  const state = loadDailyDay(date);
   state.used += 1;
-  saveDailyAttempts(state);
+  saveDailyDay(state);
   return state;
 }
 
-/** Return an attempt (death inside the free-death window — the run is free). */
-export function refundDailyAttempt(): void {
-  const state = loadDailyAttempts();
+/** Return an attempt (death inside the free-death window: the run is free) to the day it was spent on. */
+export function refundDailyAttempt(date = patrolDayString()): void {
+  const state = loadDailyDay(date);
   state.used = Math.max(0, state.used - 1);
-  saveDailyAttempts(state);
+  saveDailyDay(state);
 }
 
 // Patrol Complete popup: once per Pacific patrol day, the first time
@@ -455,13 +482,14 @@ export function consumePatrolCompletePopup(
  */
 export function recordDailyResult(
   result: Omit<DailyBestResult, "attempt"> & { attempt?: number },
+  date = patrolDayString(),
 ): DailyBestResult {
-  const state = loadDailyAttempts();
+  const state = loadDailyDay(date);
   const attempt = result.attempt ?? Math.max(1, state.used);
   const entry: DailyBestResult = { ...result, attempt };
   if (!state.best || entry.score >= state.best.score) {
     state.best = entry;
-    saveDailyAttempts(state);
+    saveDailyDay(state);
     return entry;
   }
   // a better earlier run keeps the share card, but the server's dailyRank
@@ -469,7 +497,7 @@ export function recordDailyResult(
   if (result.rank !== null) {
     state.best.rank = result.rank;
   }
-  saveDailyAttempts(state);
+  saveDailyDay(state);
   return state.best;
 }
 

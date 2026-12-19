@@ -40,14 +40,22 @@ const { patrolDateStr } = await import("../src/patrolDate");
 const { buildShareText, dailyNumber } = await import("../src/share");
 const { shouldRecordLocalBest, shouldSubmit } = await import("../src/flags");
 const { deriveGameOverRank } = await import("../src/ui");
+const { ApiError } = await import("../src/api");
+const { hashString } = await import("../src/math");
+const { getMutatorsForDateStr } = await import("../src/mutators");
 
 const ROOT = path.resolve(new URL(".", import.meta.url).pathname, "..");
 const main = await transformWithOxc(fs.readFileSync(path.join(ROOT, "src/main.ts"), "utf8"), "main.ts");
 const LIFTED = [
   "playArchiveDay", "beginLaunch", "archivePatrolDate", "isArchiveRun", "currentPatrolDateStr", "unrankedDailyUnlocked", "dailyLaunchBlocked",
-  "startRun", "quitToMenu", "onGameOver", "showGameOverUi", "renderRankResult", "submitRun", "shareCurrent",
+  "todaysMutators", "dailySeed", "startRun", "quitToMenu", "onGameOver", "showGameOverUi", "renderRankResult", "submitRun", "shareCurrent",
 ];
-const js = LIFTED.map((name) => {
+const constant = (name: string): string => {
+  const line = main.code.match(new RegExp(`^const ${name} = [\\s\\S]*?;$`, "m"));
+  if (!line) throw new Error(`main.ts no longer has ${name}`);
+  return line[0];
+};
+const js = constant("PATROL_CLOSED_CODES") + "\n" + LIFTED.map((name) => {
   const fn = main.code.match(new RegExp(`^(?:async )?function ${name}\\([\\s\\S]*?^}`, "m"));
   if (!fn) throw new Error(`main.ts no longer has ${name}()`);
   return fn[0];
@@ -58,7 +66,7 @@ type Env = Record<string, any>;
 interface Pending {
   run: any;
   ok: (r: any) => void;
-  fail: () => void;
+  fail: (e?: unknown) => void;
 }
 
 const flush = async (): Promise<void> => {
@@ -77,6 +85,8 @@ function boot(over: Env = {}): { env: Env; pending: Pending[]; ui: Record<string
   });
   const env: Env = {
     ...save, ...medals, ...goal, patrolDateStr, dailyNumber, shouldRecordLocalBest, shouldSubmit, deriveGameOverRank,
+    ApiError, hashString, getMutatorsForDateStr, dailyLateFinishOn: () => env.lateOn, lateOn: false, PREVIEW_MUTATORS: [], PREVIEW_DAY: null,
+    runPatrolDate: patrolDateStr(), seeds: [] as any[], flown: [] as any[], mints: [] as any[], started: [] as any[],
     // run mode: the website's daily-only page
     DAILY_ONLY: true, IS_NATIVE_PLAY: false, NATIVE_ARCHIVE: false, NATIVE_PATROL_DATE: null,
     PREVIEW_ACTIVE: false, PREVIEW_REHEARSAL_DATE: null, PREVIEW_FLAGS: undefined, webArchiveDate: null,
@@ -96,25 +106,24 @@ function boot(over: Env = {}): { env: Env; pending: Pending[]; ui: Record<string
     isGoldPatrol: () => env.gold,
     unlimitedDailyRuns: () => env.gold && !env.fair,
     todayFairness: () => (env.fair ? { unrankedAfterCap: true, enforceForGold: true } : null),
-    rankedDailyCap: () => 3,
+    rankedDailyCap: () => 3, token: null,
     clientFlagsSnapshot: () => ({ result: null, funnel: null }),
     challengeAllowed: () => false, challengeParams: () => null, challengeResultFor: () => null,
     activeChallengeTarget: () => null, paceTargetFor: () => null, prefetchChallengeMint: async () => {},
     challengeShareExtras: () => ({}), noteChallengeShared: noop,
-    // today's patrol rules: one mutator day, rows to chase come from `board`
-    todaysMutators: () => [{ id: "m", name: "Test Mutator" }],
-    getActiveMutators: () => [{ id: "m" }],
+    // the real schedule picks the day's mutators; `flown` keeps what each run was given
+    getActiveMutators: () => env.flown.at(-1)?.mutators ?? [],
     medalThresholdsFor: () => ({ copper: 100, silver: 500, gold: 1000 }),
     rivalsOn: () => [], loadRivalsOn: async () => [],
     resolveRunRules: () => ({ preview: false, overdrive: null }), rulesetStamp: () => "base", ordersParamsFor: () => null,
-    createWorld: newWorld, mutatorViewScale: () => 1, dailySeed: () => 1, clamp01: (n: number) => n,
+    createWorld: newWorld, mutatorViewScale: () => 1, clamp01: (n: number) => n,
     // drawing, sound, recording
     renderer: { viewW: 1, viewH: 1 }, canvas: { clientWidth: 1, clientHeight: 1 },
     input: { tiltActive: false }, settings: {}, audio: quiet(), particles: quiet(), popups: quiet(), pace: quiet(),
-    orders: { onRunStart: noop, runStats: () => null },
+    orders: { onRunStart: (ctx: any) => void env.started.push(ctx), runStats: () => null },
     ui: new Proxy({}, { get: (_t, k: string) => (...a: any[]) => void (calls[k] ??= []).push(a) }),
-    isTouchDevice: () => false, isShellHost: () => false, setPlayChrome: async () => {}, setRunSeed: noop,
-    setActiveMutators: noop, clearActiveMutators: noop, effectiveEffects: () => "lite", closestCallLabel: () => null,
+    isTouchDevice: () => false, isShellHost: () => false, setPlayChrome: async () => {}, setRunSeed: (n: any) => void env.seeds.push(n),
+    setActiveMutators: (mutators: any[], date: string) => void env.flown.push({ mutators, date }), clearActiveMutators: noop, effectiveEffects: () => "lite", closestCallLabel: () => null,
     startRecording: () => null, clipAudioStream: () => null, isIosWebKit: () => false, snapshotClipSidecar: noop,
     traceToPath: () => null, appendDeathPoint: () => null, causeText: () => "", showMenu: noop,
     goldOfferAvailable: () => false, shouldShowGoldPatrolOnResult: () => false, recordReviewCandidate: noop,
@@ -122,9 +131,9 @@ function boot(over: Env = {}): { env: Env; pending: Pending[]; ui: Record<string
     sharePatrol: async (s: any) => (env.shared.push(s), "copied"),
     api: {
       online: true, signedIn: true, isGuest: false, clipInbox: false, user: { callsign: "Pilot", country: "CA" },
-      requestRunToken: async () => null, logRun: async () => ({ ok: true }), dailyLeaderboardCombined: async () => ({}),
+      requestRunToken: async (_d: unknown, live?: string) => (env.mints.push(live), env.token ?? null), logRun: async () => ({ ok: true }), dailyLeaderboardCombined: async () => ({}),
       submitScore: (run: any) =>
-        new Promise((ok, no) => pending.push({ run, ok, fail: () => no(new Error("offline")) })),
+        new Promise((ok, no) => pending.push({ run, ok, fail: (e: unknown = new Error("offline")) => no(e) })),
     },
     ...over,
   };
@@ -190,7 +199,7 @@ for (const time of [14.99, 15]) {
     const sent = t.pending[0]?.run;
     check(
       `archive ${time}s: submission keeps its date and the 15s rule`,
-      sent?.dailyDate === PAST && sent.daily === (time >= 15 ? true : undefined) && sent.score === 800,
+      sent?.dailyDate === PAST && sent.liveLaunch === undefined && sent.daily === (time >= 15 ? true : undefined) && sent.score === 800,
       sent,
     );
     t.pending[0].ok(answer(time >= 15 ? 7 : null));
@@ -282,7 +291,7 @@ await scenario("daily", async () => {
   die(u, 15, 800);
   check("daily 15s counts and becomes today's best", today().used === 3 && today().best.score === 800 && today().best.attempt === 3, today());
   check("daily result shows today's attempts left", last(u, "showGameOver").attemptsLeft === 0);
-  check("daily submits without a date", u.pending[0].run.daily === true && u.pending[0].run.dailyDate === undefined);
+  check("daily submits its own date as a live launch", u.pending[0].run.daily === true && u.pending[0].run.dailyDate === TODAY && u.pending[0].run.liveLaunch === true, u.pending[0].run);
   u.pending[0].ok(answer(1));
   await flush();
   check("daily rank reaches today and the share", today().best.rank === 1 && u.env.lastRunShare.rank === 1, today());
@@ -426,6 +435,166 @@ await scenario("native archive", async () => {
   t.pending[1].ok(answer(7));
   await flush();
   check("archive opened by ?date= leaves today alone on both sides of 15s", same(today(), SEED), today());
+});
+
+// --- Midnight Pacific: a run launched on D and finished on D+1 stays on D. ---
+const NEXT = "2026-12-19";
+const MIDNIGHT = RealDate.parse("2026-12-19T08:00:00Z");
+const history = (date: string): any =>
+  JSON.parse(store.get("orion.dailyHistory") ?? "[]").find((d: any) => d.date === date) ?? null;
+/** Launch `before` seconds ahead of midnight, then land `after` seconds past it. */
+function overMidnight(t: Tab, kind: "daily" | "archive" | "unranked", time: number, score: number, before = 15, after = 15): void {
+  clock = MIDNIGHT - before * 1000;
+  launch(t, kind);
+  clock = MIDNIGHT + after * 1000;
+  die(t, time, score);
+}
+const closedError = (code: string): unknown => new ApiError("closed", 403, code);
+
+for (const gold of [false, true]) {
+  const tier = gold ? "gold" : "free";
+  await scenario(`rollover ${tier}`, async () => {
+    seed({ ...SEED, used: 1 });
+    const t = boot({ gold, token: "tok", challengeAllowed: () => true, prefetchChallengeMint: async () => void t.env.minted++, minted: 0 });
+    overMidnight(t, "daily", 30, 500);
+    const sent = t.pending[0].run;
+    check(`${tier}: the submit names the launch day`, sent.daily === true && sent.dailyDate === TODAY && sent.liveLaunch === true, sent);
+    check(`${tier}: seed, mutators, orders and token claim are the launch day's`,
+      t.env.seeds[0] === hashString(`orion-daily-${TODAY}`) && t.env.flown[0].date === TODAY &&
+        sent.mutator === getMutatorsForDateStr(TODAY).map((m: any) => m.id).join(",") &&
+        t.env.started[0].patrolDate === TODAY && t.env.mints[0] === TODAY, [t.env.seeds, t.env.flown, t.env.mints]);
+    check(`${tier}: the new day starts untouched`, same(save.loadDailyAttempts(), { date: NEXT, used: 0, best: null }), save.loadDailyAttempts());
+    check(`${tier}: attempt and best are on the launch day`, history(TODAY)?.attemptsUsed === 2 && history(TODAY)?.best?.score === 500 && history(TODAY)?.best?.attempt === 2, history(TODAY));
+    const shown = last(t, "showGameOver");
+    check(`${tier}: the result is tagged with the closed patrol and its mutators`, shown.patrolDate === TODAY && same(shown.mutatorNames, getMutatorsForDateStr(TODAY).map((m: any) => m.name)), shown);
+    check(`${tier}: the next launch has a full budget`, shown.attemptsLeft === (gold ? undefined : 3), shown.attemptsLeft);
+    t.pending[0].ok(answer(4));
+    await flush();
+    check(`${tier}: the rank lands on the launch day only`, history(TODAY)?.best?.rank === 4 && save.loadDailyAttempts().best === null, history(TODAY));
+    check(`${tier}: the rank slot names the closed patrol`, last(t, "setGameOverRank")?.primaryLabel === "Dec 18 Patrol", last(t, "setGameOverRank"));
+    check(`${tier}: no challenge link is minted for the new day`, t.env.minted === 0, t.env.minted);
+    await t.call.shareCurrent("square");
+    const text = buildShareText(t.env.shared[0]);
+    check(`${tier}: the share keeps the patrol number and claims no rank today`, text.includes(`#${dailyNumber() - 1}\n`) && !/today/.test(text), text);
+
+    t.env.pendingUnranked = false;
+    t.call.startRun();
+    check(`${tier}: the next launch flies and spends the new patrol`, t.call.currentPatrolDateStr() === NEXT && t.env.runPatrolDate === NEXT &&
+      t.env.seeds[1] === hashString(`orion-daily-${NEXT}`) && today().date === NEXT && today().used === 1 && today().best === null, today());
+    check(`${tier}: the launch day record survives it`, history(TODAY)?.attemptsUsed === 2 && history(TODAY)?.best?.rank === 4, history(TODAY));
+  });
+}
+
+for (const time of [14.99, 15]) {
+  await scenario(`rollover ${time}s`, async () => {
+    seed({ ...SEED, used: 1 });
+    const t = boot({ gold: false });
+    clock = MIDNIGHT - 5000;
+    launch(t, "daily");
+    clock = MIDNIGHT + 10_000;
+    // another tab already flew the new patrol
+    store.set("orion.dailyHistory", JSON.stringify([{ date: TODAY, attemptsUsed: 2, best: SEED.best }]));
+    store.set("orion.dailyAttempts", JSON.stringify({ date: NEXT, used: 1, best: { ...SEED.best, score: 50 } }));
+    const fresh = today();
+    die(t, time, 900);
+    const free = time < 15;
+    check(`rollover ${time}s: the new day is neither refunded nor overwritten`, same(today(), fresh), today());
+    check(`rollover ${time}s: the launch day gets ${free ? "its attempt back" : "the result"}`,
+      history(TODAY).attemptsUsed === (free ? 1 : 2) && history(TODAY).best.score === (free ? 300 : 900), history(TODAY));
+    check(`rollover ${time}s: ${free ? "not filed as a daily" : "filed as a daily"}`,
+      t.pending[0].run.daily === (free ? undefined : true) && t.pending[0].run.liveLaunch === (free ? undefined : true), t.pending[0].run);
+  });
+}
+
+await scenario("rollover refusals", async () => {
+  for (const code of ["PATROL_EXPIRED", "PREMIUM_REQUIRED", "RUN_TOKEN_EXPIRED"]) {
+    seed();
+    const t = boot({ gold: false });
+    overMidnight(t, "daily", 30, 500);
+    t.pending[0].fail();
+    await flush();
+    last(t, "showGameOverSubmitError")();
+    check(`${code}: a retry sends the same run to the same board`, t.pending[1].run === t.pending[0].run && t.pending[1].run.dailyDate === TODAY);
+    t.pending[1].fail(closedError(code));
+    await flush();
+    check(`${code}: told the patrol closed, no further retry`, last(t, "showGameOverPatrolClosed") === TODAY && t.ui.showGameOverSubmitError.length === 1 && !t.ui.setGameOverRank && t.pending.length === 2, t.ui);
+    check(`${code}: the new day stays clean`, save.loadDailyAttempts().used === 0 && save.loadDailyAttempts().best === null);
+  }
+  seed();
+  const a = boot();
+  launch(a, "archive");
+  die(a, 60, 800);
+  a.pending[0].fail(closedError("PREMIUM_REQUIRED"));
+  await flush();
+  check("an archive refusal is not worded as a closed live patrol", !a.ui.showGameOverPatrolClosed && a.ui.showGameOverSubmitError?.length === 1);
+});
+
+await scenario("rollover with the result already up", async () => {
+  seed({ ...SEED, used: 0, best: null });
+  const t = boot({ gold: false });
+  clock = MIDNIGHT - 60_000;
+  launch(t, "daily");
+  clock = MIDNIGHT - 2000;
+  die(t, 50, 700);
+  clock = MIDNIGHT + 2000;
+  t.pending[0].ok(answer(3));
+  await flush();
+  check("a delayed answer ranks the launch day, not the new one", t.pending[0].run.dailyDate === TODAY && history(TODAY)?.best?.rank === 3 && save.loadDailyAttempts().best === null, history(TODAY));
+});
+
+await scenario("rollover guest", async () => {
+  for (const [token, lateOn] of [[null, true], ["tok", false], ["tok", true]] as const) {
+    seed(null);
+    const t = boot({ gold: false, token, lateOn, guessCountry: () => "CA" });
+    Object.assign(t.env.api, { signedIn: false, user: null, guestSignup: async () => (Object.assign(t.env.api, { signedIn: true, user: { callsign: "New", country: "CA" } }), false) });
+    clock = MIDNIGHT - 15_000;
+    launch(t, "daily");
+    await flush();
+    clock = MIDNIGHT + 15_000;
+    die(t, 30, 500);
+    await flush();
+    const can = token !== null && lateOn;
+    check(`guest token=${token} switch=${lateOn}: ${can ? "asked for a name" : "told it closed, no signup"}`, !!t.ui.showGameOverGuestPrompt === can && !!t.ui.showGameOverPatrolClosed === !can, t.ui);
+    if (!can) continue;
+    check("guest over midnight sees no provisional rank", last(t, "showGameOverGuestPrompt").provisionalRankLine === null);
+    const saving = last(t, "showGameOverGuestPrompt").onSave("New");
+    await flush();
+    t.pending[0].fail(closedError("PATROL_EXPIRED"));
+    await saving;
+    check("guest refused as expired is told so", last(t, "showGameOverPatrolClosed") === TODAY);
+  }
+});
+
+await scenario("rollover archive, native and practice", async () => {
+  seed();
+  const a = boot();
+  overMidnight(a, "archive", 60, 800);
+  check("an archive run over midnight is still that archive, never a live launch", a.pending[0].run.dailyDate === PAST && a.pending[0].run.liveLaunch === undefined && a.env.mints[0] === undefined);
+  check("and touches neither day", history(TODAY)?.attemptsUsed === 2 && history(TODAY)?.best?.score === 300 && save.loadDailyAttempts().used === 0, history(TODAY));
+
+  seed({ ...SEED, used: 0, best: null });
+  const n = boot({ gold: false, IS_NATIVE_PLAY: true, NATIVE_PATROL_DATE: TODAY, NATIVE_ARCHIVE: false, emitNativePlayGameOver: async () => {}, postNativeLeave: noop });
+  overMidnight(n, "daily", 30, 500);
+  check("native live launch stays live over midnight", n.pending[0].run.dailyDate === TODAY && n.pending[0].run.liveLaunch === true && history(TODAY)?.best?.score === 500, n.pending[0].run);
+  launch(n, "daily");
+  check("native relaunch flies the new patrol", n.env.runPatrolDate === NEXT && today().date === NEXT && today().used === 1, n.env.runPatrolDate);
+
+  const full = { ...SEED, used: 3 };
+  seed(full);
+  const u = boot({ gold: false, fair: true });
+  overMidnight(u, "unranked", 60, 900);
+  check("practice over midnight changes neither day and submits nothing", u.pending.length === 0 && history(TODAY)?.best?.score === 300 && save.loadDailyAttempts().used === 0, history(TODAY));
+
+  seed(full);
+  const w = boot({ gold: false, fair: true });
+  clock = MIDNIGHT + 500;
+  launch(w, "unranked");
+  check("practice picked before midnight but started after it goes back to the lobby", w.env.state === "menu" && w.env.seeds.length === 0 && save.loadDailyAttempts().used === 0, w.env.state);
+
+  seed();
+  const p = boot({ PREVIEW_ACTIVE: true });
+  overMidnight(p, "daily", 60, 900);
+  check("a preview over midnight records and submits nothing", p.pending.length === 0 && history(TODAY)?.best?.score === 300 && save.loadDailyAttempts().best === null, history(TODAY));
 });
 
 await scenario("sandboxed runs", async () => {

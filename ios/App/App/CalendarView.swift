@@ -49,7 +49,7 @@ struct CalendarView: View {
     /// sized to a fraction of the screen on device (TestFlight 9 "rehearsal" report).
     @State private var queued: PlayLaunch?
     @State private var queuedAfterSheet: PlayLaunch?
-    var onPlay: ((PlayMode, String?) -> Void)?
+    var onPlay: ((PlayLaunch) -> Void)?
 
     private var today: String { PatrolDate.dateString() }
 
@@ -93,7 +93,7 @@ struct CalendarView: View {
         .onDisappear {
             if let q = queued {
                 queued = nil
-                onPlay?(q.mode, q.date)
+                onPlay?(q)
             }
         }
         .sheet(item: $detail, onDismiss: {
@@ -254,14 +254,17 @@ struct CalendarView: View {
         case .today:
             VStack(spacing: 4) {
                 chip("TODAY", color: OrionColor.hullGold)
-                if model.isPremium {
+                switch model.rankedAllowance {
+                case .unlimited:
                     Image(systemName: "infinity")
                         .font(.system(size: 12, weight: .bold))
                         .foregroundStyle(OrionColor.hullGold)
-                } else {
-                    Text("\(model.attemptsLeft) left")
+                case .unknown:
+                    EmptyView()
+                case .capped:
+                    Text(model.practiceOpen ? "Fly unranked" : "\(model.attemptsLeft) left")
                         .font(OrionFont.body(11, weight: .bold))
-                        .foregroundStyle(model.attemptsLeft > 0 ? OrionColor.starlight : OrionColor.alarm)
+                        .foregroundStyle(model.attemptsLeft > 0 || model.practiceOpen ? OrionColor.starlight : OrionColor.alarm)
                 }
             }
         case .played:
@@ -366,10 +369,10 @@ struct CalendarView: View {
 
     private func tap(_ day: CalendarDay) {
         if day.kind == .today {
-            if model.attemptsLeft > 0 || model.isPremium {
-                launch(PlayLaunch(mode: .daily, date: nil))
-            } else {
-                premium = .calendar
+            switch model.dailyOffer {
+            case .ranked: launch(PlayLaunch(mode: .daily))
+            case .practice: launch(PlayLaunch(mode: .daily, unranked: true))
+            case .locked: if !model.isPremium { premium = .calendar }
             }
             return
         }

@@ -30,12 +30,14 @@ struct PremiumSheet: View {
                     Text("GOLD PATROL")
                         .font(OrionFont.display(28))
                         .foregroundStyle(OrionColor.goldGradient)
-                    Text(context.subhead)
+                    Text(context.subhead(unlimitedDaily: model.goldRankedUnlimited))
                         .font(OrionFont.body(16))
                         .foregroundStyle(OrionColor.starlight)
                         .multilineTextAlignment(.center)
                     VStack(alignment: .leading, spacing: 10) {
-                        benefit("infinity", "Unlimited Daily Patrol runs today")
+                        if model.goldRankedUnlimited {
+                            benefit("infinity", "Unlimited Daily Patrol runs today")
+                        }
                         benefit("clock.arrow.circlepath", "Replay any past Daily Patrol with full scores")
                         benefit("chart.bar.fill", "Full history: attempts, medals, streaks, trends")
                     }

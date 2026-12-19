@@ -80,6 +80,7 @@ final class PlayWebController: UIViewController, WKScriptMessageHandler, WKNavig
 
     var mode: PlayMode = .training
     var patrolDate: String? = nil
+    var unranked = false
     var recordRuns = false
     var goldPatrol = false
     var onExit: ((PlayExit) -> Void)?
@@ -175,6 +176,7 @@ final class PlayWebController: UIViewController, WKScriptMessageHandler, WKNavig
             if let patrolDate, !patrolDate.isEmpty {
                 q += "&date=\(patrolDate)"
             }
+            if unranked { q += "&unranked=1" }
         }
         if goldPatrol { q += "&goldPatrol=1" }
         let args = ProcessInfo.processInfo.arguments
@@ -496,6 +498,8 @@ final class PlayWebController: UIViewController, WKScriptMessageHandler, WKNavig
         case "leave":
             finish(.quit)
         case "gameOver":
+            // A practice run never becomes the native (shareable) result.
+            if body["unranked"] as? Bool == true { return }
             var png: Data?
             if let b64 = body["sharePngBase64"] as? String, !b64.isEmpty {
                 png = Data(base64Encoded: b64)
@@ -660,6 +664,7 @@ struct PlayView: UIViewControllerRepresentable {
         let vc = PlayWebController()
         vc.mode = launch.mode
         vc.patrolDate = launch.date
+        vc.unranked = launch.unranked
         vc.recordRuns = model.isAdmin && PreferencesStore.recordRuns
         vc.goldPatrol = model.isPremium
         vc.appModel = model

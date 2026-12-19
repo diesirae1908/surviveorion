@@ -49,7 +49,7 @@ import { patrolDateStr } from "./patrolDate.mjs";
 import { isStaticMethod, serveStatic } from "./serve-static.mjs";
 import { clipInboxAllowed, handleClipInboxPublic, handleClipInboxUpload, handleClipCutsPublic } from "./clip-inbox.mjs";
 import { applyCors, isAppOrigin, isCorsPreflight } from "./cors.mjs";
-import { userTier, resolveDailySubmit, clampMutatorRange, dailyAttemptBlocked, dailyFairnessLimit, PREMIUM_PRODUCTS } from "./tier.mjs";
+import { userTier, resolveDailySubmit, lateFinishAllowed, clampMutatorRange, dailyAttemptBlocked, dailyFairnessLimit, PREMIUM_PRODUCTS } from "./tier.mjs";
 import { verifyPremiumTransaction, sandboxTrustAllowed, entitlementFromPayload, decodeJws } from "./apple-iap.mjs";
 import {
   RECOVERABLE_ACCOUNT_CODE,
@@ -565,6 +565,16 @@ function dailyFairnessFor(dateStr) {
   }
 }
 
+/** Active `daily.lateFinish` params (an ops switch, read for today so off works at once), or null when off. */
+function lateFinishParams() {
+  try {
+    const r = flags.resolveFlag("daily.lateFinish", patrolToday(), flags.rowsForKey("daily.lateFinish"));
+    return r && r.enabled ? r.params : null;
+  } catch {
+    return null;
+  }
+}
+
 /** GET /api/me additions; empty when the `orders` switch is off for today. */
 function meOrdersFields(user) {
   const today = patrolToday();
@@ -818,11 +828,15 @@ const routes = {
     const secret = process.env.ORION_RUN_SECRET || "";
     if (!secret) return json(res, 200, { token: null });
     const body = await readBody(req);
+    const today = patrolToday();
     const payload = {
       dh: extractDeviceHash(body),
-      d: patrolToday(),
+      d: today,
       t: Date.now(),
       n: crypto.randomBytes(16).toString("hex"),
+      // launch of today's live Daily (an archive or Classic launch sends none): the
+      // only proof daily.lateFinish accepts after the reset
+      ...(body.liveDaily === today ? { ld: today } : {}),
     };
     json(res, 200, { token: signRunToken(payload, secret) });
   },
@@ -1261,14 +1275,15 @@ const routes = {
     const today = patrolToday();
     const ac = anticheatState();
     const now = Date.now();
+    const maxSec = typeof ac.params?.maxRankedSeconds === "number" ? ac.params.maxRankedSeconds : 1200;
     if (ac.on && body.daily === true) {
-      const maxSec = typeof ac.params.maxRankedSeconds === "number" ? ac.params.maxRankedSeconds : 1200;
       if (run.timeSurvived > maxSec) return json(res, 422, { error: "run too long" });
     }
 
     // Run-token verification when anticheat + runToken + ORION_RUN_SECRET are active.
     let verified = null;
     let tokenNonce = null;
+    let launchToken = null;
     const runSecret = process.env.ORION_RUN_SECRET || "";
     if (ac.on && ac.params.runToken === true && runSecret) {
       const rawToken = body.runToken;
@@ -1281,7 +1296,7 @@ const routes = {
         if (!parsed) return json(res, 422, { error: "invalid run token" });
         const yesterday = shiftYmd(today, -1);
         if (parsed.d !== today && parsed.d !== yesterday) {
-          return json(res, 422, { error: "run token expired" });
+          return json(res, 422, { error: "run token expired", code: "RUN_TOKEN_EXPIRED" });
         }
         const reqDeviceHash = extractDeviceHash(body);
         if (parsed.dh && parsed.dh !== reqDeviceHash) {
@@ -1294,6 +1309,7 @@ const routes = {
         }
         verified = 1;
         tokenNonce = parsed.n;
+        launchToken = parsed;
       } else {
         // Legacy clients (e.g. iOS 1.1) or failed background token fetch: never
         // decided by spoofable platform === "ios". Governed strictly by switch params.
@@ -1310,10 +1326,26 @@ const routes = {
     }
 
     // Daily Patrol: today is always stampable. Past-day full scores need
-    // Gold Patrol (premium/admin). Future/rehearsal dates need Crew.
-    const dated = resolveDailySubmit(body, user, today);
+    // Gold Patrol (premium/admin). Future/rehearsal dates need Crew. A run launched
+    // live just before the reset needs daily.lateFinish and its launch token.
+    const lateParams = lateFinishParams();
+    const lateFinish =
+      lateParams !== null &&
+      lateFinishAllowed({
+        dailyDate: body.dailyDate,
+        today,
+        token: launchToken,
+        now,
+        maxRankedSeconds: maxSec,
+        submitGraceSeconds: lateParams.submitGraceSeconds ?? 0,
+      });
+    const dated = resolveDailySubmit(body, user, today, { lateFinish });
     if (dated.error) return json(res, dated.error.status, dated.error);
     const dailyDate = dated.dailyDate;
+    // The day whose ranked cap applies: a live launch keeps its own patrol's cap after
+    // the reset, Gold included. Only an explicit archive flight is uncapped.
+    const launchedLive = body.liveLaunch === true || (!!dailyDate && launchToken?.ld === dailyDate);
+    const capDay = launchedLive && dailyDate && dailyDate < today ? dailyDate : today;
 
     const ruleset = bodyRuleset(body);
     const mutator = bodyMutator(body);
@@ -1323,13 +1355,13 @@ const routes = {
     const odHot = bodyOdCount(body.odHot);
     const odFires = bodyOdCount(body.odFires);
 
-    const fairness = dailyDate && dailyDate === today ? dailyFairnessFor(dailyDate) : null;
+    const fairness = dailyDate && dailyDate === capDay ? dailyFairnessFor(dailyDate) : null;
     const fairnessCap = fairness ? dailyFairnessLimit(fairness) : DAILY_MAX_ATTEMPTS;
 
     const txResult = store.withTransaction(() => {
       // Server-enforced ranked Daily budget. Count max of filed scores and
       // daily_attempt_ledger so DELETE /api/me + recreate same callsign cannot
-      // reset attempts on the same day. When daily.fairness is ON on today's
+      // reset attempts on the same day. When daily.fairness is ON on the run's
       // live board, enforceForGold caps both Free and Gold at rankedAttempts.
       let filedBefore = 0;
       if (dailyDate) {
@@ -1339,7 +1371,7 @@ const routes = {
         const blocked = dailyAttemptBlocked(user, filedBefore, fairnessCap, {
           fairness: fairness ? { enabled: true, params: fairness } : null,
           dailyDate,
-          today,
+          today: capDay,
         });
         if (blocked) {
           // Legacy client safety (iOS 1.1 Gold, etc.): when daily.fairness is ON

@@ -300,6 +300,20 @@
         "rankedAttempts": [3, 10]
       }
     },
+    "daily.lateFinish": {
+      "kind": "client",
+      "area": "ops",
+      "description": "Files a Daily run launched before midnight Pacific and finished after it on its own patrol's board, with that day's ranked cap. Needs anticheat ON with runToken: only a signed, single-use, device-bound token of that live launch counts, and only within anticheat maxRankedSeconds + submitGraceSeconds of launch, for the patrol that just closed. Never files on the new day, never credits Daily Orders. Off: such a run is refused for free pilots (shown as not ranked). Same-day toggleable, off works at once, never enters the ruleset.",
+      "default": {
+        "enabled": false,
+        "params": {
+          "submitGraceSeconds": 120
+        }
+      },
+      "bounds": {
+        "submitGraceSeconds": [0, 600]
+      }
+    },
     "medals.v2": {
       "kind": "gameplay",
       "area": "gameplay",

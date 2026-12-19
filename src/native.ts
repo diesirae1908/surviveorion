@@ -24,6 +24,14 @@ export function parseNativeGoldPatrol(search: string): boolean {
   return new URLSearchParams(search).get("goldPatrol") === "1";
 }
 
+/**
+ * Native Home asked for an unranked practice run of today's patrol. Only a request:
+ * `beginLaunch` leaves the page when practice is not unlocked, it never flies ranked instead.
+ */
+export function parseNativeUnranked(search: string): boolean {
+  return parseNativePlay(search) === "daily" && new URLSearchParams(search).get("unranked") === "1";
+}
+
 /** Optional patrol date for native Daily (past replay or Crew rehearsal). */
 export function parseNativePlayDate(search: string): string | null {
   const raw = new URLSearchParams(search).get("date");
@@ -166,6 +174,8 @@ export function postNativeGameOver(payload: {
   clipExt?: string | null;
   /** Same pasteable block the website shares (Patrol #, mutators, stats). */
   shareText?: string | null;
+  /** Unranked practice run: never shown or shared as a native result. */
+  unranked?: boolean;
 }): void {
   if (!isNativePlay()) return;
   postNative({ type: "gameOver", ...payload });
