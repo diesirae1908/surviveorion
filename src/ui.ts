@@ -618,6 +618,7 @@ export class Ui {
   }
 
   private lobbyWeekServer = new Map<string, ServerDayEntry>();
+  private lobbyViewer: object | null = null;
   private lobbyCountdown: ReturnType<typeof setInterval> | null = null;
   private lobbyRulesOpen = false;
   private lobbyMenuKeyHandler: ((e: KeyboardEvent) => void) | null = null;
@@ -1663,7 +1664,15 @@ export class Ui {
    * Daily-only site lobby: slim header + TODAY hero, board card, my patrols.
    * Secondaries live in one menu. Gold Patrol upsell only when attempts run out.
    */
-  showDailyLobby(info: DailyLobbyInfo): void {
+  showDailyLobby(info: DailyLobbyInfo, viewer = this.lobbyViewer): void {
+    // Submenus reuse this lobby. A new sign-in must start without the old pilot's rows.
+    if (viewer !== this.lobbyViewer) {
+      this.lobbyViewer = viewer;
+      this.lobbyWeekServer = new Map();
+      this.dailyBoardFull = null;
+      this.dailyBoardPinned = null;
+      this.dailyBoardSearchQuery = "";
+    }
     if (this.lobbyParams && this.lobbyAllowed()) return this.showDailyLobbyV3(info);
     this.showDailyLobbyCurrent(info);
   }

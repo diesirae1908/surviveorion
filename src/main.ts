@@ -1523,7 +1523,7 @@ function showMenu(): void {
     void recheckChallengeViewer();
     ui.setChallengeBanner(currentChallengeBanner(), challengeRecheck !== null);
     prefetchChallengeMint();
-    ui.showDailyLobby(dailyLobbyInfo());
+    ui.showDailyLobby(dailyLobbyInfo(), api.signIn);
     fillDailyBoard();
     fillLobbyWeek();
     maybeShowPatrolComplete(false);
@@ -1625,8 +1625,10 @@ function fillDailyHint(): void {
  */
 function fillDailyBoard(): void {
   if (!api.online) return;
+  const viewer = api.signIn;
   void readCombinedDaily()
     .then((d) => {
+      if (viewer !== api.signIn) return;
       const myCallsign = api.user?.callsign;
       const entries = d.entries.map((e, i) => ({
         rank: i + 1,
@@ -1653,11 +1655,14 @@ function fillDailyBoard(): void {
           : null;
       ui.setDailyBoard({ entries, pinned });
     })
-    .catch(() => ui.setDailyBoard(null));
+    .catch(() => {
+      if (viewer === api.signIn) ui.setDailyBoard(null);
+    });
 }
 
 function fillLobbyWeek(): void {
   if (!api.signedIn || !api.online) return;
+  const viewer = api.signIn;
   const today = patrolDateStr();
   const shiftDate = (dateStr: string, days: number): string => {
     const [y, m, d] = dateStr.split("-").map(Number);
@@ -1670,6 +1675,7 @@ function fillLobbyWeek(): void {
     void api
       .dailyHistory(clampedFrom, to)
       .then((r) => {
+        if (viewer !== api.signIn) return;
         all.push(...r.entries);
         ui.setLobbyWeekServer(all);
         // Only fetch an earlier chunk if the pilot's streak actually reaches the boundary.
@@ -2371,10 +2377,11 @@ function rivalsOn(patrolDate: string, score: number): GoalBoardEntry[] {
 
 /** Read today's combined board and cache it for `rivalsOn`. `optional`: see `Api.request`. */
 async function readCombinedDaily(optional = false): Promise<DailyCombinedResponse> {
+  const viewer = api.signIn;
   const seq = ++boardReadSeq;
   const d = await api.dailyLeaderboardCombined(BOARD_MAX_ROWS, optional);
   const board = datedBoard(d);
-  if (seq > cachedBoardSeq) {
+  if (viewer === api.signIn && seq > cachedBoardSeq) {
     cachedBoardSeq = seq;
     cachedCombinedDaily = board;
   }
@@ -2400,13 +2407,14 @@ async function refreshResultBoard(
   if (!comparesWithToday(run)) return;
   const guest = !api.signedIn;
   if (!goal && !guest) return;
+  const viewer = api.signIn;
   const pilot = api.user?.callsign;
   try {
     await readCombinedDaily(true);
   } catch {
     return;
   }
-  if (finishedRun !== run || !api.signedIn !== guest || api.user?.callsign !== pilot) return;
+  if (finishedRun !== run || api.signIn !== viewer || !api.signedIn !== guest || api.user?.callsign !== pilot) return;
   if (cachedCombinedDaily?.date !== run.day || patrolDateStr() !== run.day) return;
   const board = rivalsOn(run.day, run.score);
   if (goal) ui.setGameOverGoalLine(goalLine(run.score, goal.thresholds, board, goal.bestToday));

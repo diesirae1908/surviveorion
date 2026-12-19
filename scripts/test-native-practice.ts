@@ -201,7 +201,12 @@ check("swift: Home checks the owner with the creation time of the same answer",
   /serverDaily = me\.dailyToday\s*serverDailySince = me\.joinedAt/.test(model) &&
   /ownerSince: local\.ownerSince,\s*server: serverDaily, callsign: callsign, accountSince: serverDailySince/.test(model));
 check("swift: a new session drops the count of the last one before Home recounts",
-  /if KeychainStore\.token != previous \{ serverDaily = nil \}\s*syncAttempts\(\)/.test(model));
+  /if KeychainStore\.token != previous \{ clearPilotBoard\(\) \}\s*syncAttempts\(\)/.test(model) &&
+  /private func clearPilotBoard\(\) \{\s*board\?\.me = nil\s*serverDaily = nil\s*serverDailySince = nil/.test(model) &&
+  /private func applyLogin[^\{]+\{\s*clearPilotBoard\(\)/.test(model));
+check("swift: Home checks the same session for the board, account and account refusal",
+  ["let nextBoard = try await APIClient.shared.dailyBoard()", "let me = try await APIClient.shared.me()", "catch APIError.unauthorized {"]
+    .every((start) => model.split(start)[1]?.trimStart().startsWith("guard KeychainStore.token == session else { return }")));
 check("swift: DailyFairness.swift is in the app target", (read("ios/App/App.xcodeproj/project.pbxproj").match(/DailyFairness\.swift/g) ?? []).length === 6);
 
 // --- Swift rules = main.ts rules ---

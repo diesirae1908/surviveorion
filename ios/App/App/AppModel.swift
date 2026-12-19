@@ -193,9 +193,16 @@ final class AppModel: ObservableObject {
         }
     }
 
+    private func clearPilotBoard() {
+        board?.me = nil
+        serverDaily = nil
+        serverDailySince = nil
+    }
+
     func refresh() async {
         syncAttempts()
-        isSignedIn = KeychainStore.token != nil
+        let session = KeychainStore.token
+        isSignedIn = session != nil
         #if DEBUG
         if ProcessInfo.processInfo.arguments.contains("-QAPremium") {
             qaPremium = true
@@ -203,10 +210,12 @@ final class AppModel: ObservableObject {
         #endif
         refreshOverlayLabels()
         do {
-            board = try await APIClient.shared.dailyBoard()
+            let nextBoard = try await APIClient.shared.dailyBoard()
+            guard KeychainStore.token == session else { return }
+            board = nextBoard
             online = true
             lastError = nil
-            if let session = KeychainStore.token {
+            if session != nil {
                 do {
                     let me = try await APIClient.shared.me()
                     guard KeychainStore.token == session else { return }
@@ -230,6 +239,7 @@ final class AppModel: ObservableObject {
                 } catch APIError.unauthorized {
                     guard KeychainStore.token == session else { return }
                     KeychainStore.token = nil
+                    clearPilotBoard()
                     callsign = nil
                     isSignedIn = false
                     serverTier = .free
@@ -246,9 +256,11 @@ final class AppModel: ObservableObject {
                 appAccountToken = nil
             }
         } catch APIError.offline {
+            guard KeychainStore.token == session else { return }
             online = false
             lastError = "Can't reach patrol command. Training Ground is open offline."
         } catch {
+            guard KeychainStore.token == session else { return }
             lastError = error.localizedDescription
         }
         await store.refresh()
@@ -277,7 +289,7 @@ final class AppModel: ObservableObject {
     }
 
     private func applyLogin(_ r: LoginResponse) {
-        serverDaily = nil
+        clearPilotBoard()
         KeychainStore.token = r.token
         callsign = r.user.callsign
         isSignedIn = true
@@ -290,6 +302,7 @@ final class AppModel: ObservableObject {
     func signOut() async {
         await APIClient.shared.logout()
         KeychainStore.token = nil
+        clearPilotBoard()
         callsign = nil
         isSignedIn = false
         serverTier = .free
@@ -303,6 +316,7 @@ final class AppModel: ObservableObject {
     func deleteAccount() async throws {
         try await APIClient.shared.deleteAccount()
         KeychainStore.clearSession()
+        clearPilotBoard()
         callsign = nil
         isSignedIn = false
         serverTier = .free
@@ -315,6 +329,7 @@ final class AppModel: ObservableObject {
     /// The web shell reported the session gone (expired or invalid token).
     func applyBridgeSignedOut() {
         KeychainStore.token = nil
+        clearPilotBoard()
         callsign = nil
         isSignedIn = false
         serverTier = .free
@@ -355,7 +370,7 @@ final class AppModel: ObservableObject {
         if let guestSecret, !guestSecret.isEmpty { KeychainStore.guestSecret = guestSecret }
         PreferencesStore.applyWebAttemptsJSON(dailyAttempts)
         // The next account can have the same callsign, so `callsign` alone would keep this count.
-        if KeychainStore.token != previous { serverDaily = nil }
+        if KeychainStore.token != previous { clearPilotBoard() }
         syncAttempts()
         isSignedIn = KeychainStore.token != nil
         if KeychainStore.token != previous {

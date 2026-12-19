@@ -174,6 +174,7 @@ const ROOT = path.resolve(new URL(".", import.meta.url).pathname, "..");
 const main = await transformWithOxc(fs.readFileSync(path.join(ROOT, "src/main.ts"), "utf8"), "main.ts");
 const LIFTED = [
   "archivePatrolDate", "isArchiveRun", "currentPatrolDateStr", "datedBoard", "rivalsOn", "readCombinedDaily",
+  "fillDailyBoard", "fillLobbyWeek",
   "comparesWithToday", "refreshResultBoard", "showGameOverUi", "renderRankResult", "submitRun", "fillDailyBoard",
 ];
 const js = LIFTED.map((name) => {
@@ -199,6 +200,7 @@ function boot(over: Env = {}, v2 = false): { env: Env; call: Record<string, (...
     PREVIEW_ACTIVE: false, PREVIEW_REHEARSAL_DATE: null, PREVIEW_FLAGS: {},
     state: "gameover", gameOverUiShown: false, finishedRun: null, latestDailyResult: null, lastRunShare: null,
     cachedCombinedDaily: null, boardReadSeq: 0, cachedBoardSeq: 0,
+    DAILY_HISTORY_MAX_SPAN_DAYS: 30, DAILY_EPOCH_DATE: "2026-08-01",
     runIsTraining: false, runIsFirstFlight: false, runIsDaily: true, runIsUnranked: false, runRefunded: false,
     runGameMode: "classic", runMode: "desktop", activeRunToken: null, runPatrolDate: TODAY,
     PATROL_CLOSED_CODES: new Set(), dailyLateFinishOn: () => true,
@@ -252,6 +254,74 @@ async function test(name: string, fn: () => Promise<void>): Promise<void> {
     process.exitCode = 1;
     console.log(`FAIL  ${name}: ${e instanceof Error ? e.message : e}`);
   }
+}
+
+await test("late profile, Orders and tier answers do not change the new lobby", async () => {
+  const { env } = boot();
+  const { api } = env;
+  const login = async (name: string) => {
+    const p = api.login(name, "x");
+    reqs.at(-1)!.ok({ token: name, user: { callsign: name, country: "CA" } });
+    await flush();
+    reqs.at(-1)!.ok({ tier: "free", ladder: { tier: 1, merit: 10 }, ordersToday: { date: TODAY, done: [] } });
+    await p;
+  };
+  await login("Alpha");
+  const pending = Promise.all([api.updateProfile({ country: "FR" }), api.submitScore({ dailyDate: TODAY }), api.syncStripeBilling()]);
+  const [profile, score, tier] = reqs.slice(-3);
+  await login("Bravo");
+  profile.ok({ user: { callsign: "Alpha", country: "FR" } });
+  score.ok({ orders: { tier: 3, merit: 200, done: ["test"] } });
+  tier.ok({ tier: "premium", premiumActive: true });
+  await pending;
+  assert.equal(api.user.callsign, "Bravo");
+  assert.equal(api.tier, "free");
+  assert.equal(api.premiumActive, false);
+  assert.deepEqual(api.me.ladder, { tier: 1, merit: 10 });
+  assert.deepEqual(api.me.ordersToday.done, []);
+});
+
+for (const stale of ["success", "offline", "unauthorized"]) {
+  await test(`switching pilots discards the old board and week on late ${stale}`, async () => {
+    const { env, call } = boot();
+    const { api, ui } = env;
+    ui.showDailyLobbyCurrent = noop;
+    let rejected = false;
+    api.onSessionRejected = () => { rejected = true; };
+    const login = async (key: string) => {
+      const p = api.login("Nova", "x");
+      reqs.at(-1)!.ok({ token: key, user: { callsign: "Nova", country: "CA" } });
+      await flush();
+      reqs.at(-1)!.ok({});
+      await p;
+      ui.showDailyLobby({}, api.signIn);
+      call.fillDailyBoard();
+      call.fillLobbyWeek();
+      return reqs.slice(-2);
+    };
+    const [boardA, weekA] = await login("a");
+    ui.setDailyBoard({ entries: [], pinned: { rank: 11, score: 12000 } });
+    ui.setLobbyWeekServer([{ date: TODAY, rank: 11 }]);
+    const [boardB, weekB] = await login("b");
+    const cleared = !ui.dailyBoardPinned && !ui.lobbyWeekServer.size;
+    boardB.ok({ ...board([]), me: { rank: 18, best: 7000 } });
+    weekB.ok({ entries: [{ date: TODAY, rank: 18 }] });
+    await flush();
+    assert.equal(ui.dailyBoardPinned?.rank, 18);
+    if (stale === "success") {
+      boardA.ok({ ...board([]), me: { rank: 11, best: 12000 } });
+      weekA.ok({ entries: [{ date: TODAY, rank: 11 }] });
+    } else {
+      for (const request of [boardA, weekA]) {
+        if (stale === "offline") request.fail();
+        else request.ok({}, 401);
+      }
+    }
+    await flush();
+    assert.equal(ui.dailyBoardPinned?.score, 7000);
+    assert.equal(ui.lobbyWeekServer.get(TODAY)?.rank, 18);
+    assert.ok(cleared && api.online && !rejected);
+  });
 }
 
 for (const v2 of [false, true]) {

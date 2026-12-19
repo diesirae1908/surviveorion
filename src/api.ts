@@ -251,6 +251,7 @@ export class Api {
 
   /** `optional`: a background request whose failure must not mark the server offline (that gates launch and score submission). */
   private async request<T>(method: string, path: string, body?: unknown, optional = false): Promise<T> {
+    const viewer = this.signIn;
     const headers: Record<string, string> = {};
     if (body !== undefined) headers["Content-Type"] = "application/json";
     if (this.token) headers.Authorization = `Bearer ${this.token}`;
@@ -262,14 +263,14 @@ export class Api {
         headers,
         body: body === undefined ? undefined : JSON.stringify(body),
       });
-      this.online = true;
+      if (viewer === this.signIn) this.online = true;
     } catch {
-      if (!optional) this.online = false;
+      if (!optional && viewer === this.signIn) this.online = false;
       throw new ApiError("can't reach the community server", 0);
     }
 
     const data = await res.json().catch(() => ({}));
-    if (res.status === 401 && this.token) this.onSessionRejected?.();
+    if (res.status === 401 && this.token && viewer === this.signIn) this.onSessionRejected?.();
     if (!res.ok) {
       throw new ApiError(
         data.error ?? `request failed (${res.status})`,
@@ -610,12 +611,14 @@ export class Api {
   }
 
   async syncStripeBilling(): Promise<void> {
+    const viewer = this.signIn;
     const r = await this.request<{
       tier?: "free" | "premium" | "admin";
       premiumActive?: boolean;
       premiumUntil?: number | null;
       stripeCustomer?: boolean;
     }>("POST", "/api/billing/sync", {});
+    if (viewer !== this.signIn) return;
     this.applyMeFields({
       tier: r.tier,
       premiumActive: r.premiumActive,
@@ -654,7 +657,9 @@ export class Api {
     /** Equip a ladder-unlocked trail (`trail: null` = default). */
     cosmetics?: { trail: string | null };
   }): Promise<void> {
+    const viewer = this.signIn;
     const r = await this.request<{ user: UserInfo; cosmetics?: { trail?: string | null } }>("PATCH", "/api/me", patch);
+    if (viewer !== this.signIn) return;
     this.user = r.user;
     if (r.cosmetics && this.me) this.me = { ...this.me, cosmetics: r.cosmetics };
     if (patch.password !== undefined) {
@@ -720,6 +725,7 @@ export class Api {
     /** Server-signed run token requested asynchronously on run launch. */
     runToken?: string;
   }): Promise<SubmitResult> {
+    const viewer = this.signIn;
     return this.request<SubmitResult>("POST", "/api/scores", {
       ...run,
       fairnessAware: true,
@@ -727,7 +733,7 @@ export class Api {
       // 0-based index of the run just finished. onGameOver bumps the count first.
       runIndex: Math.max(0, loadRunCount() - 1),
     }).then((r) => {
-      this.applyOrdersResult(r.orders, run.dailyDate);
+      if (viewer === this.signIn) this.applyOrdersResult(r.orders, run.dailyDate);
       return r;
     });
   }

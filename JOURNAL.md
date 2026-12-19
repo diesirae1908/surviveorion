@@ -4,6 +4,14 @@ Newest first. Every substantive change gets a dated entry here (what changed,
 why, commit hash, follow-ups), committed together with the work. See
 `AGENTS.md` -> "Recording your work".
 
+## 2026-12-19 PT | Keep the lobby board and patrol history with the current pilot
+
+Review of `a9e2cd6` led to a local reproduction. Bravo's board showed 7,000 at rank 18, then Alpha's slower answer put 12,000 at rank 11 under Bravo's name. Patrol history changed too. A failed old request could clear the new board.
+
+The web lobby clears cached rows on a change of sign-in. The board, history and result ignore replies for a different sign-in. A previous session's request cannot set online state, report a session refusal, or apply a profile, Orders progress or tier to the current one. The server requests and score rules are unchanged. Native Home clears the personal row on account changes and checks the session before accepting the board.
+
+Regression checks use the real client with simulated replies. They cover successful, offline and unauthorized answers after a switch, including a reused callsign. Native checks cover the source wiring only. Check Home on a device before release. See `git log` for the commit.
+
 ## 2026-12-19 PT | Keep today's attempts with the pilot when a callsign changes hands
 
 A pilot posted 12,000, spent two more attempts locally and renamed elsewhere. The next pilot using that name posted 7,000. The server counted two submissions under the name, but the device showed three attempts used and a best of 12,000. The device now shows two used and 7,000. The original pilot keeps the two local attempts when returning under the new name on the same device before another account replaces the record.
