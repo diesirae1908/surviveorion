@@ -1,0 +1,718 @@
+/**
+ * A launch that waits for the motion sensor: whose it is, and which controls it flies on.
+ *
+ * Offline. Lifts the real launch and tilt functions out of main.ts (it boots the game on import, see
+ * test-archive-isolation.ts) and runs them over the real TiltControl, the real control picker, Confirm
+ * and Pause screens, and real button presses. The permission dialog, sensor, clock, account and lobby are
+ * stand-ins, so this says nothing about a real iPhone.
+ * Run: npx tsx scripts/test-tilt-launch.ts
+ */
+import assert from "node:assert/strict";
+import fs from "node:fs";
+import { transformWithOxc } from "vite";
+
+const g = globalThis as any;
+const noop = (): void => {};
+
+// --- clock: nothing waits for real ---
+let now = 0;
+let timers: { at: number; f: () => void }[] = [];
+g.setTimeout = (f: () => void, ms = 0) => {
+  const t = { at: now + ms, f };
+  timers.push(t);
+  return t;
+};
+g.clearTimeout = (t: unknown) => void (timers = timers.filter((x) => x !== t));
+const flush = async (): Promise<void> => {
+  for (let i = 0; i < 40; i++) await Promise.resolve();
+};
+async function pass(ms: number): Promise<void> {
+  const end = now + ms;
+  for (;;) {
+    await flush();
+    const next = timers.filter((t) => t.at <= end).sort((a, b) => a.at - b.at)[0];
+    if (!next) break;
+    timers = timers.filter((t) => t !== next);
+    now = next.at;
+    next.f();
+  }
+  now = end;
+}
+
+// --- minimal DOM ---
+class El {
+  id = "";
+  className = "";
+  textContent = "";
+  title = "";
+  type = "";
+  disabled = false;
+  style: any = {};
+  dataset: any = {};
+  children: El[] = [];
+  clicks: (() => void)[] = [];
+  #html = "";
+  classList = {
+    add: (...c: string[]) => void (this.className = [this.className, ...c].join(" ").trim()),
+    contains: (c: string) => this.className.split(" ").includes(c),
+    toggle: () => false,
+  };
+  get innerHTML(): string {
+    return this.#html;
+  }
+  set innerHTML(v: string) {
+    this.#html = v;
+    this.children = [];
+  }
+  get lastElementChild(): El | null {
+    return this.children.at(-1) ?? null;
+  }
+  appendChild(c: El): El {
+    this.children.push(c);
+    return c;
+  }
+  append(...c: El[]): void {
+    this.children.push(...c);
+  }
+  setAttribute(): void {}
+  addEventListener(type: string, f: () => void): void {
+    if (type === "click") this.clicks.push(f);
+  }
+  all(): El[] {
+    return this.children.flatMap((c) => [c, ...c.all()]);
+  }
+}
+const heard = new Map<string, Set<(e: any) => void>>();
+const tell = (type: string, e: any): void => [...(heard.get(type) ?? [])].forEach((f) => f(e));
+let touch = true;
+g.document = { createElement: () => new El(), getElementById: () => null, body: new El(), querySelector: () => null };
+g.window = {
+  innerWidth: 390, innerHeight: 800, location: { search: "", hostname: "x" },
+  matchMedia: (q: string) => ({ matches: q === `(pointer: ${touch ? "coarse" : "fine"})` }),
+  addEventListener: (type: string, f: (e: any) => void) => void (heard.get(type) ?? heard.set(type, new Set()).get(type)!).add(f),
+  removeEventListener: (type: string, f: (e: any) => void) => void heard.get(type)?.delete(f),
+  setTimeout: g.setTimeout, clearTimeout: g.clearTimeout,
+};
+g.location = g.window.location;
+g.localStorage = { getItem: () => null, setItem: noop, removeItem: noop };
+
+const { TiltControl } = await import("../src/tilt");
+const { Input } = await import("../src/input");
+const { Ui } = await import("../src/ui");
+const { shouldShowControlModal } = await import("../src/funnel");
+
+const main = (await transformWithOxc(fs.readFileSync(new URL("../src/main.ts", import.meta.url), "utf8"), "main.ts")).code;
+const LIFTED = [
+  "beginLaunch", "launchOnTilt", "clearedToLaunch", "doLaunch", "holdLaunch", "checkBudget", "budgetUnchecked", "dailyLaunchBlocked",
+  "enableTilt", "failTiltToStick", "setStickMode", "currentPilot", "launchPilot", "knownPilot", "pilotStillOn", "showMenu", "refreshLobby", "playArchiveDay",
+];
+const js = LIFTED.map((name) => {
+  const fn = main.match(new RegExp(`^(?:async )?function ${name}\\([\\s\\S]*?^}`, "m"));
+  if (!fn) throw new Error(`main.ts no longer has ${name}()`);
+  return fn[0];
+}).join("\n");
+/** The callbacks main.ts gives the lobby and Pause. */
+const callback = (name: string): string => {
+  const m = main.match(new RegExp(`^\\t${name}: ([\\s\\S]*?^\\t}),?$`, "m"));
+  if (!m) throw new Error(`main.ts no longer has ${name}`);
+  return `${name}: ${m[1]}`;
+};
+const callbacks = ["onDaily", "onControlModeChange"].map(callback).join(",\n");
+
+type Env = Record<string, any>;
+interface Opts {
+  /** The saved choice. */
+  mode?: "tilt" | "stick";
+  /** Show CHOOSE YOUR CONTROLS on every launch (the default), or fly straight away on the saved choice. */
+  picker?: boolean;
+  who?: "pilot" | "guest" | "unconfirmed";
+  native?: boolean;
+  /** What the browser has for this site: not asked yet, or the player's earlier answer. */
+  site?: "prompt" | "granted" | "denied";
+}
+
+/** A fresh page. The permission dialog stays up until `answer`, and the sensor is silent until `lean`. */
+function page(o: Opts = {}) {
+  heard.clear();
+  timers = [];
+  touch = true;
+  let site = o.site ?? "prompt";
+  let gesture = false;
+  const dialogs: ((v: string) => void)[] = [];
+  /** Whether a tap was behind each request to the browser. */
+  const asked: boolean[] = [];
+  const posted: string[] = [];
+  g.DeviceOrientationEvent = o.native ? undefined : {
+    requestPermission: async () => {
+      asked.push(gesture);
+      if (site !== "prompt") return site;
+      if (!gesture) throw new DOMException("needs a user gesture to prompt", "NotAllowedError");
+      return new Promise<string>((r) => dialogs.push(r));
+    },
+  };
+  g.window.webkit = o.native ? { messageHandlers: { orion: { postMessage: (m: any) => posted.push(m.type) } } } : undefined;
+
+  let confirm: (known: boolean) => void = noop;
+  const api: Env = {
+    online: true, signIn: {}, joinedAt: 1, user: { callsign: "Ace", country: "CA" }, holdsSession: true, signedIn: true, isGuest: false, accountPending: false,
+    confirmAccount: () => new Promise<boolean>((r) => (confirm = r)),
+  };
+  const signIn = (callsign: string | null): void =>
+    void Object.assign(api, { signIn: {}, joinedAt: callsign ? callsign.length : null, user: callsign ? { callsign, country: "CA" } : null, holdsSession: !!callsign, signedIn: !!callsign, accountPending: false });
+  if (o.who === "guest") signIn(null);
+  if (o.who === "unconfirmed") Object.assign(api, { joinedAt: null, user: null, signedIn: false, accountPending: true });
+
+  const root = new El();
+  const ui: any = Object.create(Ui.prototype);
+  const toasts: string[] = [];
+  const canvas = { addEventListener: noop } as any;
+  g.document.addEventListener = noop;
+  const input = new Input(canvas);
+  const flown: { on: string; daily: boolean; training: boolean; firstFlight: boolean; unranked: boolean; day: string | null }[] = [];
+  const env: Env = {
+    ui, api, input, TiltControl, shouldShowControlModal,
+    controls: { mode: o.mode ?? "tilt", tiltPromptSeen: true }, saved: [] as string[], saveControlPrefs: (c: any) => env.saved.push(c.mode),
+    state: "menu", launchCheck: null, tiltAsk: null, briefingOpen: false, webArchiveDate: null, calendarMonth: null,
+    pendingDaily: false, pendingTraining: false, pendingFirstFlight: false, pendingUnranked: false, pendingGameMode: "classic",
+    DAILY_ONLY: true, PREVIEW_ACTIVE: false, PREVIEW_FLAGS: {}, PHONE_LANDING: false, NATIVE_AUTO: null, NATIVE_ARCHIVE: false, IS_NATIVE_PLAY: !!o.native,
+    left: 3, rankedAttemptsLeft: () => env.left, unrankedDailyUnlocked: () => env.left === 0, unlimitedDailyRuns: () => false, isArchiveRun: () => !!env.webArchiveDate,
+    patrolDateStr: () => "2026-12-18", isGoldPatrol: () => true,
+    isAppBinary: () => !!o.native, isShellHost: () => false, shellState: { on: false }, isTouchDevice: () => touch,
+    clientFlagsSnapshot: () => ({ funnel: { skipControlModalAfterFirst: !o.picker } }),
+    activeChallengeTarget: () => null, loadChallengeContext: () => null, sessionStorage: {}, arrivalChallengeCode: null, shouldSkipFirstFlightForChallenge: () => false,
+    newcomer: false, shouldStartFirstFlight: () => env.newcomer, loadRunCount: () => 5, loadFirstFlightDone: () => true, saveGameMode: noop,
+    ensureSessionRecording: noop, refreshPreviewActive: noop, flagsNeedWait: () => false, briefing: { shouldShow: () => false }, buildBriefingContext: () => ({}),
+    recheckChallengeViewer: async () => {}, currentChallengeBanner: () => null, challengeRecheck: null, prefetchChallengeMint: noop, dailyLobbyInfo: () => ({}),
+    fillDailyBoard: noop, fillLobbyWeek: noop, maybeShowPatrolComplete: noop, maybeAskForReview: noop,
+    home: 0,
+    quitToMenu: () => {
+      env.webArchiveDate = null;
+      env.pendingUnranked = false;
+      if (o.native) return void env.home++;
+      env.state = "menu";
+      call.showMenu();
+    },
+    doLaunchAfterBriefing: () => {
+      env.state = "launching";
+      flown.push({ on: input.tiltActive ? "tilt" : env.controls.mode, daily: env.pendingDaily && !env.pendingTraining, training: env.pendingTraining, firstFlight: env.pendingFirstFlight, unranked: env.pendingUnranked, day: env.webArchiveDate });
+    },
+  };
+  input.controlMode = env.controls.mode;
+  const scope = new Proxy(env, {
+    has: (_t, k) => typeof k === "string" && !(k in globalThis && !(k in env)),
+    get: (t, k) => {
+      if (typeof k === "symbol") return undefined;
+      if (!(k in t)) throw new Error(`test needs a stand-in for "${k}" (new dependency in main.ts)`);
+      return t[k];
+    },
+  });
+  const { cb, ...call } = new Function("scope", `with (scope) { ${js}\nreturn { ${LIFTED.join(", ")}, cb: { ${callbacks} } }; }`)(scope) as Record<string, any>;
+  Object.assign(ui, {
+    root, pauseBtn: new El(), clear: () => (root.innerHTML = ""), toast: (s: string) => toasts.push(s), hideToast: noop, setChallengeBanner: noop,
+    toggleRow: () => new El(), senseButton: () => new El(),
+    showDailyLobby: () => {
+      root.innerHTML = "";
+      root.appendChild(Object.assign(new El(), { className: "daily-lobby" }));
+    },
+    cb: {
+      ...cb, getControls: () => ({ mode: env.controls.mode, tiltSupported: TiltControl.supported() }),
+      onResume: () => {
+        env.state = "playing";
+        ui.hideAll();
+      },
+    },
+  });
+  if (!o.native) call.showMenu();
+  else env.state = "gate";
+
+  /** Run `f` as a real tap does: the browser counts the gesture only until it returns. */
+  const tap = (f: () => void): void => {
+    gesture = true;
+    try {
+      f();
+    } finally {
+      gesture = false;
+    }
+  };
+  const find = (label: string): El | undefined => root.all().find((e) => e.clicks.length > 0 && e.textContent.startsWith(label));
+  const t = {
+    env, api, ui, input, call, flown, asked, posted, toasts, signIn,
+    sees: (label: string): boolean => !!find(label),
+    tap: async (label: string, times = 1): Promise<void> => {
+      const b = find(label);
+      assert.ok(b, `no "${label}" button`);
+      for (let i = 0; i < times; i++) tap(() => b.clicks.forEach((f) => f()));
+      await flush();
+    },
+    fly: async (...a: unknown[]): Promise<void> => {
+      tap(() => (a.length ? call.beginLaunch(...a) : cb.onDaily()));
+      await flush();
+    },
+    act: async (f: () => void): Promise<void> => {
+      tap(f);
+      await flush();
+    },
+    /** The player answers the dialog (or Swift does). The browser remembers. */
+    answer: async (v: "granted" | "denied"): Promise<void> => {
+      if (o.native) tell("orion-native-motion", { detail: { granted: v === "granted" } });
+      else {
+        assert.ok(dialogs.length, "the permission dialog is up");
+        site = v;
+        dialogs.splice(0).forEach((r) => r(v));
+      }
+      await flush();
+    },
+    lean: async (beta = 10): Promise<void> => {
+      tell(o.native ? "oriontilt" : "deviceorientation", o.native ? { detail: { beta, gamma: 0 } } : { beta, gamma: 0 });
+      await pass(50);
+    },
+    account: async (known: boolean): Promise<void> => {
+      if (known) Object.assign(api, { accountPending: false, user: { callsign: "Ace", country: "CA" }, joinedAt: 1, signedIn: true });
+      confirm(known);
+      await flush();
+    },
+    elsewhere: (): void => {
+      root.innerHTML = "";
+      root.appendChild(new El());
+    },
+    /** One flight, as described, and no other by the time everything pending has answered. */
+    flew: async (want: Env): Promise<void> => {
+      await pass(30_000);
+      assert.equal(flown.length, 1, `one launch, not ${flown.length}`);
+      for (const [k, v] of Object.entries(want)) assert.equal((flown[0] as Env)[k], v, k);
+    },
+    /** No launch, the saved choice as it was, and a sensor that cannot take the steering over. */
+    nothing: async (): Promise<void> => {
+      const mode = o.mode ?? "tilt";
+      await t.lean(40);
+      await pass(30_000);
+      assert.deepEqual([flown.length, env.controls.mode, input.controlMode, env.saved.filter((m: string) => m !== mode)], [0, mode, mode, []]);
+      assert.ok(!input.tiltActive && !input.tilt.on, "sensor off");
+      assert.deepEqual(toasts.filter((s) => /stick/.test(s)), []);
+    },
+  };
+  return t;
+}
+type Page = ReturnType<typeof page>;
+
+let failures = 0;
+async function test(name: string, f: () => Promise<void>): Promise<void> {
+  try {
+    await f();
+    console.log(`PASS  ${name}`);
+  } catch (e) {
+    failures++;
+    console.log(`FAIL  ${name}: ${e instanceof Error ? e.message : e}`);
+  }
+}
+
+// --- what must not change ---
+
+await test("saved tilt: the dialog opens from the tap, and Yes flies once on tilt", async () => {
+  const t = page();
+  await t.fly();
+  assert.deepEqual([t.asked, t.flown.length], [[true], 0]);
+  await t.answer("granted");
+  assert.equal(t.flown.length, 0, "no reading yet");
+  await t.lean();
+  await t.flew({ on: "tilt", daily: true });
+});
+
+await test("saved tilt: No flies on the stick and says why, and so does a sensor with no data", async () => {
+  const t = page();
+  await t.fly();
+  await t.answer("denied");
+  await t.flew({ on: "stick", daily: true });
+  assert.match(t.toasts.at(-1)!, /Motion access is blocked/);
+  const silent = page();
+  await silent.fly();
+  await silent.answer("granted");
+  await silent.flew({ on: "stick" });
+  assert.match(silent.toasts.at(-1)!, /No motion data/);
+  assert.ok(!silent.input.tilt.on);
+});
+
+await test("saved tilt, a site already refused: the tap flies on the stick at once", async () => {
+  const t = page({ site: "denied" });
+  await t.fly();
+  await t.flew({ on: "stick" });
+});
+
+await test("control picker: touch flies at once, tilt asks from Confirm", async () => {
+  const s = page({ picker: true, mode: "stick" });
+  await s.fly();
+  assert.equal(s.flown.length, 0);
+  await s.tap("Touch");
+  await s.flew({ on: "stick" });
+  assert.equal(s.asked.length, 0);
+  const t = page({ picker: true, mode: "stick" });
+  await t.fly();
+  await t.tap("Tilt");
+  assert.equal(t.asked.length, 0);
+  await t.tap("Confirm");
+  assert.deepEqual(t.asked, [true]);
+  await t.answer("granted");
+  await t.lean();
+  await t.flew({ on: "tilt" });
+  assert.deepEqual(t.env.controls.tiltNeutral, { beta: 10, gamma: 0 });
+});
+
+await test("stick, keyboard, training, unlocked practice and the cap launch or refuse at once, with no motion request", async () => {
+  for (const [name, args, left, want] of [
+    ["stick", [true], 3, { daily: true }], ["training", [false, "classic", true], 3, { training: true }],
+    ["practice", [true, "classic", false, true], 0, { unranked: true }], ["spent", [true], 0, null], ["keyboard", [true], 3, { daily: true }],
+  ] as const) {
+    for (const mode of name === "spent" || name === "keyboard" ? (["tilt", "stick"] as const) : (["stick"] as const)) {
+      const t = page({ mode });
+      t.env.left = left;
+      if (name === "keyboard") touch = false;
+      await t.fly(...args);
+      await t.fly(...args);
+      assert.equal(t.asked.length, 0, name);
+      if (want) await t.flew(want);
+      else assert.equal(t.flown.length, 0, name);
+    }
+  }
+});
+
+await test("a guest's First Flight starts on saved tilt, as training", async () => {
+  const t = page({ who: "guest" });
+  t.env.newcomer = true;
+  await t.fly();
+  await t.answer("granted");
+  await t.lean();
+  await t.flew({ on: "tilt", firstFlight: true, training: true, daily: false });
+});
+
+await test("training and practice on saved tilt wait for the sensor, then keep what was asked for", async () => {
+  for (const [args, left, want] of [[[false, "classic", true], 3, { training: true }], [[true, "classic", false, true], 0, { unranked: true }]] as const) {
+    const t = page();
+    t.env.left = left;
+    await t.fly(...args);
+    await t.answer("granted");
+    await t.lean();
+    await t.flew({ on: "tilt", ...want });
+  }
+});
+
+// --- the account check outlives the tap ---
+
+await test("account check, then the browser wants a tap: Confirm gives it, and the flight is on tilt", async () => {
+  const t = page({ who: "unconfirmed" });
+  await t.fly();
+  assert.equal(t.asked.length, 0, "nothing asked while the count is unknown");
+  await t.account(true);
+  assert.deepEqual([t.flown.length, t.env.saved, t.sees("Confirm")], [0, [], true]);
+  await t.tap("Confirm", 3);
+  assert.deepEqual(t.asked, [false, true, true, true]);
+  await t.answer("granted");
+  await t.lean();
+  await t.flew({ on: "tilt", daily: true });
+  assert.ok(!t.env.saved.includes("stick"));
+});
+
+await test("account check, then Confirm: Cancel goes back to the lobby and keeps tilt, No flies on the stick", async () => {
+  const t = page({ who: "unconfirmed" });
+  await t.fly();
+  await t.account(true);
+  await t.tap("Cancel");
+  assert.ok(t.ui.lobbyInFront());
+  await t.nothing();
+  const no = page({ who: "unconfirmed" });
+  await no.fly();
+  await no.account(true);
+  await no.tap("Confirm");
+  await no.answer("denied");
+  await no.flew({ on: "stick" });
+});
+
+await test("account check with access already given: no extra tap; already refused: the stick", async () => {
+  for (const [site, on] of [["granted", "tilt"], ["denied", "stick"]] as const) {
+    const t = page({ who: "unconfirmed", site });
+    await t.fly();
+    await t.account(true);
+    assert.ok(!t.sees("Confirm"));
+    await t.lean();
+    await t.flew({ on });
+  }
+});
+
+await test("a browser that rejects even a real tap flies on the stick, it does not ask for taps for ever", async () => {
+  const t = page({ who: "unconfirmed" });
+  g.DeviceOrientationEvent.requestPermission = async () => {
+    throw new DOMException("not here", "NotAllowedError");
+  };
+  await t.fly();
+  await t.account(true);
+  await t.tap("Confirm");
+  await t.flew({ on: "stick" });
+});
+
+await test("no motion request when the check fails or finds nothing left", async () => {
+  for (const known of [false, true]) {
+    const t = page({ who: "unconfirmed" });
+    await t.fly();
+    t.env.left = 0;
+    await t.account(known);
+    assert.equal(t.asked.length, 0);
+    await t.nothing();
+  }
+});
+
+await test("the control picker left open: Confirm asks nothing once the flights are spent, and checks an unknown account first", async () => {
+  const spent = page({ picker: true });
+  await spent.fly();
+  await spent.tap("Tilt");
+  spent.env.left = 0;
+  await spent.tap("Confirm");
+  assert.equal(spent.asked.length, 0);
+  assert.ok(spent.ui.lobbyInFront());
+  await spent.nothing();
+  const t = page({ picker: true, mode: "stick" });
+  await t.fly();
+  await t.tap("Tilt");
+  Object.assign(t.api, { accountPending: true });
+  await t.tap("Confirm");
+  assert.equal(t.asked.length, 0);
+  await t.account(true);
+  await t.tap("Confirm");
+  await t.answer("granted");
+  await t.lean();
+  await t.flew({ on: "tilt" });
+});
+
+// --- the player moves on while the dialog is up or the sensor warms up ---
+
+const LEAVING: Record<string, (t: Page) => unknown> = {
+  "another pilot": (t) => t.signIn("Somebody"),
+  "signed out": (t) => t.signIn(null),
+  "another screen": (t) => t.elsewhere(),
+  "a flight under way": (t) => (t.env.state = "playing"),
+  "the tutorial": (t) => (t.env.state = "tutorial"),
+};
+for (const picker of [false, true]) {
+  for (const when of ["dialog", "refusal", "warm-up"]) {
+    await test(`${picker ? "picker" : "saved tilt"}, ${when}: a launch left behind never flies and leaves the controls alone`, async () => {
+      for (const [how, leave] of Object.entries(LEAVING)) {
+        const t = page({ picker, mode: picker ? "stick" : "tilt" });
+        await t.fly();
+        if (picker) {
+          await t.tap("Tilt");
+          await t.tap("Confirm");
+        }
+        if (when === "warm-up") await t.answer("granted");
+        leave(t);
+        if (when !== "warm-up") await t.answer(when === "dialog" ? "granted" : "denied");
+        await t.nothing().catch((e) => assert.fail(`${how}: ${e.message}`));
+      }
+    });
+  }
+}
+
+await test("a guest who signs in while the dialog is up has not pressed launch as that pilot", async () => {
+  const t = page({ who: "guest" });
+  await t.fly();
+  t.signIn("Newcomer");
+  await t.answer("granted");
+  await t.nothing();
+});
+
+await test("a lobby repaint while the dialog is up is not leaving it", async () => {
+  const t = page();
+  await t.fly();
+  t.call.showMenu();
+  await t.answer("granted");
+  t.call.showMenu();
+  await t.lean();
+  await t.flew({ on: "tilt" });
+});
+
+await test("after a dropped launch the next press works, on tilt, from a fresh angle", async () => {
+  const t = page();
+  await t.fly();
+  await t.answer("granted");
+  t.elsewhere();
+  await t.lean(60);
+  t.call.showMenu();
+  await t.fly();
+  assert.equal(t.flown.length, 0);
+  await t.lean(25);
+  await t.flew({ on: "tilt" });
+  assert.equal(t.env.controls.tiltNeutral.beta, 25);
+});
+
+// --- one launch, the latest ---
+
+await test("repeated taps fly once, on the dialog and during the warm-up", async () => {
+  for (const picker of [false, true]) {
+    const t = page({ picker });
+    await t.fly();
+    if (picker) await t.tap("Tilt");
+    const again = (): Promise<void> => (picker ? t.tap("Confirm", 3) : t.fly());
+    await again();
+    await again();
+    await t.answer("granted");
+    await again();
+    await t.lean();
+    await t.flew({ on: "tilt" });
+  }
+});
+
+await test("a second tap during the warm-up, then leaving, still turns the sensor off", async () => {
+  const t = page();
+  await t.fly();
+  await t.answer("granted");
+  await t.fly();
+  t.elsewhere();
+  await t.nothing();
+});
+
+await test("a newer press owns the launch: Daily left for Training flies Training only", async () => {
+  const t = page();
+  await t.fly();
+  await t.fly(false, "classic", true);
+  await t.answer("granted");
+  await t.lean();
+  await t.flew({ training: true, daily: false });
+});
+
+await test("picker: Cancel, then touch: one stick flight, and the late Yes does not turn tilt on", async () => {
+  const t = page({ picker: true, mode: "stick" });
+  await t.fly();
+  await t.tap("Tilt");
+  await t.tap("Confirm");
+  await t.tap("Cancel");
+  await t.tap("Touch");
+  await t.answer("granted");
+  await t.lean();
+  t.env.state = "playing";
+  await t.lean(40);
+  await t.flew({ on: "stick" });
+  assert.ok(!t.input.tiltActive && !t.input.tilt.on && t.env.controls.mode === "stick");
+});
+
+await test("an archive day left waiting does not redirect the next Daily", async () => {
+  for (const late of [false, true]) {
+    const t = page();
+    await t.act(() => t.call.playArchiveDay("2026-12-10"));
+    t.elsewhere();
+    if (!late) await t.answer("granted");
+    t.call.showMenu();
+    await t.fly();
+    if (late) await t.answer("granted");
+    await t.lean();
+    await t.flew({ on: "tilt", day: null });
+  }
+  const kept = page();
+  await kept.act(() => kept.call.playArchiveDay("2026-12-10"));
+  await kept.answer("granted");
+  await kept.lean();
+  await kept.flew({ day: "2026-12-10" });
+});
+
+// --- changing the controls from Pause and Settings ---
+
+const paused = async (o: Opts = {}): Promise<Page> => {
+  const t = page({ mode: "stick", ...o });
+  t.env.state = "paused";
+  t.ui.showPause();
+  await t.tap("Switch to tilt");
+  await t.tap("Confirm", 2);
+  return t;
+};
+
+await test("Pause: Switch to tilt works, and No goes back to Pause on the stick", async () => {
+  const t = await paused();
+  await t.answer("granted");
+  await t.lean();
+  assert.ok(t.input.tiltActive && t.sees("Switch to touch"));
+  const no = await paused();
+  await no.answer("denied");
+  assert.ok(no.sees("Switch to tilt") && no.env.controls.mode === "stick");
+  assert.equal(no.toasts.length, 1);
+});
+
+await test("Pause: Cancel and Resume before the answer keep the stick, and Pause does not come back over the flight", async () => {
+  for (const when of ["dialog", "warm-up"]) {
+    for (const resume of [false, true]) {
+      const t = await paused();
+      if (when === "warm-up") await t.answer("granted");
+      await t.tap("Cancel");
+      if (resume) await t.tap("Resume");
+      if (when === "dialog") await t.answer("granted");
+      await t.nothing();
+      assert.equal(t.sees("Resume"), !resume);
+    }
+  }
+});
+
+await test("Settings: the choice holds after leaving the screen, but never lands in a flight", async () => {
+  for (const flying of [false, true]) {
+    const t = page({ mode: "stick" });
+    await t.act(() => void t.ui.cb.onControlModeChange("tilt"));
+    t.call.showMenu();
+    if (flying) t.env.state = "playing";
+    await t.answer("granted");
+    if (flying) await t.nothing();
+    else {
+      await t.lean();
+      assert.deepEqual([t.env.controls.mode, t.input.tiltActive, t.flown.length], ["tilt", true, 0]);
+    }
+  }
+});
+
+await test("Settings: Tilt, then Stick before the answer, stays on the stick", async () => {
+  const t = page({ mode: "stick" });
+  await t.act(() => void t.ui.cb.onControlModeChange("tilt"));
+  await t.act(() => void t.ui.cb.onControlModeChange("stick"));
+  await t.answer("granted");
+  await t.nothing();
+});
+
+// --- the app: Core Motion through the Swift bridge ---
+
+await test("app: the boot launch asks Swift, needs no tap, and flies on tilt", async () => {
+  for (const who of ["pilot", "unconfirmed"] as const) {
+    const t = page({ native: true, who });
+    t.call.beginLaunch(true);
+    await flush();
+    if (who === "unconfirmed") await t.account(true);
+    assert.deepEqual([t.posted, t.sees("Confirm")], [["requestMotion"], false]);
+    await t.answer("granted");
+    await t.lean();
+    await t.flew({ on: "tilt" });
+    assert.ok(!t.posted.includes("stopMotion"));
+  }
+});
+
+await test("app: no answer in 20 seconds flies on the stick", async () => {
+  const t = page({ native: true });
+  t.call.beginLaunch(true);
+  await t.flew({ on: "stick" });
+});
+
+await test("app: a launch whose pilot has gone stops Core Motion and goes back to Home", async () => {
+  const t = page({ native: true });
+  t.call.beginLaunch(true);
+  await flush();
+  t.signIn("Somebody");
+  await t.answer("granted");
+  await t.nothing();
+  assert.deepEqual([t.posted, t.env.home], [["requestMotion", "stopMotion"], 1]);
+});
+
+await test("app: a second Confirm while the sensor starts does not wait for an answer Swift will not repeat", async () => {
+  const t = page({ native: true, picker: true, mode: "stick" });
+  t.call.beginLaunch(true);
+  await t.tap("Tilt");
+  await t.tap("Confirm");
+  await t.answer("granted");
+  await t.tap("Confirm");
+  await t.lean();
+  assert.equal(t.flown.length, 1);
+  await t.flew({ on: "tilt" });
+  assert.deepEqual(t.posted, ["requestMotion"]);
+});
+
+console.log(failures ? `\n${failures} failed` : "\nAll tilt launch checks passed");
+process.exit(failures ? 1 : 0);

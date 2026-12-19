@@ -12,6 +12,12 @@ export interface TiltReading {
   gamma: number; // left-right tilt, degrees
 }
 
+/**
+ * "needs-tap": the browser has not asked the player, because no recent tap was behind the request
+ * (Safari rejects with NotAllowedError). Not a refusal: a refusal resolves as "denied".
+ */
+export type MotionAccess = "granted" | "denied" | "needs-tap";
+
 function nativeMotionBridge(): { postMessage: (m: unknown) => void } | undefined {
   try {
     return (
@@ -57,9 +63,15 @@ export class TiltControl {
     this.neutral = n;
   }
 
-  /** Must be called from a user gesture on iOS; resolves true elsewhere. */
-  async requestPermission(): Promise<boolean> {
-    if (!TiltControl.supported()) return false;
+  /** The sensor is running (it may not have sent anything yet). */
+  get on(): boolean {
+    return this.listening;
+  }
+
+  /** Must be called from a user gesture on iOS the first time; granted elsewhere. */
+  async requestPermission(): Promise<MotionAccess> {
+    if (!TiltControl.supported()) return "denied";
+    if (this.listening) return "granted"; // the native shell does not answer again while its sensor runs
     const native = nativeMotionBridge();
     if (native) {
       this.granted = await new Promise<boolean>((resolve) => {
@@ -83,21 +95,22 @@ export class TiltControl {
           done(false);
         }
       });
-      return this.granted;
+      return this.granted ? "granted" : "denied";
     }
     if (!TiltControl.needsPermission()) {
       this.granted = true;
-      return true;
+      return "granted";
     }
     try {
       const r = await (
         DeviceOrientationEvent as unknown as { requestPermission(): Promise<string> }
       ).requestPermission();
       this.granted = r === "granted";
-    } catch {
+    } catch (e) {
       this.granted = false;
+      if ((e as { name?: string } | null)?.name === "NotAllowedError") return "needs-tap";
     }
-    return this.granted;
+    return this.granted ? "granted" : "denied";
   }
 
   start(): void {
@@ -111,6 +124,7 @@ export class TiltControl {
   stop(): void {
     if (this.listening) {
       this.listening = false;
+      this.reading = null; // the next start takes its neutral from a fresh angle, not this one
       window.removeEventListener("deviceorientation", this.onOrientation);
       window.removeEventListener("oriontilt", this.onNativeTilt);
     }

@@ -3887,9 +3887,16 @@ export class Ui {
         screen.appendChild(toTouch);
       } else {
         const toTilt = this.button("Switch to tilt", false, () => {
+          let asked = false;
           this.showTiltReadyConfirm(
             () => {
-              void this.cb.onControlModeChange("tilt").then(() => this.showPause());
+              if (asked) return;
+              asked = true;
+              const confirm = this.frontScreen();
+              void this.cb.onControlModeChange("tilt").then(() => {
+                // cancelled or resumed meanwhile: do not put Pause over the flight
+                if (this.frontScreen() === confirm) this.showPause();
+              });
             },
             () => this.showPause(),
           );

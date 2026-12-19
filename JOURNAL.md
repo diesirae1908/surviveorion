@@ -4,6 +4,30 @@ Newest first. Every substantive change gets a dated entry here (what changed,
 why, commit hash, follow-ups), committed together with the work. See
 `AGENTS.md` -> "Recording your work".
 
+## 2026-12-19 PT | A launch waiting for the motion sensor belongs to its press, and tilt survives the account check
+
+Follow-up to `43732a7`. Sam's tilt launch probe failed 4 of 12 cases there. A returning pilot on saved tilt whose profile took longer than the tap stays valid was switched to the stick and launched, because Safari's "a tap is needed" was read as a refusal. And a late answer to the motion dialog launched a flight after the pilot, the screen or the state had changed.
+
+- Safari's `NotAllowedError` is now told apart from a refusal. After an account check it brings up the existing HOLD YOUR POSITION screen: Confirm is the tap the browser wants, Cancel goes to the lobby and keeps tilt. If the site already has access there is no extra tap. It does not depend on the browser's activation API. The request is only made once the count is known and a flight is left, also from a control picker left open.
+- The launch waiting for tilt is held the same way as the one waiting for the account (`holdLaunch`): a newer press, another pilot, screen or state drops it, during the dialog and the sensor warm-up. A lobby repaint is not leaving it. A guest's press does not become the launch of a pilot who signs in meanwhile.
+- A dropped request changes no saved control, shows no message and turns off a sensor it had started, which could otherwise take over a later stick flight. Choosing the stick cancels a waiting tilt request.
+- Pause: Cancel or Resume before the answer keeps the stick, and Pause no longer comes back over the flight. Settings: the choice still holds after leaving the screen, but never lands in a flight.
+- An archive day left waiting no longer redirects the next Daily.
+- The neutral angle after a restart of the sensor comes from a fresh reading.
+- In the app, a second request while the sensor runs is not sent: Swift does not answer it, which meant 20 seconds and then the stick. A dropped launch there goes back to Home.
+
+A refusal, or no sensor data, still flies on the stick with the same message. No new text, and no Swift, scoring, cap, server, tracking, switch or stored-format change.
+
+Checks: new `test:tilt-launch` (real launch functions, `TiltControl` and screens, real button presses). Expectations that changed: none. Four test files lift the new functions.
+
+Known limits:
+- Simulated dialog and sensor. Not tried on an iPhone or in Safari.
+- A launch that waits up to 1.5 s for the switch rows (`flagsReady`) is still not tied to its screen or pilot, with any controls.
+- The browser's dialog cannot be taken back. After leaving, it stays until answered, and the answer is remembered by the browser.
+- If only the pilot changed, the dropped launch says nothing. Pressing again works.
+
+Uncommitted, for Sam to review.
+
 ## 2026-12-19 PT | A refused flight is undone by itself, not by its numbers, and leaves the device's records
 
 Follow-up to `6c24392`. Sam's `--matching` probe flew two real simulated flights with the same score, time and multiplier (1706, 15.05 s, 4.4). Both were refused for the cap, for two pilots in one tab. The second pilot (best 270) got the first one's 480 back and could share it, because the page looked refused runs up by their numbers. Both refusals also left 1706 and 15.05 s as the device's all-time records.

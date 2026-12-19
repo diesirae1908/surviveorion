@@ -720,23 +720,46 @@ function budgetUnchecked(): boolean {
   return DAILY_ONLY && !PREVIEW_ACTIVE && !isArchiveRun() && api.accountPending === true && !unlimitedDailyRuns();
 }
 
-/** The launch waiting for that answer, and the screen it was asked from. The latest press wins. */
-let launchCheck: { screen: Element | null; inLobby: boolean } | null = null;
+/** A launch waiting for an answer: the pilot's account, or the motion sensor. */
+interface HeldLaunch {
+  /** The screen it was asked from (showMenu moves it along when it repaints the lobby). */
+  screen: Element | null;
+  inLobby: boolean;
+  /** Still on that screen, in that state. */
+  here: () => boolean;
+  /** Still there, as the same pilot. */
+  wanted: () => boolean;
+}
+/** The launch being held. The latest press wins. */
+let launchCheck: HeldLaunch | null = null;
+
+/** Hold the launch just asked for, in place of any other, until its answer comes. */
+function holdLaunch(): HeldLaunch {
+  const askedIn = state;
+  const pilot = launchPilot();
+  const held: HeldLaunch = {
+    screen: ui.frontScreen(),
+    inLobby: ui.lobbyInFront(),
+    here: () => state === askedIn && ui.frontScreen() === held.screen,
+    // a guest's press is not the go of whoever has signed in since
+    wanted: () => held.here() && (pilot ? pilotStillOn({ pilot }) : !launchPilot()),
+  };
+  launchCheck = held;
+  return held;
+}
 
 /**
  * Ask the server whose session this is, then run `launch`, whose own gates decide with the real count.
  * Nothing happens if the pilot, the screen or the state has changed by then.
  */
 async function checkBudget(launch: () => void): Promise<void> {
-  const check = (launchCheck = { screen: ui.frontScreen(), inLobby: ui.lobbyInFront() });
-  const askedIn = state;
-  const pilot = launchPilot();
+  const check = holdLaunch();
   ui.toast("Checking your attempts…");
   const known = await api.confirmAccount();
   if (launchCheck !== check) return; // a newer press has its own answer coming
   launchCheck = null;
   ui.hideToast();
-  if (state !== askedIn || ui.frontScreen() !== check.screen || !pilotStillOn({ pilot })) return;
+  if (!check.wanted()) return;
   if (known) return launch();
   ui.toast(api.online ? "Couldn't check your attempts. Try again." : "Can't reach patrol command. Training Ground is open offline.");
   if (IS_NATIVE_PLAY && state !== "gameover") quitToMenu(); // nothing to press again here: back to Home
@@ -1233,25 +1256,45 @@ if (controls.mode === "tilt" && !TiltControl.needsPermission()) {
   input.tilt.start();
 }
 
-type TiltEnableResult = "ok" | "denied" | "no-data";
+/** "stale": nobody wants this answer any more. "needs-tap": see MotionAccess. Both leave the controls alone. */
+type TiltEnableResult = "ok" | "denied" | "no-data" | "needs-tap" | "stale";
 
-/** Permission + sensor warm-up + neutral capture. Non-"ok" = fall back to stick. */
-async function enableTilt(): Promise<TiltEnableResult> {
+/** The latest request for tilt still running, and whether the sensor was already on before it. */
+let tiltAsk: { wasOn: boolean } | null = null;
+
+/**
+ * Permission + sensor warm-up + neutral capture. "denied" and "no-data" = fall back to stick.
+ * The permission dialog stays up as long as the player likes, so `wanted` is asked again after every
+ * wait. A newer request, or choosing the stick, also makes this one stale.
+ */
+async function enableTilt(wanted: () => boolean): Promise<TiltEnableResult> {
   if (!TiltControl.supported()) return "denied";
-  if (!(await input.tilt.requestPermission())) return "denied";
+  const ask = (tiltAsk = { wasOn: tiltAsk ? tiltAsk.wasOn : input.tilt.on });
+  const end = (result: TiltEnableResult): TiltEnableResult => {
+    if (tiltAsk !== ask) return "stale";
+    tiltAsk = null;
+    // a sensor left running would take the steering over in the middle of a later stick flight
+    if (result === "stale" && !ask.wasOn) input.tilt.stop();
+    return result;
+  };
+  const stale = (): boolean => tiltAsk !== ask || !wanted();
+  const access = await input.tilt.requestPermission();
+  if (stale()) return end("stale");
+  if (access !== "granted") return end(access);
   input.tilt.start();
   // the first sensor reading can lag the permission grant by a few frames
   let neutral = input.tilt.calibrate();
   for (let i = 0; i < 20 && !neutral; i++) {
     await new Promise((r) => setTimeout(r, 50));
+    if (stale()) return end("stale");
     neutral = input.tilt.calibrate();
   }
-  if (!neutral) return "no-data";
+  if (!neutral) return end("no-data");
   controls.mode = "tilt";
   controls.tiltNeutral = neutral;
   input.controlMode = "tilt";
   saveControlPrefs(controls);
-  return "ok";
+  return end("ok");
 }
 
 /**
@@ -1274,6 +1317,7 @@ function failTiltToStick(reason: TiltEnableResult): void {
 }
 
 function setStickMode(): void {
+  tiltAsk = null; // a tilt request still waiting must not take the stick back
   controls.mode = "stick";
   input.controlMode = "stick";
   input.tilt.stop();
@@ -1339,7 +1383,10 @@ function shareCurrent(format: ShareFormat): Promise<ShareOutcome> {
 
 const ui = new Ui(settings, {
   onPlay: (gameMode) => beginLaunch(false, gameMode),
-  onDaily: () => beginLaunch(true),
+  onDaily: () => {
+    webArchiveDate = null; // today's patrol, also if an archive launch was left waiting for the motion sensor
+    beginLaunch(true);
+  },
   onLaunchUnranked: () => beginLaunch(true, "classic", false, true),
   onResume: resume,
   // restarts keep the mode chosen at launch (no picker friction) and use the
@@ -1392,8 +1439,12 @@ const ui = new Ui(settings, {
     // Flight only. runMode (the board this run files on) stays whatever
     // startRun captured. Does not spend a Daily attempt or restart.
     if (mode === "tilt") {
-      const r = await enableTilt();
-      if (r !== "ok") failTiltToStick(r);
+      // never mid-flight: a late answer counts only in the state it was asked in, and on Pause only
+      // while its own screen is still up (Cancel and Resume both leave it)
+      const askedIn = state;
+      const screen = ui.frontScreen();
+      const r = await enableTilt(() => state === askedIn && (state !== "paused" || ui.frontScreen() === screen));
+      if (r !== "ok" && r !== "stale") failTiltToStick(r);
     } else {
       setStickMode();
     }
@@ -2009,14 +2060,15 @@ function renderPatrolCalendar(): void {
  * Launch entry point: on touch devices with a motion sensor, first offer the
  * choice between the default touch stick and tilt mode.
  * Desktop has no sensor, so it goes straight in.
+ * `tapped` is false when the press had to wait for the account: its tap may no longer count for the browser.
  */
-function beginLaunch(daily: boolean, gameMode: GameMode = "classic", training = false, unranked = false): void {
+function beginLaunch(daily: boolean, gameMode: GameMode = "classic", training = false, unranked = false, tapped = true): void {
   ensureSessionRecording();
   if (state === "launching") return;
   launchCheck = null; // this press replaces one still being checked
   // before the offline gate: a profile lost to the connection is asked for again here
   if (daily && !training && budgetUnchecked() && !(unranked && unrankedDailyUnlocked())) {
-    void checkBudget(() => beginLaunch(daily, gameMode, training, unranked));
+    void checkBudget(() => beginLaunch(daily, gameMode, training, unranked, false));
     return;
   }
   if (daily && !training && !api.online) {
@@ -2087,10 +2139,7 @@ function beginLaunch(daily: boolean, gameMode: GameMode = "classic", training = 
       controls.tiltPromptSeen = true;
       saveControlPrefs(controls);
       if (mode === "tilt") {
-        void enableTilt().then((r) => {
-          if (r !== "ok") failTiltToStick(r); // permission denied -> fly with the stick
-          doLaunch();
-        });
+        void launchOnTilt(true);
       } else {
         setStickMode();
         doLaunch();
@@ -2104,10 +2153,7 @@ function beginLaunch(daily: boolean, gameMode: GameMode = "classic", training = 
       saveControlPrefs(controls);
     }
     if (controls.mode === "tilt" && !input.tilt.ready) {
-      void enableTilt().then((r) => {
-        if (r !== "ok") failTiltToStick(r);
-        doLaunch();
-      });
+      void launchOnTilt(tapped);
       return;
     }
     if (controls.mode !== "tilt") setStickMode();
@@ -2115,8 +2161,61 @@ function beginLaunch(daily: boolean, gameMode: GameMode = "classic", training = 
   doLaunch();
 }
 
+/**
+ * Get the tilt sensor going for the launch just asked for, then launch, on the stick if the player said
+ * no or the phone has no data. Nothing happens if the pilot, the screen or the state has changed by then.
+ */
+async function launchOnTilt(tapped: boolean): Promise<void> {
+  if (state === "launching" || briefingOpen) return;
+  // the control picker can stay up for long: no motion request for a flight that cannot go ahead
+  if (!clearedToLaunch(() => void launchOnTilt(false))) return;
+  const check = holdLaunch();
+  const r = await enableTilt(() => launchCheck === check && check.wanted());
+  if (launchCheck !== check) return; // a newer press has its own answer coming
+  launchCheck = null;
+  if (r === "stale" || !check.wanted()) {
+    if (check.here()) {
+      if (IS_NATIVE_PLAY && state !== "gameover") quitToMenu(); // nothing to press again here: back to Home
+    } else if (webArchiveDate) {
+      webArchiveDate = null; // the next Daily is today's, not the archive day left behind
+      refreshLobby();
+    }
+    return;
+  }
+  if (r === "needs-tap" && !tapped) {
+    // this Confirm is the tap the browser wants
+    ui.showTiltReadyConfirm(() => void launchOnTilt(true), quitToMenu);
+    return;
+  }
+  if (r !== "ok") failTiltToStick(r); // permission denied -> fly with the stick
+  doLaunch();
+}
+
 /** True while the mission briefing is up: launch handlers (Space, taps, retries) are ignored. */
 let briefingOpen = false;
+
+/**
+ * The gates of the pending launch. False if it is refused (back to the lobby), or has to wait for the
+ * pilot's account first: `again` then runs once that is known.
+ */
+function clearedToLaunch(again: () => void): boolean {
+  launchCheck = null;
+  if (pendingDaily && budgetUnchecked() && !(pendingUnranked && unrankedDailyUnlocked())) {
+    void checkBudget(again);
+    return false;
+  }
+  // daily-only retry path (Fly again / Space): the attempt budget still
+  // rules, except for a preview run or an unlocked unranked practice replay.
+  if (pendingUnranked && !unrankedDailyUnlocked()) {
+    quitToMenu();
+    return false;
+  }
+  if (pendingDaily && !pendingUnranked && dailyLaunchBlocked()) {
+    quitToMenu();
+    return false;
+  }
+  return true;
+}
 
 function doLaunch(quick = false): void {
   if (state === "launching" || briefingOpen) return;
@@ -2128,21 +2227,7 @@ function doLaunch(quick = false): void {
     void flagsReady(1500).then(() => doLaunch(quick));
     return;
   }
-  launchCheck = null;
-  if (pendingDaily && budgetUnchecked() && !(pendingUnranked && unrankedDailyUnlocked())) {
-    void checkBudget(() => doLaunch(quick));
-    return;
-  }
-  // daily-only retry path (Fly again / Space): the attempt budget still
-  // rules, except for a preview run or an unlocked unranked practice replay.
-  if (pendingUnranked && !unrankedDailyUnlocked()) {
-    quitToMenu();
-    return;
-  }
-  if (pendingDaily && !pendingUnranked && dailyLaunchBlocked()) {
-    quitToMenu();
-    return;
-  }
+  if (!clearedToLaunch(() => doLaunch(quick))) return;
   // Mission briefing (ui.lobby, web only). Every early return above stays first,
   // so a blocked or waiting launch never opens it. The stub never shows.
   const briefingCtx = buildBriefingContext(quick);

@@ -195,10 +195,10 @@ const LIFTED = [
   "comparesWithToday", "refreshResultBoard", "showGameOverUi", "currentPilot", "launchPilot", "flightPilot", "ownsDay", "pilotStillOn", "renderRankResult", "submitRun", "fillDailyBoard",
   "startRun", "dailySeed", "onGameOver", "shareCurrent", "dailyLobbyInfo",
   "knownPilot", "pilotOwner", "fitsPilot", "holdsDay", "pilotDay", "rankedAttemptsLeft", "flightDay", "keepPageDay", "earlyFlights", "catchUpDays",
-  "budgetUnchecked", "checkBudget", "refreshLobby", "dropCappedRun",
+  "budgetUnchecked", "holdLaunch", "checkBudget", "refreshLobby", "dropCappedRun",
 ];
 /** The launch path and its gates. Only the cases that press the lobby's buttons lift them; the others keep stand-ins. */
-const GATES = ["beginLaunch", "doLaunch", "dailyLaunchBlocked", "unrankedDailyUnlocked", "quitToMenu", "showMenu"];
+const GATES = ["beginLaunch", "clearedToLaunch", "doLaunch", "dailyLaunchBlocked", "unrankedDailyUnlocked", "quitToMenu", "showMenu"];
 const lift = (names: string[]): string => names.map((name) => {
   const fn = main.code.match(new RegExp(`^(?:async )?function ${name}\\([\\s\\S]*?^}`, "m"));
   if (!fn) throw new Error(`main.ts no longer has ${name}()`);
