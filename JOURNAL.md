@@ -4,6 +4,11 @@ Newest first. Every substantive change gets a dated entry here (what changed,
 why, commit hash, follow-ups), committed together with the work. See
 `AGENTS.md` -> "Recording your work".
 
+## 2026-12-18 PT: Reproducible calendar and game test runner
+
+- Review of `2f1359f` found that a clean install lacked the TypeScript test runner. Pin the tested `tsx` 4.23.16 as a dev dependency so the Mac calendar check and Linux tests can run offline after installation.
+- Verified a clean install and an offline Swift date sweep. The built game bundle is unchanged. No runtime dependency or game rule changes.
+
 ## 2026-12-18 PT: iOS patrol midnight on clock-change days, rehearsal test fixtures
 
 - Why: `PatrolDate.dayStart` (Swift) used the Pacific offset at noon to place midnight, so the native countdown and the reminder times built on `nextMidnight` were one hour early for Mar 14, 2027 and one hour late for Nov 7, 2027. The web client and the server already refine this.
