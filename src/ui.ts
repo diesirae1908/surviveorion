@@ -4605,7 +4605,7 @@ export class Ui {
     );
   }
 
-  /** Offer a retry after a submission failure. `unsure`: an earlier send may have been saved, and a retry can't count twice. */
+  /** Offer a retry after a submission failure. `unsure`: an earlier send may have been saved. A retry can't count twice. */
   showGameOverSubmitError(onRetry: () => void, unsure = false): void {
     const line = document.getElementById("rank-line");
     if (!line) return;

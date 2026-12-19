@@ -313,7 +313,7 @@ function land(t: Tab, score: number): void {
 }
 /** The score lands on the board; `mint` false leaves the link request open. */
 async function file(t: Tab, mint = true): Promise<void> {
-  to("POST", "/api/scores").at(-1)!.ok({ best: 1, worldRank: null, countryRank: null, dailyRank: 4 });
+  to("POST", "/api/scores/conditional").at(-1)!.ok({ best: 1, worldRank: null, countryRank: null, dailyRank: 4 });
   await flush();
   if (mint) await minted();
 }
@@ -400,7 +400,7 @@ for (const v2 of [false, true]) {
     land(t, 24_000);
     await saveAs("Alpha");
     nothingOfTheLink("hidden once the name is taken");
-    assert.equal(to("POST", "/api/scores").length, 1, "the score is still sent");
+    assert.equal(to("POST", "/api/scores/conditional").length, 1, "the score is still sent");
     await file(t, false);
     await minted();
     t.env.timers[0]();

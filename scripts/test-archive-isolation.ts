@@ -134,6 +134,7 @@ function boot(over: Env = {}): { env: Env; pending: Pending[]; ui: Record<string
     api: {
       online: true, signedIn: true, isGuest: false, clipInbox: false, user: { callsign: "Pilot", country: "CA" },
       requestRunToken: async (_d: unknown, live?: string) => (env.mints.push(live), env.token ?? null), logRun: async () => ({ ok: true }), dailyLeaderboardCombined: async () => ({}),
+      filedOn: () => 0,
       submitScore: (run: any) =>
         new Promise((ok, no) => pending.push({ run, ok, fail: (e: unknown = new Error("offline")) => no(e) })),
     },
@@ -506,7 +507,7 @@ await scenario("late daily answers", async () => {
   f.pending[0].fail();
   await flush();
   check("a late failure does not paint on the next result", !f.ui.showGameOverSubmitError);
-  f.pending[1].fail(new ApiError("slow down", 429));
+  f.pending[1].fail();
   await flush();
   check("its own failure still offers a retry", f.ui.showGameOverSubmitError?.length === 1);
 
@@ -623,6 +624,21 @@ await scenario("rollover refusals", async () => {
   a.pending[0].fail(closedError("PREMIUM_REQUIRED"));
   await flush();
   check("an archive refusal is not worded as a closed live patrol", !a.ui.showGameOverPatrolClosed && a.ui.showGameOverSubmitError?.length === 1);
+});
+
+await scenario("rollover after a lost reply", async () => {
+  seed();
+  const t = boot({ gold: false });
+  overMidnight(t, "daily", 30, 500);
+  t.pending[0].fail();
+  await flush();
+  check("a lost reply offers the same run again", last(t, "showGameOverSubmitError") && t.ui.showGameOverSubmitError[0][1] === true);
+  last(t, "showGameOverSubmitError")();
+  t.pending[1].fail(closedError("PATROL_EXPIRED"));
+  await flush();
+  check("a closed patrol does not prove the lost one was not saved", t.pending[1].run === t.pending[0].run && !t.ui.showGameOverPatrolClosed && /not confirmed/.test(last(t, "showGameOverSignIn")), t.ui);
+  t.call.showGameOverUi();
+  check("and nothing sends it again", t.pending.length === 2, t.pending.length);
 });
 
 await scenario("rollover with the result already up", async () => {

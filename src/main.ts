@@ -961,18 +961,25 @@ let activeRunTokenSeq = 0;
  * Retry. In memory only; each launch gets a new object, so an older run still saving keeps its own.
  */
 let activeFlight: {
-  /** scores.safeRetry: what names the flight to the server, fixed by its first protected send. */
-  id?: { runToken?: string; retryKey?: string };
   /** Who sent it first. No other account may file it. */
   pilot?: RunPilot | null;
+  /**
+   * Daily: the scores this pilot had on the patrol before this run. The server files it only while
+   * that holds, so a resend and a delayed first send can never both count. Set by the first send.
+   */
+  filedBefore?: number;
+  /** `filedBefore` was out of date and has had its one correction. */
+  recounted?: boolean;
+  /** scores.safeRetry: what names the flight to the server, fixed by its first send while on. */
+  id?: { runToken?: string; retryKey?: string };
+  /** The server is too old for a conditional save. */
+  plain?: boolean;
   /** The request in flight, or the one that filed it. */
   pending?: Promise<SubmitResult>;
-  /** A send ended without a clear answer. "protected" can be sent again, "plain" never. */
-  unsure?: "protected" | "plain";
-  /** When the first such protected send left. */
-  unsureSince?: number;
-  /** The server refused a protected send before anything was filed. */
-  plain?: boolean;
+  /** A send ended without a clear answer, so the score may be saved. `filedBefore` can't change any more. */
+  unsure?: boolean;
+  /** Nothing may be sent again. */
+  closed?: boolean;
 } = {};
 /** Opt-in local recording of the run in progress (see recorder.ts), if any. */
 let activeRecording: RecordingHandle | null = null;
@@ -3097,25 +3104,39 @@ function submitRun(finished: FinishedRun): void {
   let saved = false;
   let sent = false; // in flight or filed; only a failure opens it again
   /** One send per flight at a time. It notes how it ended before any result reads it. */
-  const send = (): Promise<SubmitResult> => {
-    const sentAt = Date.now();
-    const safe = flight.unsure === "protected" || (!!run.daily && !flight.plain && safeRetryOn());
-    if (safe) flight.id ??= run.runToken ? { runToken: run.runToken } : { runToken: undefined, retryKey: crypto.randomUUID() };
+  const send = async (): Promise<SubmitResult> => {
+    const session = api.signIn;
+    const conditional = !!run.daily && !flight.plain;
     flight.pilot ??= pilot;
-    return (safe ? api.submitScore({ ...run, ...flight.id }, true) : api.submitScore(run)).catch((e: unknown) => {
-      flight.pending = undefined;
-      if (!(e instanceof ApiError) || !e.refused) {
-        flight.unsure ??= safe ? "protected" : "plain";
-        flight.unsureSince ??= sentAt;
-      } else if (safe && !flight.unsure && (e.status === 404 || e.code === "SAFE_RETRY_OFF")) {
-        flight.plain = true; // nothing was filed, so the plain route can still take the run once
+    if (conditional) {
+      flight.filedBefore ??= api.filedOn(finished.day);
+      if (safeRetryOn()) flight.id ??= run.runToken ? { runToken: run.runToken } : { runToken: undefined, retryKey: crypto.randomUUID() };
+    }
+    try {
+      if (!conditional) return await api.submitScore(run);
+      return await api.submitScore(flight.id ? { ...run, ...flight.id } : run, flight.filedBefore);
+    } catch (e) {
+      const refusal = e instanceof ApiError && e.refused ? e : null;
+      const moved = refusal?.code === "DAILY_COUNT_CHANGED";
+      if (!refusal) flight.unsure = true;
+      // Until a reply is lost, a refusal proves this run is not stored. It can then go out again
+      // with the right count, or without one to a server that has no such route: once each.
+      let again = false;
+      if (conditional && !flight.unsure) {
+        if (refusal?.status === 404) again = flight.plain = true;
+        else if (moved && !flight.recounted && refusal?.filed !== undefined) {
+          flight.filedBefore = refusal.filed;
+          again = flight.recounted = true;
+        }
       }
+      if (again && session === api.signIn) return send();
+      // the place is taken, or no later answer could tell whether the lost one was saved
+      if (moved && !again) flight.closed = true;
+      if (flight.unsure && (!conditional || PATROL_CLOSED_CODES.has(refusal?.code ?? ""))) flight.closed = true;
+      flight.pending = undefined;
       throw e;
-    });
+    }
   };
-  /** The server forgets a protected flight after three days. Past two, a resend could count twice. */
-  const neverResend = (): boolean =>
-    flight.unsure === "plain" || (flight.unsure === "protected" && Date.now() - flight.unsureSince! > 2 * 86_400_000);
   const unsaved = (): string => (flight.unsure ? "Score not confirmed. It may already be saved." : "Score not saved.");
   // retry bypasses the api.online gate: a transient failure marks us offline
   const trySubmit = async (): Promise<void> => {
@@ -3123,7 +3144,7 @@ function submitRun(finished: FinishedRun): void {
     if (flight.pilot) pilot = finished.pilot = flight.pilot;
     // a redraw waits for a request already out, whoever is signed in now: it sends nothing
     if (!flight.pending) {
-      if (neverResend()) return sayUnconfirmed();
+      if (flight.closed) return sayClosed();
       if (!pilotStillOn(finished)) return askForPilot();
       if (pilot && pilot.signIn !== api.signIn) {
         syncDayRecord();
@@ -3132,16 +3153,13 @@ function submitRun(finished: FinishedRun): void {
     }
     sent = true;
     const session = api.signIn;
-    const protectable = !flight.plain;
     let result: SubmitResult;
     try {
       result = await (flight.pending ??= send());
     } catch (e) {
       sent = false;
-      // refused unfiled for want of protection: send it plain, also once the result is gone
-      if (protectable && flight.plain) return trySubmit();
       if (finishedRun !== finished) return;
-      if (neverResend()) return sayUnconfirmed();
+      if (flight.closed) return sayClosed();
       if (handlePatrolRefusal(e)) return;
       if (e instanceof ApiError && e.status === 429 && e.code === "DAILY_LIMIT") {
         ui.showGameOverSignIn("All ranked attempts used for this patrol. Check the board for your best.", null);
@@ -3159,10 +3177,10 @@ function submitRun(finished: FinishedRun): void {
     saved = true;
     renderRankResult(result, finished);
   };
-  /** A resend could count the run twice, so nothing offers one. */
-  const sayUnconfirmed = (): void => {
+  /** Sending again can't help, so nothing offers it. */
+  const sayClosed = (): void => {
     if (finishedRun !== finished) return;
-    ui.showGameOverSignIn("Score not confirmed. It may already be saved. Sending it again could count it twice, so check the leaderboard.", null);
+    ui.showGameOverSignIn(`${unsaved()} ${flight.unsure ? "Check the leaderboard." : "Another score from this account was saved at the same time."}`, null);
   };
   /** The session was refused or replaced. Say the score is not saved and who can save it. */
   const askForPilot = (): void => {

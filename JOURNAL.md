@@ -4,6 +4,26 @@ Newest first. Every substantive change gets a dated entry here (what changed,
 why, commit hash, follow-ups), committed together with the work. See
 `AGENTS.md` -> "Recording your work".
 
+## 2026-12-19 PT | Retry files a Daily that never arrived, and still never files it twice
+
+Follow-up to `af399a7`, which stopped duplicates by refusing to resend. An independent 512-case probe found 64 runs that were then never saved: 48 whose first send never reached the server and 16 whose first send was late. All had a page or server with `scores.safeRetry` off.
+
+Every Daily now goes to `POST /api/scores/conditional` with the number of scores the account has on that patrol before the run. The server compares it with the stored scores inside the existing write transaction and files only if they match. Otherwise it answers 409 `DAILY_COUNT_CHANGED` with the real number and writes nothing. Retry sends the same number, so either the first send or the Retry can file, never both. This holds with the switch on, off or changed in between. The callsign ledger still sets the cap but is not compared, because it outlives a deleted account and expires.
+
+The page takes the number from `/api/me` or its last saved score, and uses 0 if it knows neither. If the first answer is a clear refusal with another number, it corrects itself once, for the same sign-in. After a lost reply the number never changes, including through a sign-in or a redraw. If the place is taken by then and no receipt matches, the result says the score is not confirmed and offers no Retry. An older server answers 404 and gets the run once on the old route, only if no reply was lost before.
+
+`/api/scores/protected`, `SAFE_RETRY_OFF` and the two-day resend limit are gone. The switch stays off with no row, and now only decides whether a Retry of a saved score can show its rank. Off, the server reads and writes no receipt and an updated page sends no new id.
+
+Checks that changed: a lost reply offers Retry again with the switch off, so six tests that had moved to a 429 use a lost connection again. With the switch off at Retry, a saved run ends as "not confirmed" instead of keeping Retry until the switch returns. A closed patrol after a lost reply says "not confirmed" instead of "not ranked". `test:challenge-flight` looks for the new path.
+
+Known limits:
+- If another device files on the same patrol between the lost send and Retry, the run is refused and reported as not confirmed, even if it never arrived.
+- If the network itself repeats the first request and only the second answer comes back, the page reads it as an out-of-date number and can file twice with the switch off. The old route had the same gap.
+- A correction uses one more of the six submissions allowed per minute.
+- Pages and apps loaded before this change keep their old Retry. Runs that are not Dailies, and any run on an older server, are still never resent after a lost reply.
+
+No schema, storage, cap, scoring, expiry or date change. Local SQLite and synthetic pilots only. Phone and browser checks remain pending. Ship the server before a new app bundle. See git log for the commit.
+
 ## 2026-12-19 PT | A score that may already be saved is never sent again without protection
 
 Follow-up to `scores.safeRetry` (still off, no row). On `e17a90f` a run without a checked token was filed twice when a saved score's reply was lost and the page and server disagreed on the switch, or it changed before Retry. All eight cases (two layouts, page on or off, server the other way or switched in between) failed.

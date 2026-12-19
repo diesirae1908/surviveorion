@@ -1,6 +1,7 @@
 /**
  * `scores.safeRetry`: the reply to a saved Daily is lost and the client sends the run again.
- * On: one score, and the pilot's standing back. Off: exactly what the server did before.
+ * On: one score, and the pilot's standing back. Off: exactly what the server did before, on the
+ * plain route. The conditional route files one copy of a send whatever the switch says.
  * Real server processes over HTTP on a temporary SQLite file, synthetic pilots only.
  * Run: node scripts/test-safe-retry-server.mjs
  */
@@ -48,8 +49,9 @@ async function fly(p, over = {}) {
   };
 }
 const send = (p, run, to = server) => to.call("POST", "/api/scores", run, p.token);
-const sendProtected = (p, run, to = server) => to.call("POST", "/api/scores/protected", run, p.token);
-const refusedUnfiled = (r) => r.status === 409 && r.body.code === "SAFE_RETRY_OFF";
+const sendIf = (p, run, filedBefore, to = server) => to.call("POST", "/api/scores/conditional", { ...run, ...(filedBefore === undefined ? {} : { filedBefore }) }, p.token);
+/** Refused with nothing written: the pilot has `filed` scores on the patrol, not what the request says. */
+const movedTo = (r, filed) => r.status === 409 && r.body.code === "DAILY_COUNT_CHANGED" && r.body.filed === filed;
 const count = (q, ...a) => Number(sql(`SELECT COUNT(*) AS c FROM ${q}`, ...a)[0].c);
 const ledgerHash = (p) => crypto.createHash("sha256").update(p.callsign.toLowerCase()).digest("hex");
 /** Everything a filed score writes for one pilot. */
@@ -240,52 +242,95 @@ try {
     check("the client is told about the switch", JSON.stringify(config).includes(`"scores.safeRetry"`));
   }
 
-  // ---- the protected route: linked to its flight, or refused with nothing written ----
-  for (const tokenless of [false, true]) {
-    const tag = `protected, ${tokenless ? "random id" : "token"}`;
-    const launch = (p) => fly(p, tokenless ? { runToken: undefined, retryKey: retryKey() } : {});
-    await at(clock + 61_000);
-    const p = await pilot();
-    const run = await launch(p);
-    const clean = trace(p);
-    const spent = nonces();
-    await safe(false);
-    const off = [];
-    for (let i = 0; i < 8; i++) off.push(await sendProtected(p, run));
-    check(`${tag}: off, it is refused and nothing is written`, off.every(refusedUnfiled) && trace(p) === clean && nonces() === spent, off);
-    check(`${tag}: off, the refusals leave the rate limit to the plain save`, (await send(p, run)).status === 200 && scores(p) === 1);
+  // ---- the conditional route: filed while the pilot still has that many scores, or nothing written ----
+  for (const on of [false, true]) {
+    for (const tokenless of [false, true]) {
+      const tag = `conditional, switch ${on ? "on" : "off"}, ${tokenless ? "random id" : "token"}`;
+      const launch = (p) => fly(p, tokenless ? { runToken: undefined, retryKey: retryKey() } : {});
+      const next = () => at(clock + 61_000);
+      await safe(on);
+      await next();
+      const p = await pilot();
+      const run = await launch(p);
+      const first = await sendIf(p, run, 0);
+      const kept = trace(p);
+      const [spent, stored] = [nonces(), receipts()];
+      check(`${tag}: filed, with its count and ${on ? "its" : "no"} receipt`, first.status === 200 && first.body.filed === 1 && JSON.parse(kept).scores === 1 && JSON.parse(kept).receipts === (on ? 1 : 0), [first, kept]);
+      const again = await sendIf(p, run, 0);
+      check(`${tag}: a second copy is never stored`, (on ? again.status === 200 && again.body.dailyRank === first.body.dailyRank && again.body.filed === 1 : movedTo(again, 1)) && trace(p) === kept && nonces() === spent && receipts() === stored, again);
+      await safe(!on);
+      const flipped = await sendIf(p, run, 0);
+      await safe(on);
+      check(`${tag}: nor once the switch has changed`, movedTo(flipped, 1) && trace(p) === kept && receipts() === stored, flipped);
 
-    await safe(true);
-    const q = await pilot();
-    const kept = await launch(q);
-    const first = await sendProtected(q, kept);
-    const filed = trace(q);
-    await safe(false);
-    const between = await sendProtected(q, kept);
-    await safe(true);
-    const again = await sendProtected(q, kept);
-    check(`${tag}: on, off, on: one score, refused while off, then its rank`, first.status === 200 && refusedUnfiled(between) && again.status === 200 && again.body.dailyRank === first.body.dailyRank && JSON.parse(filed).scores === 1 && trace(q) === filed, [first, between, again]);
-    const twin = await sendProtected(q, await launch(q));
-    const third = await sendProtected(q, await launch(q));
-    const full = trace(q);
-    await at(clock + 61_000);
-    const fourth = await sendProtected(q, await launch(q));
-    check(`${tag}: identical flights count and the cap is the same`, twin.status === 200 && third.status === 200 && scores(q) === 3 && fourth.status === 429 && fourth.body.code === "DAILY_LIMIT" && trace(q) === full, [twin, third, fourth]);
+      // the same numbers, flown again; then the cap
+      const twin = await launch(p);
+      const wrong = [await sendIf(p, twin, 0), await sendIf(p, twin, 2)];
+      check(`${tag}: a wrong count, low or high, writes nothing and says the real one`, wrong.every((r) => movedTo(r, 1)) && trace(p) === kept && nonces() === spent, wrong);
+      await next();
+      const second = await sendIf(p, twin, 1);
+      const third = await sendIf(p, await launch(p), 2);
+      const full = trace(p);
+      const fourth = await sendIf(p, await launch(p), 3);
+      check(`${tag}: identical flights count and the cap is the same`, second.body.filed === 2 && third.body.filed === 3 && scores(p) === 3 && fourth.status === 429 && fourth.body.code === "DAILY_LIMIT" && trace(p) === full, [second, third, fourth]);
+
+      // two copies at once, in one process and across two
+      const other = await lab.start({ now: clock, secret: SECRET });
+      const races = [];
+      for (let i = 0; i < 8; i++) {
+        const q = await pilot();
+        const r = await launch(q);
+        await other.at(clock);
+        const pair = await Promise.all([sendIf(q, r, 0), sendIf(q, r, 0, i % 2 ? other : server)]);
+        races.push([pair.map((x) => x.status).sort().join(), JSON.parse(trace(q))]);
+      }
+      await other.stop();
+      check(`${tag}: two copies at once file one score`, races.every(([st, t]) => st === (on ? "200,200" : "200,409") && t.scores === 1 && t.runs === 1 && t.ledger.join() === `${D}:1`), races);
+
+      // an older page files in between
+      const mixed = await pilot();
+      const held = await launch(mixed);
+      await send(mixed, await launch(mixed));
+      const passed = await sendIf(mixed, held, 0);
+      check(`${tag}: a plain save in between takes the place`, movedTo(passed, 1) && scores(mixed) === 1, passed);
+    }
   }
   {
+    await safe(false);
+    await at(clock + 61_000);
     const p = await pilot();
     const run = await fly(p);
     const clean = trace(p);
-    const unnamed = [];
-    for (const over of [{ runToken: undefined }, { runToken: undefined, retryKey: "x" }, { daily: undefined }]) unnamed.push(await sendProtected(p, { ...run, ...over }));
-    check("protected: a run the server can't recognise again is refused, not filed", unnamed.every(refusedUnfiled) && trace(p) === clean, unnamed);
-    const signedOut = await server.call("POST", "/api/scores/protected", run);
-    check("protected: signed out is 401", signedOut.status === 401, signedOut);
-    await boot("");
-    const noSecret = await sendProtected(p, run);
-    await boot(SECRET);
-    check("protected: a token the server can't check is refused, not filed", refusedUnfiled(noSecret) && trace(p) === clean, noSecret);
+    const bad = [];
+    for (const over of [{ filedBefore: undefined }, { filedBefore: -1 }, { filedBefore: 0.5 }, { filedBefore: "0" }]) bad.push(await sendIf(p, { ...run, ...over }));
+    await at(clock + 61_000);
+    for (const over of [{ dailyDate: undefined }, { dailyDate: "2026-02-31" }, { daily: undefined }]) bad.push(await sendIf(p, { ...run, ...over }, 0));
+    check("conditional: no count, no patrol or no Daily is refused, not filed", bad.every((r) => r.status === 422) && trace(p) === clean, bad);
+    const signedOut = await server.call("POST", "/api/scores/conditional", { ...run, filedBefore: 0 });
+    check("conditional: signed out is 401", signedOut.status === 401, signedOut);
   }
+  {
+    // the callsign ledger outlives an account and expires; the count compared is the account's own
+    const p = await pilot();
+    await sendIf(p, await fly(p), 0);
+    await server.call("DELETE", "/api/me", undefined, p.token);
+    const back = await server.call("POST", "/api/auth/guest", { callsign: p.callsign, country: "CA" });
+    const reborn = { ...p, token: back.body.token };
+    const me = (await server.call("GET", "/api/me", undefined, reborn.token)).body.dailyToday;
+    check("conditional: /api/me tells the stored scores apart from the ledger", me.used === 1 && me.filed === 0, me);
+    const run = await fly(reborn);
+    const byLedger = await sendIf(reborn, run, 1);
+    const byScores = await sendIf(reborn, run, 0);
+    check("conditional: the ledger is not the count compared", movedTo(byLedger, 0) && byScores.status === 200 && JSON.parse(trace(reborn)).ledger.join() === `${D}:2`, [byLedger, byScores]);
+    const capped = await sendIf(reborn, await fly(reborn), 1);
+    const over = await sendIf(reborn, await fly(reborn), 2);
+    check("conditional: the ledger still caps the day", capped.status === 200 && over.status === 429 && scores(reborn) === 2, [capped, over]);
+    sql(`UPDATE daily_attempt_ledger SET expires_at = 0 WHERE callsign_hash = ?`, ledgerHash(p));
+    await at(clock + 61_000);
+    const aged = await sendIf(reborn, await fly(reborn), 0);
+    check("conditional: nor does an expired ledger forget what is stored", movedTo(aged, 2), aged);
+  }
+  await safe(true);
 
   // ---- account deletion ----
   for (const tokenless of [false, true]) {
@@ -304,6 +349,27 @@ try {
       check("token: a deleted run's token stays spent", refusedGenerically(reuse) && scores(reborn) === 0, reuse);
     }
   }
+
+  // ---- a conditional save around midnight, with no receipt to lean on ----
+  for (const late of [false, true]) {
+    for (const arrived of [false, true]) {
+      clock = MIDNIGHT - 120_000;
+      await at(clock);
+      await server.setFlag("daily.lateFinish", late, D);
+      await safe(false);
+      const p = await pilot();
+      const run = await fly(p);
+      if (arrived) await sendIf(p, run, 0);
+      const before = scores(p);
+      await at(MIDNIGHT + 30_000);
+      const after = [await sendIf(p, run, 0), await sendIf(p, run, 0)];
+      const dates = sql(`SELECT daily_date AS d FROM scores s JOIN users u ON u.id = s.user_id WHERE u.callsign = ?`, p.callsign).map((r) => r.d);
+      check(`conditional, lateFinish ${late ? "on" : "off"}, ${arrived ? "saved" : "never arrived"} before midnight: at most one score, on its own patrol`,
+        before === (arrived ? 1 : 0) && dates.join() === (arrived || late ? D : "") && after.every((r, i) => (late ? (i || arrived ? movedTo(r, 1) : r.status === 200) : r.status === 403)), [before, dates, after]);
+    }
+  }
+  await at(EVENING); // the switch can only be set from the day it is
+  await safe(true);
 
   // ---- midnight, and the end of a receipt ----
   for (const late of [false, true]) {

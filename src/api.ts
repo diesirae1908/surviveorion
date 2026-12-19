@@ -99,6 +99,8 @@ export interface DailyTodayInfo {
   date: string;
   used: number;
   best: number;
+  /** Scores stored for this account on `date`. Absent from older servers. */
+  filed?: number;
 }
 
 export interface SubmitResult {
@@ -115,6 +117,8 @@ export interface SubmitResult {
   nextWingmate?: { callsign: string; score: number } | null;
   /** Rank on today's Daily Patrol board (daily runs only). */
   dailyRank?: number | null;
+  /** Scores this pilot now has on that patrol (daily runs only). */
+  filed?: number;
   /** Daily Orders result, present only while the `orders` switch is on for the date. */
   orders?: { done: string[]; new: string[]; ladder: LadderInfo & { tierUp: boolean } };
 }
@@ -192,6 +196,8 @@ export class ApiError extends Error {
     message: string,
     readonly status: number,
     readonly code?: string,
+    /** DAILY_COUNT_CHANGED: how many scores the pilot really has on that patrol. */
+    readonly filed?: number,
   ) {
     super(message);
   }
@@ -290,6 +296,7 @@ export class Api {
         data.error ?? `request failed (${res.status})`,
         res.status,
         typeof data.code === "string" ? data.code : undefined,
+        typeof data.filed === "number" ? data.filed : undefined,
       );
     }
     return data as T;
@@ -305,6 +312,18 @@ export class Api {
 
   /** Server-reported today's Daily attempts & best (cross-device sync from GET /api/me). */
   dailyToday: DailyTodayInfo | null = null;
+
+  /** The last stored-score count the server gave, with the sign-in and patrol it belongs to. */
+  private filed: { signIn: object; date: string; count: number } | null = null;
+
+  private noteFiled(date: string | undefined, count: number | undefined): void {
+    if (date && count !== undefined) this.filed = { signIn: this.signIn, date, count };
+  }
+
+  /** Scores this pilot is known to have on a patrol, 0 when unknown. A wrong guess costs one refused send. */
+  filedOn(date: string): number {
+    return this.filed?.signIn === this.signIn && this.filed.date === date ? this.filed.count : 0;
+  }
 
   /** Apply account fields after the caller checks that the sign-in is still current. */
   private applyMeFields(me: {
@@ -336,6 +355,7 @@ export class Api {
     if (me.stripeBilling !== undefined) this.stripeBilling = !!me.stripeBilling;
     if (me.dailyToday && typeof me.dailyToday.date === "string") {
       this.dailyToday = me.dailyToday;
+      this.noteFiled(me.dailyToday.date, me.dailyToday.filed);
       try {
         syncDailyAttemptsFromServer(me.dailyToday, this.user?.callsign, me.joinedAt);
       } catch {
@@ -726,8 +746,8 @@ export class Api {
   }
 
   /**
-   * `safeRetry` files on the protected route: the server links the score to the flight or refuses
-   * without storing it (409 SAFE_RETRY_OFF, or 404 from an older server).
+   * With `filedBefore` the server files the Daily only if the pilot still has that many scores on
+   * its patrol, else 409 DAILY_COUNT_CHANGED with nothing stored (404 from an older server).
    */
   submitScore(run: {
     score: number;
@@ -756,16 +776,20 @@ export class Api {
     runToken?: string;
     /** scores.safeRetry: random id of this flight, only when it has no run token. */
     retryKey?: string;
-  }, safeRetry = false): Promise<SubmitResult> {
+  }, filedBefore?: number): Promise<SubmitResult> {
     const viewer = this.signIn;
-    return this.request<SubmitResult>("POST", safeRetry ? "/api/scores/protected" : "/api/scores", {
+    return this.request<SubmitResult>("POST", filedBefore === undefined ? "/api/scores" : "/api/scores/conditional", {
       ...run,
+      filedBefore,
       fairnessAware: true,
       deviceId: loadDeviceId(),
       // 0-based index of the run just finished. onGameOver bumps the count first.
       runIndex: Math.max(0, loadRunCount() - 1),
     }, false, true).then((r) => {
-      if (viewer === this.signIn) this.applyOrdersResult(r.orders, run.dailyDate);
+      if (viewer === this.signIn) {
+        this.applyOrdersResult(r.orders, run.dailyDate);
+        this.noteFiled(run.dailyDate, r.filed);
+      }
       return r;
     });
   }

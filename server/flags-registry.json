@@ -317,7 +317,7 @@
     "scores.safeRetry": {
       "kind": "client",
       "area": "ops",
-      "description": "Helps prevent duplicate Daily scores after a lost reply. The server uses a signed launch nonce or a random flight ID to recognise a saved score for three days. Receipts go with the score and expired rows are swept daily. Protected saves use their own route, which refuses them without filing while this is off. Off stops receipt checks on the server immediately. Open tabs keep their last setting: an updated page never resends an unprotected score whose reply was lost, an older page still can. Keep off for players pending privacy approval.",
+      "description": "Lets a Retry after a lost reply show the rank of the Daily score already saved. The server uses a signed launch nonce or a random flight ID to recognise it for three days. Receipts go with the score and expired rows are swept daily. Off stops receipt reads and writes on the server immediately, and a Retry of a saved score then says it is not confirmed. An updated page never files a Daily twice, on or off, because its saves name the pilot's score count. An older page still can. Keep off for players pending privacy approval.",
       "default": {
         "enabled": false,
         "params": {}
