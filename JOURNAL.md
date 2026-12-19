@@ -4,6 +4,20 @@ Newest first. Every substantive change gets a dated entry here (what changed,
 why, commit hash, follow-ups), committed together with the work. See
 `AGENTS.md` -> "Recording your work".
 
+## 2026-12-19 PT | A flight keeps the opponent it launched against, and no pilot plays their own link
+
+- Why (own link). Opening your own link signed out and then signing in left you as your own opponent in the banner, the result and the share. The check ran once, at arrival.
+- Why (score change). Bravo launched against Alpha's 12,000 and scored 24,000. The line said Bravo won by 12,000. The refresh behind the result then read 30,000, so the button and the share text said Bravo was 6,000 behind.
+- What (`src/main.ts`, opponent). `startRun` freezes the live opponent for the flight. Pace, result line, delayed send-back button, share text and the flew, beat, lost and back counters all read that copy. A link first resolved after launch is no comparison for that run. The refresh serves the lobby and the next launch, and an older answer never replaces a newer one.
+- What (`src/main.ts`, identity). Sign in, sign out, rename and guest save ask the server again whose link it is. Until it answers, a link that was the pilot's own or that shows the pilot's display name counts as own. Any other name stays, so a guest who saves a name against another pilot keeps the line and the button, also when the recheck fails.
+- Integration check. Each lookup belongs to the user object that requested it. A different account can take the same callsign. A pending owner check keeps a hidden place for the banner so a quick account switch can restore the opponent before launch.
+- What (`src/ui.ts`). Recheck and refresh answers update the banner in place and hide or show the challenge line and button, without redrawing the lobby.
+- The send-back button waits for the recheck together with the link, within the same 3 seconds. Launch waits for nothing and no recheck is sent during a flight.
+- A result now refreshes the opponent for every eligible ranked Daily, also when `resultLine` is off or the link resolved mid-flight, because the next flight uses that score.
+- No new switch. Everything stays behind `ui.challenge` and its sub-switches. Server, sign in, saved runs, scoring and the switch registry are unchanged.
+- Limits. If the sender renamed on another device after the link was read, the old name can show until the server answers. A pilot whose real name equals the mask shown for a blocked sender sees no comparison until it answers, and a result redrawn by sign in stays without one.
+- Tests. New `npm run test:challenge-flight` (in `npm test`) runs the real client functions, `Ui` (both layouts) and `Api` offline. The archive and result board harnesses gained stand-ins only. See `git log` for the commit.
+
 ## 2026-12-19 PT | A challenge link belongs to the sign-in, not to a callsign
 
 The fix below kept the challenge link by callsign, and a callsign can move. A pilot shared 12000 and signed out, then renamed on another device. A different account took the old callsign, signed in on the same tab and shared 47000. The link still opened the 12000 run, because the cache saw the same name and skipped the new request. The same happened when the answer for the first account came late.

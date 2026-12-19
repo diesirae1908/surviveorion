@@ -468,8 +468,14 @@ function isArchiveRun(): boolean {
 // (no row) every function below returns null/false early, so boot, lobby, run,
 // result and share are unchanged. See src/challenge.ts for the models and copy. ---
 
-/** The resolved link the pilot arrived on (null: none, off, self or dropped). */
+/** The resolved link the pilot arrived on, kept current for the lobby and the next launch (null: none or off). */
 let challengeTarget: ChallengeTarget | null = null;
+/** The live opponent this flight launched against, frozen until the next launch (null: no comparison for this run). */
+let runChallengeTarget: ChallengeTarget | null = null;
+/** Which pilot `challengeTarget.self` was answered for (null: signed out), and the order of that read. */
+let challengeAnswer: { viewer: Api["user"]; seq: number } = { viewer: null, seq: 0 };
+let challengeReadSeq = 0;
+let challengeRecheck: { viewer: Api["user"]; done: Promise<void> } | null = null;
 /** The latest mint: a record means it was tried. Memory only, so a reload or a new sign-in asks the server again. */
 let mintRecord: { signIn: object; date: string; url: string | null; pending: Promise<void> | null } | null = null;
 /** How long the result-screen send-back button waits for the mint before falling back to the plain share. */
@@ -484,12 +490,37 @@ function challengeAllowed(): boolean {
   return DAILY_ONLY && !isAppBinary() && !PREVIEW_ACTIVE && !isArchiveRun() && challengeParams() !== null;
 }
 
-/** The target, unless the patrol rolled over since it resolved (a live target is only comparable on its own day). */
+// Login and profile refresh replace the user object, even when a callsign is reused.
+function challengeViewer(): Api["user"] {
+  return api.user;
+}
+
+/**
+ * Whether the pilot sent this link. Only the server knows (names can be masked), and its
+ * answer holds for the pilot who asked. After a sign in, a rename or a guest save, a link
+ * that was the pilot's own, or that shows the pilot's own display name, counts as own until
+ * the new answer lands. Any other name is another pilot and stays.
+ */
+function ownsChallenge(): boolean {
+  const t = challengeTarget;
+  const viewer = challengeViewer();
+  if (!t) return false;
+  if (challengeAnswer.viewer === viewer) return t.self;
+  return viewer !== null && (t.self || sanitizeCallsignForDisplay(viewer.callsign) === t.callsign);
+}
+
+/** The target, unless it is the pilot's own or the patrol rolled over since it resolved (a live target is only comparable on its own day). */
 function activeChallengeTarget(): ChallengeTarget | null {
   const t = challengeTarget;
-  if (!t || !challengeAllowed()) return null;
+  if (!t || !challengeAllowed() || ownsChallenge()) return null;
   if (t.status === "live" && t.patrolDate !== patrolDateStr()) return null;
   return t;
+}
+
+/** The frozen opponent of the run on the result screen, while its patrol is open and the link is not the pilot's own. */
+function runChallengeOpponent(): ChallengeTarget | null {
+  const t = runChallengeTarget;
+  return t && challengeAllowed() && t.patrolDate === patrolDateStr() && !ownsChallenge() ? t : null;
 }
 
 function fireChallengeEvent(code: string, step: ChallengeStep): void {
@@ -501,35 +532,65 @@ function fireChallengeEvent(code: string, step: ChallengeStep): void {
   }
 }
 
+/** Ask the server for a link as the current pilot. An older answer never replaces a newer one. False: nothing changed. */
+async function readChallenge(code: string): Promise<boolean> {
+  const viewer = challengeViewer();
+  const seq = ++challengeReadSeq;
+  try {
+    const t = targetFromResolve(code, await api.resolveChallenge(code));
+    if (!t || seq < challengeAnswer.seq) return false;
+    challengeTarget = t;
+    challengeAnswer = { viewer, seq };
+    return true;
+  } catch {
+    return false;
+  }
+}
+
 /** Resolve the stashed arrival code. Silent on any failure: the pilot just sees the normal lobby. */
 async function loadChallengeTarget(): Promise<void> {
   if (!challengeAllowed()) return;
   const code = loadChallengeContext(sessionStorage);
-  if (!code) return;
-  let t: ChallengeTarget | null = null;
-  try {
-    t = targetFromResolve(code, await api.resolveChallenge(code));
-  } catch {
+  if (!code || !(await readChallenge(code))) return;
+  if (ownsChallenge()) {
+    // signed in while the answer was out: nothing to announce, and the name alone is no proof
+    if (state === "menu") void recheckChallengeViewer();
     return;
   }
-  if (!t || t.self) return;
-  challengeTarget = t;
   fireChallengeEvent(code, "opened");
   if (loadRunCount() === 0) fireChallengeEvent(code, "opened_new");
   if (state === "menu") showMenu();
 }
 
-/** Re-read the challenger's best after a run, so a retry sees a newer score. Never blocks. */
+/** Bring a late answer to the screen on show. A run keeps its frozen score: only an own link is taken off its result. */
+function repaintChallenge(): void {
+  if (state === "menu") ui.refreshChallengeBanner(currentChallengeBanner());
+  else if (state === "gameover" && runChallengeTarget) ui.hideChallengeResult(ownsChallenge());
+}
+
+/** Re-read the challenger's best after a run, so the next flight sees a newer score. Never blocks. */
 function refreshChallengeTarget(): void {
   const t = challengeTarget;
   if (!t || t.status !== "live" || !challengeAllowed()) return;
-  void api
-    .resolveChallenge(t.code)
-    .then((r) => {
-      const n = targetFromResolve(t.code, r);
-      if (n && !n.self && challengeTarget === t) challengeTarget = n;
-    })
-    .catch(() => {});
+  if (t.self && challengeAnswer.viewer === challengeViewer()) return;
+  void readChallenge(t.code).then(repaintChallenge);
+}
+
+/**
+ * The pilot may have changed (sign in or out, rename, guest save): check again whose link this
+ * is. No request when the last answer was for this pilot or one is already out. Never rejects.
+ */
+function recheckChallengeViewer(): Promise<void> {
+  const viewer = challengeViewer();
+  if (!challengeTarget || challengeAnswer.viewer === viewer || !challengeAllowed()) return Promise.resolve();
+  repaintChallenge();
+  if (challengeRecheck?.viewer === viewer) return challengeRecheck.done;
+  const done: Promise<void> = readChallenge(challengeTarget.code).then(() => {
+    if (challengeRecheck?.done === done) challengeRecheck = null;
+    repaintChallenge();
+  });
+  challengeRecheck = { viewer, done };
+  return done;
 }
 
 function currentChallengeBanner(): BannerModel | null {
@@ -543,7 +604,7 @@ function currentChallengeBanner(): BannerModel | null {
 }
 
 function challengeResultFor(runScore: number, unnamed: boolean): ChallengeResultModel | null {
-  const t = activeChallengeTarget();
+  const t = runChallengeOpponent();
   if (!t) return null;
   return challengeResultModel(runScore, t, {
     params: challengeParams(),
@@ -603,7 +664,7 @@ function challengeShareExtras(runScore: number | null): { challengeUrl?: string;
   const params = challengeParams();
   const url = currentChallengeMint()?.url;
   if (!url || params?.mint !== true) return {};
-  const t = activeChallengeTarget();
+  const t = runChallengeOpponent();
   const v =
     runScore !== null && state === "gameover" && params?.challengeBack === true
       ? versusFor(runScore, t, params)
@@ -611,12 +672,17 @@ function challengeShareExtras(runScore: number | null): { challengeUrl?: string;
   return t && v ? { challengeUrl: url, versus: { callsign: v.callsign, delta: v.gap, targetScore: t.score } } : { challengeUrl: url };
 }
 
+/** Whose link a share answers: the run's own opponent on the result, the arrival link in the lobby. */
+function challengeSendBackCode(fromRun: boolean): string | null {
+  if (fromRun) return runChallengeOpponent()?.code ?? null;
+  return challengeTarget && !ownsChallenge() ? challengeTarget.code : null;
+}
+
 /** Counters for a share that went out carrying a challenge link. */
-function noteChallengeShared(url: string | undefined): void {
+function noteChallengeShared(url: string | undefined, sendBackCode: string | null): void {
   if (!url) return;
   fireChallengeEvent(url.slice(-7).toUpperCase(), "shared");
-  const t = activeChallengeTarget() ?? challengeTarget;
-  if (t) fireChallengeEvent(t.code, "back");
+  if (sendBackCode) fireChallengeEvent(sendBackCode, "back");
 }
 
 /** Ranked daily launch is blocked once rankedAttempts are spent (unless unlimitedDailyRuns). */
@@ -1139,6 +1205,7 @@ function shareCurrent(format: ShareFormat): Promise<ShareOutcome> {
         : undefined;
   // ui.challenge: {} unless the switch is on and the pilot's own link is already cached
   const extras = closed ? {} : challengeShareExtras(runShare ? runShare.score : null);
+  const sendBackCode = challengeSendBackCode(runShare !== null);
   return sharePatrol(
     {
       dayNumber: dailyNumber(),
@@ -1155,7 +1222,7 @@ function shareCurrent(format: ShareFormat): Promise<ShareOutcome> {
     isTouchDevice(),
     format,
   ).then((outcome) => {
-    if (outcome !== "failed") noteChallengeShared(extras.challengeUrl);
+    if (outcome !== "failed") noteChallengeShared(extras.challengeUrl, sendBackCode);
     return outcome;
   });
 }
@@ -1368,6 +1435,7 @@ const community = new CommunityUi(
   showMenu,
   () => {
     applyCreatorAccess(api.clipInbox);
+    void recheckChallengeViewer();
     if (isShellHost() && api.user) shellSignedOutPosted = false;
     if (isShellHost()) exportNativeSession();
   },
@@ -1444,7 +1512,8 @@ function showMenu(): void {
     return;
   }
   if (DAILY_ONLY) {
-    ui.setChallengeBanner(currentChallengeBanner());
+    void recheckChallengeViewer();
+    ui.setChallengeBanner(currentChallengeBanner(), challengeRecheck !== null);
     prefetchChallengeMint();
     ui.showDailyLobby(dailyLobbyInfo());
     fillDailyBoard();
@@ -2194,7 +2263,8 @@ function startRun(): void {
   // arrived on a live link with paceTarget on; then pace.ts pins the chip's second line to it.
   const runTarget =
     runIsDaily && !runIsFirstFlight && !runIsTraining && !runIsUnranked ? activeChallengeTarget() : null;
-  const paceTarget = paceTargetFor(runTarget, challengeParams());
+  runChallengeTarget = runTarget?.status === "live" ? runTarget : null;
+  const paceTarget = paceTargetFor(runChallengeTarget, challengeParams());
   pace.onRunStart({
     daily: runIsDaily,
     archive: isArchiveRun(),
@@ -2203,7 +2273,7 @@ function startRun(): void {
     fetchBoard: () => api.dailyLeaderboardCombined(BOARD_MAX_ROWS, true).then(toPaceRows),
     ...(paceTarget ? { target: paceTarget, firstFlight: runIsFirstFlight } : {}),
   });
-  if (runTarget && runTarget.status === "live") fireChallengeEvent(runTarget.code, "flew");
+  if (runChallengeTarget) fireChallengeEvent(runChallengeTarget.code, "flew");
   void setPlayChrome(true);
   recordBeaten = false;
   particles.clear();
@@ -2666,13 +2736,11 @@ function showGameOverUi(): void {
   // ui.result (presentation only, resolved for this run): result v2, the slide
   // after the death moment. Nothing below is submitted anywhere.
   const resultFlags = clientFlagsSnapshot(PREVIEW_FLAGS).result;
-  // ui.challenge: win/lose line against the arrival link (null when off, preview, archive, unranked or refunded)
-  const challengeResult =
-    cappedDaily && !runRefunded && !runIsUnranked && !closed ? challengeResultFor(finished.score, !api.signedIn) : null;
-  if (challengeResult && challengeTarget) {
-    fireChallengeEvent(challengeTarget.code, challengeResult.outcome);
-    refreshChallengeTarget();
-  }
+  // ui.challenge: win/lose line against the launch opponent (null when off, preview, archive, unranked or refunded)
+  const challengeEligible = cappedDaily && !runRefunded && !runIsUnranked && !closed;
+  const challengeResult = challengeEligible ? challengeResultFor(finished.score, !api.signedIn) : null;
+  if (challengeResult && runChallengeTarget) fireChallengeEvent(runChallengeTarget.code, challengeResult.outcome);
+  if (challengeEligible) refreshChallengeTarget();
   const gold = isGoldPatrol();
   const cap = rankedDailyCap();
   ui.showGameOver({
@@ -2804,7 +2872,7 @@ function renderRankResult(r: SubmitResult, run: FinishedRun): void {
       ui.holdChallengeBack();
       if (holdGuestShare) ui.setShareButtonsDisabled(true);
       const cap = new Promise<void>((res) => setTimeout(res, MINT_HOLD_MAX_MS));
-      void Promise.race([prefetchChallengeMint(true), cap]).then(() => {
+      void Promise.race([Promise.all([prefetchChallengeMint(true), recheckChallengeViewer()]), cap]).then(() => {
         if (state !== "gameover" || finishedRun !== run) return;
         if (holdGuestShare) ui.setShareButtonsDisabled(false);
         ui.replaceChallengeBack(challengeResultFor(score, false));
@@ -2911,6 +2979,8 @@ function submitRun(finished: FinishedRun): void {
             if (e instanceof ApiError && e.status === 409) throw new Error(e.message);
             throw e;
           }
+          // the new name may be the pilot who sent the link
+          if (finishedRun === finished) void recheckChallengeViewer();
         }
         // shell: the guest session now exists, hand it to the Keychain before anything else can fail
         if (isShellHost()) shellSignedOutPosted = false;

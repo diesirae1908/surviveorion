@@ -97,7 +97,7 @@ const fns = (main.match(/^(?:async )?function \w+\([\s\S]*?^}/gm) ?? []).filter(
 const names = fns.map((f) => /function (\w+)/.exec(f)![1]);
 for (const n of ["prefetchChallengeMint", "challengeShareExtras", "loadChallengeTarget", "beginLaunch", "renderRankResult"])
   assert.ok(names.includes(n), `main.ts no longer has ${n}()`);
-const state = main.match(/^(?:let challengeTarget|let mint\w+|const MINT_\w+) = .*;$/gm)!.join("\n");
+const state = main.match(/^(?:let (?:challenge|runChallenge|mint)\w+|const MINT_\w+) = .*;$/gm)!.join("\n");
 
 type Call = Record<string, (...a: any[]) => any>;
 /** A page load. Storage survives it unless `fresh`. */

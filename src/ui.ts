@@ -536,15 +536,37 @@ export class Ui {
   /** ui.challenge banner for the next lobby render (null: the lobby is unchanged). */
   private challengeBanner: BannerModel | null = null;
 
-  setChallengeBanner(m: BannerModel | null): void {
+  private challengeBannerPending = false;
+
+  setChallengeBanner(m: BannerModel | null, pending = false): void {
+    this.challengeBannerPending = pending;
     this.challengeBanner = m;
   }
 
-  /** One line above LAUNCH; null (nothing appended) when there is no banner. */
+  /** Update the banner in place after a late answer: a full lobby render would close an open menu or form. */
+  refreshChallengeBanner(m: BannerModel | null): void {
+    this.challengeBanner = m;
+    const old = document.getElementById("challenge-banner");
+    const next = this.challengeBannerEl();
+    if (next) old?.replaceWith(next);
+    else old?.remove();
+  }
+
+  /** Hide the challenge line and button while the link counts as the pilot's own. */
+  hideChallengeResult(hide: boolean): void {
+    const display = hide ? "none" : "";
+    const line = this.root.querySelector<HTMLElement>(".rv-challenge");
+    const button = document.getElementById("challenge-back-btn");
+    if (line) line.style.display = display;
+    if (button) button.style.display = display;
+  }
+
+  /** Keep a hidden insertion point when switching pilots while the owner check is pending. */
   private challengeBannerEl(): HTMLElement | null {
     const m = this.challengeBanner;
-    if (!m) return null;
-    const el = this.el("div", `challenge-banner ${m.kind}`, escapeHtml(m.text));
+    if (!m && !this.challengeBannerPending) return null;
+    const el = this.el("div", m ? `challenge-banner ${m.kind}` : "", m ? escapeHtml(m.text) : "");
+    if (!m) el.style.display = "none";
     el.id = "challenge-banner";
     return el;
   }

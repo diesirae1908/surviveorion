@@ -203,7 +203,7 @@ function boot(over: Env = {}, v2 = false): { env: Env; call: Record<string, (...
     runGameMode: "classic", runMode: "desktop", activeRunToken: null, runPatrolDate: TODAY,
     PATROL_CLOSED_CODES: new Set(), dailyLateFinishOn: () => true,
     bestScore: 500, prevBestScore: 0, prevBestTime: 0, lastRunWasBest: false, lastRunWasBestTime: false,
-    lastClipBlob: null, sessionRecording: null, lastClipCapped: false, challengeTarget: null, SHARE_TRACE_BOX: { w: 1, h: 1 },
+    lastClipBlob: null, sessionRecording: null, lastClipCapped: false, runChallengeTarget: null, SHARE_TRACE_BOX: { w: 1, h: 1 },
     settings: {}, orders: { runStats: () => null },
     world: {
       score: 500, scoreKills: 0, scoreSurvival: 500, scoreBonuses: 0, time: 30, kills: 0, grazes: 0, maxMultiplier: 1,
@@ -212,7 +212,7 @@ function boot(over: Env = {}, v2 = false): { env: Env; call: Record<string, (...
     clientFlagsSnapshot: () => ({ result: { resultV2: v2 }, funnel: null }),
     todaysMutators: () => [{ id: "m", name: "Test" }], getActiveMutators: () => [{ id: "m", name: "Test" }],
     medalThresholdsFor: () => ({ copper: 45_000, silver: 100_000, gold: 200_000 }),
-    challengeResultFor: () => null, challengeAllowed: () => false, isGoldPatrol: () => false, rankedDailyCap: () => 3,
+    challengeResultFor: () => null, challengeAllowed: () => false, refreshChallengeTarget: noop, recheckChallengeViewer: async () => {}, isGoldPatrol: () => false, rankedDailyCap: () => 3,
     unlimitedDailyRuns: () => false, unrankedDailyUnlocked: () => false, todayFairness: () => null,
     goldOfferAvailable: () => false, shouldShowGoldPatrolOnResult: () => false, recordReviewCandidate: noop,
     isShellHost: () => false, isTouchDevice: () => false, effectiveEffects: () => "lite", closestCallLabel: () => null,

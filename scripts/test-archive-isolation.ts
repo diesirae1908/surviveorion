@@ -101,7 +101,7 @@ function boot(over: Env = {}): { env: Env; pending: Pending[]; ui: Record<string
     recordBeaten: false, reviewCandidate: null, lastRunShare: null, finishedRun: null, latestDailyResult: null,
     activeRunToken: null, activeRunTokenSeq: 0, activeRecording: null, sessionRecording: null, lastClipBlob: null,
     lastClipReady: null, lastClipCapped: false, lastClipSidecar: null, lastClipBasename: null, clipPowerLog: [],
-    currentViewScale: 1, challengeTarget: null, lastFirstFlightHint: "", SHARE_TRACE_BOX: { w: 1, h: 1 },
+    currentViewScale: 1, runChallengeTarget: null, lastFirstFlightHint: "", SHARE_TRACE_BOX: { w: 1, h: 1 },
     // entitlements and switches (defaults: free cap of 3, fairness off)
     gold: true, fair: false,
     isGoldPatrol: () => env.gold,
@@ -111,7 +111,8 @@ function boot(over: Env = {}): { env: Env; pending: Pending[]; ui: Record<string
     clientFlagsSnapshot: () => ({ result: null, funnel: null }),
     challengeAllowed: () => false, challengeParams: () => null, challengeResultFor: () => null,
     activeChallengeTarget: () => null, paceTargetFor: () => null, prefetchChallengeMint: async () => {},
-    challengeShareExtras: () => ({}), noteChallengeShared: noop,
+    challengeShareExtras: () => ({}), noteChallengeShared: noop, challengeSendBackCode: () => null,
+    refreshChallengeTarget: noop, recheckChallengeViewer: async () => {},
     // the real schedule picks the day's mutators; `flown` keeps what each run was given
     getActiveMutators: () => env.flown.at(-1)?.mutators ?? [],
     medalThresholdsFor: () => ({ copper: 100, silver: 500, gold: 1000 }),
