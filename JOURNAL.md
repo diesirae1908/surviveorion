@@ -4,6 +4,12 @@ Newest first. Every substantive change gets a dated entry here (what changed,
 why, commit hash, follow-ups), committed together with the work. See
 `AGENTS.md` -> "Recording your work".
 
+## 2026-12-19 PT | Count replies to expired invitations and restore verified opponents
+
+Review of `5e144dd` found two gaps. A ranked flight now remembers an expired invitation for the reply counter. Its old score never becomes a pace target or a comparison. A guest save or sign-in can briefly look like the sender when two displayed names match. Keep the result line and reply button hidden during that check, even after the three second hold ends. Reveal both only when the server confirms another pilot.
+
+All six new checks failed on `5e144dd` and passed after the change. Both layouts also keep a real self-challenge hidden through the timeout and the eventual reply. Sharing, counters and the result stay under `ui.challenge`. No server or scoring changes.
+
 ## 2026-12-19 PT | A flight keeps the opponent it launched against, and no pilot plays their own link
 
 - Why (own link). Opening your own link signed out and then signing in left you as your own opponent in the banner, the result and the share. The check ran once, at arrival.
@@ -15,7 +21,7 @@ why, commit hash, follow-ups), committed together with the work. See
 - The send-back button waits for the recheck together with the link, within the same 3 seconds. Launch waits for nothing and no recheck is sent during a flight.
 - A result now refreshes the opponent for every eligible ranked Daily, also when `resultLine` is off or the link resolved mid-flight, because the next flight uses that score.
 - No new switch. Everything stays behind `ui.challenge` and its sub-switches. Server, sign in, saved runs, scoring and the switch registry are unchanged.
-- Limits. If the sender renamed on another device after the link was read, the old name can show until the server answers. A pilot whose real name equals the mask shown for a blocked sender sees no comparison until it answers, and a result redrawn by sign in stays without one.
+- Limits. If the sender renamed on another device after the link was read, the old name can show until the server answers. A pilot whose real name equals the mask shown for a blocked sender sees no comparison until it answers.
 - Tests. New `npm run test:challenge-flight` (in `npm test`) runs the real client functions, `Ui` (both layouts) and `Api` offline. The archive and result board harnesses gained stand-ins only. See `git log` for the commit.
 
 ## 2026-12-19 PT | A challenge link belongs to the sign-in, not to a callsign

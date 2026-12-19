@@ -231,7 +231,7 @@ function boot(over: Env = {}, v2 = false): Tab {
     PREVIEW_ACTIVE: false, PREVIEW_REHEARSAL_DATE: null, PREVIEW_FLAGS: {}, isAppBinary: () => false, isShellHost: () => false, shellState: { on: false },
     // state main.ts keeps at module level
     challengeTarget: null, runChallengeTarget: null, challengeAnswer: { viewer: null, seq: 0 }, challengeReadSeq: 0, challengeRecheck: null,
-    mintRecord: null, MINT_HOLD_MAX_MS: 3000, timers: [] as (() => void)[], setTimeout: (f: () => void) => env.timers.push(f),
+    mintRecord: null, MINT_HOLD_MAX_MS: 3000, timers: [] as (() => void)[], setTimeout: (f: () => void, ms: number) => { if (ms === env.MINT_HOLD_MAX_MS) env.timers.push(f); },
     state: "menu", world: newWorld(), gameOverUiShown: false, accumulator: 0, recordBeaten: false, reviewCandidate: null,
     finishedRun: null, latestDailyResult: null, lastRunShare: null, cachedCombinedDaily: null, boardReadSeq: 0, cachedBoardSeq: 0,
     pendingDaily: true, pendingTraining: false, pendingFirstFlight: false, pendingUnranked: false, pendingGameMode: "classic", pendingNativeAuth: null,
@@ -277,7 +277,7 @@ async function resolve(r: Req, score: number, o: { sender?: string; shown?: stri
   const sender = o.sender ?? "Alpha";
   r.ok({
     active: true, status: o.status ?? "live", self: r.token === `t-${sender}`, callsign: o.shown ?? sender,
-    score, patrolDate: TODAY, patrolNumber: 158,
+    score, patrolDate: o.status === "expired" ? "2026-12-17" : TODAY, patrolNumber: 158,
   });
   await flush();
 }
@@ -403,6 +403,10 @@ for (const v2 of [false, true]) {
     assert.equal(to("POST", "/api/scores").length, 1, "the score is still sent");
     await file(t, false);
     await minted();
+    t.env.timers[0]();
+    await flush();
+    nothingOfTheLink("own link stays hidden after the three second hold");
+    assert.equal(await shareText(t), PLAIN);
     await resolve(reads().at(-1)!, 24_000);
     nothingOfTheLink("after the answer");
     assert.equal(await shareText(t), PLAIN);
@@ -453,6 +457,46 @@ await test("masked sender whose shown name is this pilot's real name: the server
   assert.equal(line(), `You beat ${mask} by 12,000.`);
   assert.equal(button(), `Challenge ${mask} back`);
 });
+
+for (const v2 of [false, true]) {
+  const layout = v2 ? "result v2" : "old layout";
+  for (const route of ["save", "sign in"]) {
+    await test(`${layout}: masked opponent verified after the three second hold on ${route}`, async () => {
+      const t = boot({}, v2);
+      await arrive(t, 12_000, { sender: masked, shown: mask });
+      fly(t);
+      land(t, 24_000);
+      if (route === "save") await saveAs(mask);
+      else await signIn(t, mask, t.call.showGameOverUi);
+      await file(t);
+      assert.equal(t.env.timers.length, 1);
+      t.env.timers[0]();
+      await flush();
+      nothingOfTheLink("still unverified after the timeout");
+      assert.equal(await shareText(t), PLAIN);
+      await resolve(reads().at(-1)!, 30_000, { sender: masked, shown: mask });
+      assert.equal(line(), `You beat ${mask} by 12,000.`);
+      assert.equal(button(), `Challenge ${mask} back`);
+      assert.equal(body.querySelector("#challenge-back-btn")?.disabled, false);
+      assert.equal(await shareText(t), `Beat ${mask}'s 12,000. Your move: ${OWN_URL}`);
+    });
+  }
+
+  await test(`${layout}: sending back from an expired arrival counts without a comparison`, async () => {
+    const t = boot({}, v2);
+    await signIn(t, "Bravo", noop);
+    await arrive(t, 12_000, { status: "expired" });
+    assert.ok(banner());
+    fly(t);
+    assert.equal(target(t), null);
+    land(t, 24_000);
+    await file(t);
+    assert.equal(line(), null);
+    assert.equal(button(), null);
+    assert.equal(await shareText(t), PLAIN);
+    assert.deepEqual(events(), [`${CODE} opened`, "BRAV001 shared", `${CODE} back`]);
+  });
+}
 
 await test("sender renamed since the link was read: the answer removes the banner, and the result", async () => {
   const t = boot();

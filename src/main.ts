@@ -470,7 +470,7 @@ function isArchiveRun(): boolean {
 
 /** The resolved link the pilot arrived on, kept current for the lobby and the next launch (null: none or off). */
 let challengeTarget: ChallengeTarget | null = null;
-/** The live opponent this flight launched against, frozen until the next launch (null: no comparison for this run). */
+/** Arrival frozen at launch. Only live links are opponents. An expired link can still receive a reply. */
 let runChallengeTarget: ChallengeTarget | null = null;
 /** Which pilot `challengeTarget.self` was answered for (null: signed out), and the order of that read. */
 let challengeAnswer: { viewer: Api["user"]; seq: number } = { viewer: null, seq: 0 };
@@ -520,7 +520,7 @@ function activeChallengeTarget(): ChallengeTarget | null {
 /** The frozen opponent of the run on the result screen, while its patrol is open and the link is not the pilot's own. */
 function runChallengeOpponent(): ChallengeTarget | null {
   const t = runChallengeTarget;
-  return t && challengeAllowed() && t.patrolDate === patrolDateStr() && !ownsChallenge() ? t : null;
+  return t?.status === "live" && challengeAllowed() && t.patrolDate === patrolDateStr() && !ownsChallenge() ? t : null;
 }
 
 function fireChallengeEvent(code: string, step: ChallengeStep): void {
@@ -565,7 +565,7 @@ async function loadChallengeTarget(): Promise<void> {
 /** Bring a late answer to the screen on show. A run keeps its frozen score: only an own link is taken off its result. */
 function repaintChallenge(): void {
   if (state === "menu") ui.refreshChallengeBanner(currentChallengeBanner());
-  else if (state === "gameover" && runChallengeTarget) ui.hideChallengeResult(ownsChallenge());
+  else if (state === "gameover" && runChallengeTarget) ui.hideChallengeResult(!runChallengeOpponent());
 }
 
 /** Re-read the challenger's best after a run, so the next flight sees a newer score. Never blocks. */
@@ -604,8 +604,11 @@ function currentChallengeBanner(): BannerModel | null {
 }
 
 function challengeResultFor(runScore: number, unnamed: boolean): ChallengeResultModel | null {
-  const t = runChallengeOpponent();
-  if (!t) return null;
+  // Keep the line and action mounted but hidden while a matching display name is checked.
+  // Sharing and counters still require a visible opponent.
+  const t = runChallengeTarget;
+  if (!t || !challengeAllowed() || t.patrolDate !== patrolDateStr()) return null;
+  if (challengeAnswer.viewer === challengeViewer() && ownsChallenge()) return null;
   return challengeResultModel(runScore, t, {
     params: challengeParams(),
     preview: PREVIEW_ACTIVE,
@@ -674,7 +677,10 @@ function challengeShareExtras(runScore: number | null): { challengeUrl?: string;
 
 /** Whose link a share answers: the run's own opponent on the result, the arrival link in the lobby. */
 function challengeSendBackCode(fromRun: boolean): string | null {
-  if (fromRun) return runChallengeOpponent()?.code ?? null;
+  if (fromRun) {
+    if (runChallengeTarget?.status === "expired" && challengeAllowed() && !ownsChallenge()) return runChallengeTarget.code;
+    return runChallengeOpponent()?.code ?? null;
+  }
   return challengeTarget && !ownsChallenge() ? challengeTarget.code : null;
 }
 
@@ -2259,11 +2265,9 @@ function startRun(): void {
     training: runIsTraining,
     params: ordersParamsFor(runPatrolDate, PREVIEW_FLAGS),
   });
-  // ui.challenge: the target is frozen here (no network mid-run). Absent unless the pilot
-  // arrived on a live link with paceTarget on; then pace.ts pins the chip's second line to it.
-  const runTarget =
+  // Freeze the arrival for replies. Pace and comparisons require a live opponent.
+  runChallengeTarget =
     runIsDaily && !runIsFirstFlight && !runIsTraining && !runIsUnranked ? activeChallengeTarget() : null;
-  runChallengeTarget = runTarget?.status === "live" ? runTarget : null;
   const paceTarget = paceTargetFor(runChallengeTarget, challengeParams());
   pace.onRunStart({
     daily: runIsDaily,
@@ -2273,7 +2277,7 @@ function startRun(): void {
     fetchBoard: () => api.dailyLeaderboardCombined(BOARD_MAX_ROWS, true).then(toPaceRows),
     ...(paceTarget ? { target: paceTarget, firstFlight: runIsFirstFlight } : {}),
   });
-  if (runChallengeTarget) fireChallengeEvent(runChallengeTarget.code, "flew");
+  if (runChallengeTarget?.status === "live") fireChallengeEvent(runChallengeTarget.code, "flew");
   void setPlayChrome(true);
   recordBeaten = false;
   particles.clear();
@@ -2739,7 +2743,8 @@ function showGameOverUi(): void {
   // ui.challenge: win/lose line against the launch opponent (null when off, preview, archive, unranked or refunded)
   const challengeEligible = cappedDaily && !runRefunded && !runIsUnranked && !closed;
   const challengeResult = challengeEligible ? challengeResultFor(finished.score, !api.signedIn) : null;
-  if (challengeResult && runChallengeTarget) fireChallengeEvent(runChallengeTarget.code, challengeResult.outcome);
+  const hideOpponent = !!challengeResult && ownsChallenge();
+  if (challengeResult && runChallengeTarget && !hideOpponent) fireChallengeEvent(runChallengeTarget.code, challengeResult.outcome);
   if (challengeEligible) refreshChallengeTarget();
   const gold = isGoldPatrol();
   const cap = rankedDailyCap();
@@ -2799,6 +2804,7 @@ function showGameOverUi(): void {
     }),
     showAnalyticsLink: (IS_NATIVE_PLAY || isShellHost()) && gold,
   });
+  if (hideOpponent) ui.hideChallengeResult(true);
   submitRun(finished);
   // result v2 has no goal line
   void refreshResultBoard(finished, resultFlags?.resultV2 ? null : boardGoal);
@@ -2875,7 +2881,9 @@ function renderRankResult(r: SubmitResult, run: FinishedRun): void {
       void Promise.race([Promise.all([prefetchChallengeMint(true), recheckChallengeViewer()]), cap]).then(() => {
         if (state !== "gameover" || finishedRun !== run) return;
         if (holdGuestShare) ui.setShareButtonsDisabled(false);
-        ui.replaceChallengeBack(challengeResultFor(score, false));
+        const model = challengeResultFor(score, false);
+        ui.replaceChallengeBack(model);
+        if (model) ui.hideChallengeResult(ownsChallenge());
       });
     }
   }
