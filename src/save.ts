@@ -449,10 +449,15 @@ export function consumePatrolCompletePopup(
   return true;
 }
 
-/** Record a finished daily run if it beats (or first sets) today's best. */
-export function recordDailyResult(result: Omit<DailyBestResult, "attempt">): DailyBestResult {
+/**
+ * Record a finished daily run if it beats (or first sets) today's best. `attempt`
+ * is the run's own number when the caller knows it (a retry may have started since).
+ */
+export function recordDailyResult(
+  result: Omit<DailyBestResult, "attempt"> & { attempt?: number },
+): DailyBestResult {
   const state = loadDailyAttempts();
-  const attempt = Math.max(1, state.used);
+  const attempt = result.attempt ?? Math.max(1, state.used);
   const entry: DailyBestResult = { ...result, attempt };
   if (!state.best || entry.score >= state.best.score) {
     state.best = entry;

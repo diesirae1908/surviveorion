@@ -4,6 +4,16 @@ Newest first. Every substantive change gets a dated entry here (what changed,
 why, commit hash, follow-ups), committed together with the work. See
 `AGENTS.md` -> "Recording your work".
 
+## 2026-12-18 PT: A past patrol no longer changes today's attempts, best or rank
+
+- Why: a Gold Patrol archive run was treated as today's Daily once it ended. With 2 attempts used and a best of 300 at rank 2, dying at 14.99s in a past patrol gave back an attempt of today (2 to 1), and a 15s run scoring 800 replaced today's best and cleared its rank. The server answer then stored the past board's rank as today's.
+- What (`src/main.ts`): an archive run (website calendar or native `?date=`) no longer refunds, records or ranks on today's local entry. Its medal and goal line use its own score, its retry button is not capped by today's attempts, and its share shows the past patrol's number with no attempt count and no "today" rank.
+- What (`src/main.ts`, late answers): each result is frozen in `FinishedRun`, and the score response is applied to that run, not to whatever is on screen. An answer that lands in the lobby, during a retry or after midnight can no longer store another run's score or paint over the next result. A late daily rank is still saved when it describes today's best.
+- Follow-up checks: a refused offline archive launch leaves the next Daily on the current date. Only the latest ranked result can update the stored rank after a tie or a lower score.
+- What (`src/save.ts`, `src/share.ts`): `recordDailyResult` accepts the run's own attempt number; `ShareStats.attempt` may be null (line left out).
+- Unchanged: what is submitted and to which date, the 15s rule, scoring, all-time personal bests, attempt caps, entitlements, server. Entries already stored on a device are not rewritten. No switch: this is a bug fix, not a rule.
+- Tests: new `scripts/test-archive-isolation.ts` runs the real launch, death, result, submit and rank functions from `main.ts` over the real `save.ts` (both sides of 15s; daily, archive, native archive, unranked, preview; late, out-of-order, failed and after-midnight answers). It fails on the previous code. Commit: see `git log`.
+
 ## 2026-12-18 PT: `board.realOnly` switch (real pilots only Daily board), honest game-over goals
 
 - Why: step 2 of Lucas's four-week roadmap. The Daily board mixes filler bots with real pilots; this lets a patrol date show real pilots only, with a visible switch.

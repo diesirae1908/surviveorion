@@ -40,8 +40,8 @@ export interface ShareStats {
   maxMultiplier: number;
   /** Daily board rank, if known (signed-in runs only). */
   rank: number | null;
-  /** 1-based attempt number the result came from. */
-  attempt: number;
+  /** 1-based attempt number the result came from; null = no attempt budget (archive patrol). */
+  attempt: number | null;
   /** Ranked attempt cap for this patrol day (defaults to DAILY_MAX_ATTEMPTS). */
   maxAttempts?: number;
   /** Today's mutator name(s), e.g. ["RED ALERT"] or ["BLACKOUT", "GIANTS"] on Sundays. */
@@ -124,7 +124,7 @@ export function buildShareText(s: ShareStats): string {
     s.mutatorNames && s.mutatorNames.length > 0 ? s.mutatorNames.join(" + ") : null,
     line.join("  ·  "),
     medalLine,
-    s.preview ? null : `attempt ${Math.min(s.attempt, maxAtt)}/${maxAtt}`,
+    s.preview || s.attempt === null ? null : `attempt ${Math.min(s.attempt, maxAtt)}/${maxAtt}`,
     shareLastLine(s),
   ]
     .filter((l): l is string => l !== null)

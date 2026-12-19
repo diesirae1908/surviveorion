@@ -1,0 +1,415 @@
+/**
+ * A past (Gold Patrol archive) run must never change today's attempt count, best,
+ * rank, medal or share, and a late score answer only touches the run it belongs to.
+ *
+ * main.ts boots the whole game on import, so this lifts the real functions out of it
+ * (launch, death, result, submit, rank) and runs them over the real save.ts, medals,
+ * goal line and share text. Only drawing, audio and the network are stand-ins; a name
+ * main.ts starts using that is not listed below throws instead of passing silently.
+ * Run: npx tsx scripts/test-archive-isolation.ts
+ */
+import fs from "node:fs";
+import path from "node:path";
+import { transformWithOxc } from "vite";
+
+const store = new Map<string, string>();
+(globalThis as unknown as { localStorage: unknown }).localStorage = {
+  getItem: (k: string) => store.get(k) ?? null,
+  setItem: (k: string, v: string) => void store.set(k, String(v)),
+  removeItem: (k: string) => void store.delete(k),
+};
+
+// Noon Pacific on a fixed day; `clock` moves it (midnight rollover case).
+const RealDate = Date;
+let clock = RealDate.parse("2026-12-18T20:00:00Z");
+globalThis.Date = class extends RealDate {
+  constructor(...a: unknown[]) {
+    super(...((a.length ? a : [clock]) as [number]));
+  }
+  static now(): number {
+    return clock;
+  }
+} as DateConstructor;
+const TODAY = "2026-12-18";
+const PAST = "2026-12-10";
+
+const save = await import("../src/save");
+const medals = await import("../src/medals");
+const goal = await import("../src/gameOverGoal");
+const { patrolDateStr } = await import("../src/patrolDate");
+const { buildShareText, dailyNumber } = await import("../src/share");
+const { shouldRecordLocalBest, shouldSubmit } = await import("../src/flags");
+const { deriveGameOverRank } = await import("../src/ui");
+
+const ROOT = path.resolve(new URL(".", import.meta.url).pathname, "..");
+const main = await transformWithOxc(fs.readFileSync(path.join(ROOT, "src/main.ts"), "utf8"), "main.ts");
+const LIFTED = [
+  "playArchiveDay", "beginLaunch", "archivePatrolDate", "isArchiveRun", "currentPatrolDateStr", "unrankedDailyUnlocked", "dailyLaunchBlocked",
+  "startRun", "quitToMenu", "onGameOver", "showGameOverUi", "renderRankResult", "submitRun", "shareCurrent",
+];
+const js = LIFTED.map((name) => {
+  const fn = main.code.match(new RegExp(`^(?:async )?function ${name}\\([\\s\\S]*?^}`, "m"));
+  if (!fn) throw new Error(`main.ts no longer has ${name}()`);
+  return fn[0];
+}).join("\n");
+
+type Fn = (...a: any[]) => any;
+type Env = Record<string, any>;
+interface Pending {
+  run: any;
+  ok: (r: any) => void;
+  fail: () => void;
+}
+
+const flush = async (): Promise<void> => {
+  for (let i = 0; i < 12; i++) await Promise.resolve();
+};
+const noop = (): void => {};
+const quiet = (): any => new Proxy({}, { get: () => noop });
+
+/** A fresh tab over the current localStorage. */
+function boot(over: Env = {}): { env: Env; pending: Pending[]; ui: Record<string, any[][]>; call: Record<string, Fn> } {
+  const pending: Pending[] = [];
+  const calls: Record<string, any[][]> = {};
+  const newWorld = (): any => ({
+    score: 0, time: 0, maxMultiplier: 1, kills: 0, grazes: 0, phase: "playing", overdrive: { hotCount: 0, fires: 0 },
+    rules: { preview: false, overdrive: null }, shipTrack: [], clipArena: { w: 1, h: 1 }, deathCause: null,
+  });
+  const env: Env = {
+    ...save, ...medals, ...goal, patrolDateStr, dailyNumber, shouldRecordLocalBest, shouldSubmit, deriveGameOverRank,
+    // run mode: the website's daily-only page
+    DAILY_ONLY: true, IS_NATIVE_PLAY: false, NATIVE_ARCHIVE: false, NATIVE_PATROL_DATE: null,
+    PREVIEW_ACTIVE: false, PREVIEW_REHEARSAL_DATE: null, PREVIEW_FLAGS: undefined, webArchiveDate: null,
+    MINT_HOLD_MAX_MS: 0,
+    // state main.ts keeps at module level
+    state: "menu", world: newWorld(), fx: null, tutorial: null, gameOverUiShown: false, accumulator: 0,
+    pendingDaily: false, pendingTraining: false, pendingFirstFlight: false, pendingUnranked: false,
+    pendingGameMode: "classic", pendingNativeAuth: null, runIsDaily: false, runIsTraining: false,
+    runIsFirstFlight: false, runIsUnranked: false, runRefunded: false, runGameMode: "classic", runMode: "desktop",
+    bestScore: 0, bestTime: 0, prevBestScore: 0, prevBestTime: 0, lastRunWasBest: false, lastRunWasBestTime: false,
+    recordBeaten: false, reviewCandidate: null, lastRunShare: null, finishedRun: null, latestDailyResult: null,
+    activeRunToken: null, activeRunTokenSeq: 0, activeRecording: null, sessionRecording: null, lastClipBlob: null,
+    lastClipReady: null, lastClipCapped: false, lastClipSidecar: null, lastClipBasename: null, clipPowerLog: [],
+    currentViewScale: 1, challengeTarget: null, lastFirstFlightHint: "", SHARE_TRACE_BOX: { w: 1, h: 1 },
+    // entitlements and switches (defaults: free cap of 3, fairness off)
+    gold: true, fair: false,
+    isGoldPatrol: () => env.gold,
+    unlimitedDailyRuns: () => env.gold && !env.fair,
+    todayFairness: () => (env.fair ? { unrankedAfterCap: true, enforceForGold: true } : null),
+    rankedDailyCap: () => 3,
+    clientFlagsSnapshot: () => ({ result: null, funnel: null }),
+    challengeAllowed: () => false, challengeParams: () => null, challengeResultFor: () => null,
+    activeChallengeTarget: () => null, paceTargetFor: () => null, prefetchChallengeMint: async () => {},
+    challengeShareExtras: () => ({}), noteChallengeShared: noop,
+    // today's patrol rules: one mutator day, rows to chase come from `board`
+    todaysMutators: () => [{ id: "m", name: "Test Mutator" }],
+    getActiveMutators: () => [{ id: "m" }],
+    medalThresholdsFor: () => ({ copper: 100, silver: 500, gold: 1000 }),
+    rivalsOn: () => [], loadRivalsOn: async () => [],
+    resolveRunRules: () => ({ preview: false, overdrive: null }), rulesetStamp: () => "base", ordersParamsFor: () => null,
+    createWorld: newWorld, mutatorViewScale: () => 1, dailySeed: () => 1, clamp01: (n: number) => n,
+    // drawing, sound, recording
+    renderer: { viewW: 1, viewH: 1 }, canvas: { clientWidth: 1, clientHeight: 1 },
+    input: { tiltActive: false }, settings: {}, audio: quiet(), particles: quiet(), popups: quiet(), pace: quiet(),
+    orders: { onRunStart: noop, runStats: () => null },
+    ui: new Proxy({}, { get: (_t, k: string) => (...a: any[]) => void (calls[k] ??= []).push(a) }),
+    isTouchDevice: () => false, isShellHost: () => false, setPlayChrome: async () => {}, setRunSeed: noop,
+    setActiveMutators: noop, clearActiveMutators: noop, effectiveEffects: () => "lite", closestCallLabel: () => null,
+    startRecording: () => null, clipAudioStream: () => null, isIosWebKit: () => false, snapshotClipSidecar: noop,
+    traceToPath: () => null, appendDeathPoint: () => null, causeText: () => "", showMenu: noop,
+    goldOfferAvailable: () => false, shouldShowGoldPatrolOnResult: () => false, recordReviewCandidate: noop,
+    badgeInfo: () => null, shared: [] as any[],
+    sharePatrol: async (s: any) => (env.shared.push(s), "copied"),
+    api: {
+      online: true, signedIn: true, isGuest: false, clipInbox: false, user: { callsign: "Pilot", country: "CA" },
+      requestRunToken: async () => null, logRun: async () => ({ ok: true }), dailyLeaderboardCombined: async () => ({}),
+      submitScore: (run: any) =>
+        new Promise((ok, no) => pending.push({ run, ok, fail: () => no(new Error("offline")) })),
+    },
+    ...over,
+  };
+  const scope = new Proxy(env, {
+    has: (_t, k) => typeof k === "string" && !(k in globalThis && !(k in env)),
+    get: (t, k) => {
+      if (typeof k === "symbol") return undefined;
+      if (!(k in t)) throw new Error(`test needs a stand-in for "${k}" (new dependency in main.ts)`);
+      return t[k];
+    },
+  });
+  // startRun reads import.meta.env.DEV (dev console handle): off here
+  const body = js.replaceAll("import.meta.env.DEV", "false");
+  const call = new Function("scope", `with (scope) { ${body}\nreturn { ${LIFTED.join(", ")} }; }`)(scope);
+  return { env, pending, ui: calls, call };
+}
+type Tab = ReturnType<typeof boot>;
+
+function launch(t: Tab, kind: "daily" | "archive" | "unranked"): void {
+  if (kind === "archive") t.env.webArchiveDate = PAST;
+  t.env.pendingDaily = true;
+  t.env.pendingUnranked = kind === "unranked";
+  t.call.startRun();
+}
+function die(t: Tab, time: number, score: number): void {
+  Object.assign(t.env.world, { time, score, maxMultiplier: 2 });
+  t.call.onGameOver();
+  t.call.showGameOverUi();
+}
+/** Today: 2 attempts used, best 300 at rank 2. */
+const SEED = { date: TODAY, used: 2, best: { score: 300, time: 40, maxMultiplier: 3, rank: 2, attempt: 1 } };
+function seed(v: unknown = SEED): void {
+  store.clear();
+  clock = RealDate.parse("2026-12-18T20:00:00Z");
+  if (v) store.set("orion.dailyAttempts", JSON.stringify(v));
+}
+const today = (): any => JSON.parse(store.get("orion.dailyAttempts") ?? "null");
+const last = (t: Tab, k: string): any => t.ui[k]?.at(-1)?.[0];
+const answer = (dailyRank: number | null): any => ({ best: 1, worldRank: null, countryRank: null, dailyRank });
+
+let failures = 0;
+function check(name: string, ok: boolean, detail: unknown = ""): void {
+  console.log(`${ok ? "PASS" : "FAIL"}  ${name}${ok ? "" : `: ${JSON.stringify(detail)}`}`);
+  if (!ok) failures++;
+}
+const same = (a: unknown, b: unknown): boolean => JSON.stringify(a) === JSON.stringify(b);
+async function scenario(name: string, fn: () => Promise<void>): Promise<void> {
+  try {
+    await fn();
+  } catch (e) {
+    check(name, false, String(e));
+  }
+}
+
+for (const time of [14.99, 15]) {
+  await scenario(`archive ${time}s`, async () => {
+    seed();
+    const t = boot();
+    launch(t, "archive");
+    check(`archive ${time}s: launch spends nothing`, same(today(), SEED), today());
+    die(t, time, 800);
+    check(`archive ${time}s: today's count, best and rank unchanged at the result`, same(today(), SEED), today());
+    const sent = t.pending[0]?.run;
+    check(
+      `archive ${time}s: submission keeps its date and the 15s rule`,
+      sent?.dailyDate === PAST && sent.daily === (time >= 15 ? true : undefined) && sent.score === 800,
+      sent,
+    );
+    t.pending[0].ok(answer(time >= 15 ? 7 : null));
+    await flush();
+    check(`archive ${time}s: still unchanged after the server answer`, same(today(), SEED), today());
+    check(`archive ${time}s: the rank slot names the past patrol`, /board$/.test(last(t, "setGameOverRank")?.boardCaption ?? ""), last(t, "setGameOverRank"));
+    check(`archive ${time}s: free wipeout flag as before`, last(t, "showGameOver").refunded === time < 15);
+  });
+}
+
+await scenario("archive result", async () => {
+  seed({ ...SEED, used: 3, best: { ...SEED.best, score: 2000 } });
+  const t = boot({ fair: true });
+  launch(t, "archive");
+  die(t, 60, 120);
+  const shown = last(t, "showGameOver");
+  check("archive medal is this run's, not today's best", shown.dailyMedal.tier === "copper", shown.dailyMedal);
+  check("archive retry is not capped by today's attempts", shown.attemptsLeft === undefined, shown.attemptsLeft);
+  t.pending[0].ok(answer(7));
+  await flush();
+  await t.call.shareCurrent("square");
+  const text = buildShareText(t.env.shared[0]);
+  check(
+    "archive share names its own patrol, with no attempt or rank of today",
+    text.includes(`ORION Patrol #${dailyNumber() - 8}\n`) && !/attempt|today/.test(text) && text.includes("120 pts"),
+    text,
+  );
+  t.call.quitToMenu();
+  await t.call.shareCurrent("square");
+  check("back in the lobby, share is today's best", t.env.shared[1].score === 2000 && t.env.shared[1].rank === 2, t.env.shared[1]);
+
+  seed();
+  const low = boot();
+  launch(low, "archive");
+  die(low, 20, 10);
+  await flush();
+  const hint = last(low, "showGameOver").dailyMedal.hint;
+  check("archive goal line never says today", hint === "90 pts to COPPER" && !low.ui.setGameOverGoalLine, hint);
+});
+
+await scenario("archive with no daily flown", async () => {
+  seed(null);
+  const t = boot();
+  launch(t, "archive");
+  die(t, 60, 800);
+  t.pending[0].ok(answer(7));
+  await flush();
+  check("archive before any daily creates no entry for today", today() === null, today());
+});
+
+await scenario("late archive answers", async () => {
+  seed();
+  const t = boot();
+  launch(t, "archive");
+  die(t, 60, 800);
+  t.call.quitToMenu();
+  t.pending[0].ok(answer(9));
+  await flush();
+  check("late archive answer in the lobby leaves today alone", same(today(), SEED), today());
+
+  seed();
+  const u = boot();
+  launch(u, "archive");
+  die(u, 60, 800);
+  u.call.quitToMenu();
+  launch(u, "daily");
+  die(u, 60, 400);
+  const before = today();
+  u.pending[0].ok(answer(9));
+  await flush();
+  check("late archive answer on a daily result changes nothing", same(today(), before) && u.env.lastRunShare.rank === null, today());
+  check("late archive answer never paints the daily result", !u.ui.setGameOverRank, u.ui.setGameOverRank);
+  u.pending[1].ok(answer(4));
+  await flush();
+  check("the daily's own answer still lands", today().best.rank === 4 && u.env.lastRunShare.rank === 4 && last(u, "setGameOverRank")?.primaryRank === 4, today());
+});
+
+await scenario("daily", async () => {
+  seed();
+  const t = boot();
+  launch(t, "daily");
+  check("daily launch spends an attempt", today().used === 3, today());
+  die(t, 14.99, 800);
+  check("daily 14.99s is refunded and not recorded", same(today(), SEED), today());
+
+  seed();
+  const u = boot({ gold: false });
+  launch(u, "daily");
+  die(u, 15, 800);
+  check("daily 15s counts and becomes today's best", today().used === 3 && today().best.score === 800 && today().best.attempt === 3, today());
+  check("daily result shows today's attempts left", last(u, "showGameOver").attemptsLeft === 0);
+  check("daily submits without a date", u.pending[0].run.daily === true && u.pending[0].run.dailyDate === undefined);
+  u.pending[0].ok(answer(1));
+  await flush();
+  check("daily rank reaches today and the share", today().best.rank === 1 && u.env.lastRunShare.rank === 1, today());
+  await u.call.shareCurrent("square");
+  check("daily share keeps number, rank and attempt", new RegExp(`#${dailyNumber()}\\n[\\s\\S]*#1 today[\\s\\S]*attempt 3/3`).test(buildShareText(u.env.shared[0])), buildShareText(u.env.shared[0]));
+
+  seed();
+  const w = boot();
+  launch(w, "daily");
+  die(w, 30, 200);
+  w.pending[0].ok(answer(5));
+  await flush();
+  check("a worse daily keeps the best and refreshes its rank", today().best.score === 300 && today().best.rank === 5 && today().best.attempt === 1, today());
+});
+
+await scenario("rejected archive launch", async () => {
+  seed();
+  const t = boot({
+    calendarMonth: null, ensureSessionRecording: noop, loadChallengeContext: () => null,
+    sessionStorage: {}, arrivalChallengeCode: null, shouldSkipFirstFlightForChallenge: () => false,
+    shouldStartFirstFlight: () => false, loadFirstFlightDone: () => true, loadRunCount: () => 2,
+    TiltControl: { supported: () => false }, controls: {}, shouldShowControlModal: () => false, doLaunch: noop,
+  });
+  t.env.api.online = false;
+  t.call.playArchiveDay(PAST);
+  check("offline archive refused", t.ui.toast?.length === 1 && !t.env.pendingDaily);
+  t.env.api.online = true;
+  t.call.beginLaunch(true);
+  check("Daily after reconnect uses today's patrol", t.env.pendingDaily && t.call.currentPatrolDateStr() === TODAY, t.call.currentPatrolDateStr());
+});
+
+await scenario("late answers with unchanged best", async () => {
+  for (const score of [800, 500]) {
+    seed(null);
+    const t = boot();
+    launch(t, "daily");
+    die(t, 60, 800);
+    launch(t, "daily");
+    die(t, 50, score);
+    t.pending[1].ok(answer(3));
+    await flush();
+    const latest = today();
+    t.pending[0].ok(answer(2));
+    await flush();
+    check("older rank cannot overwrite newer rank after " + (score === 800 ? "tie" : "lower score"), latest.best.rank === 3 && same(today(), latest), today());
+  }
+});
+
+await scenario("late daily answers", async () => {
+  seed();
+  const t = boot();
+  launch(t, "daily");
+  die(t, 60, 800);
+  launch(t, "daily");
+  Object.assign(t.env.world, { score: 5000, time: 9 });
+  t.pending[0].ok(answer(1));
+  await flush();
+  check("late daily rank lands on its own score, not the live run's", today().best.score === 800 && today().best.rank === 1 && today().best.attempt === 3 && today().used === 4, today());
+  check("late daily answer paints nothing mid-run", !t.ui.setGameOverRank);
+
+  seed();
+  const u = boot();
+  launch(u, "daily");
+  die(u, 60, 800);
+  launch(u, "daily");
+  die(u, 60, 900);
+  u.pending[1].ok(answer(1));
+  await flush();
+  u.pending[0].ok(answer(6));
+  await flush();
+  check("out-of-order answers: the better run keeps its rank", today().best.score === 900 && today().best.rank === 1, today());
+
+  seed();
+  const f = boot();
+  launch(f, "daily");
+  die(f, 60, 800);
+  launch(f, "daily");
+  die(f, 60, 900);
+  f.pending[0].fail();
+  await flush();
+  check("a late failure does not paint on the next result", !f.ui.showGameOverSubmitError);
+  f.pending[1].fail();
+  await flush();
+  check("its own failure still offers a retry", f.ui.showGameOverSubmitError?.length === 1);
+
+  seed();
+  const m = boot();
+  launch(m, "daily");
+  die(m, 60, 800);
+  clock += 86_400_000;
+  m.pending[0].ok(answer(1));
+  await flush();
+  check("an answer after midnight does not seed the new day", save.loadDailyAttempts().best === null, save.loadDailyAttempts());
+});
+
+await scenario("native archive", async () => {
+  seed();
+  const t = boot({ IS_NATIVE_PLAY: true, NATIVE_ARCHIVE: true, NATIVE_PATROL_DATE: PAST, emitNativePlayGameOver: async () => {}, postNativeLeave: noop });
+  launch(t, "daily");
+  die(t, 14.99, 800);
+  t.pending[0].ok(answer(null));
+  launch(t, "daily");
+  die(t, 15, 800);
+  t.pending[1].ok(answer(7));
+  await flush();
+  check("archive opened by ?date= leaves today alone on both sides of 15s", same(today(), SEED), today());
+});
+
+await scenario("sandboxed runs", async () => {
+  const full = { ...SEED, used: 3 };
+  for (const time of [14.99, 15]) {
+    seed(full);
+    const t = boot({ gold: false, fair: true });
+    launch(t, "unranked");
+    die(t, time, 800);
+    check(`unranked ${time}s: today unchanged, nothing submitted`, same(today(), full) && t.pending.length === 0 && last(t, "showGameOver").unranked === true, today());
+
+    seed();
+    const p = boot({ PREVIEW_ACTIVE: true });
+    launch(p, "daily");
+    die(p, time, 800);
+    check(`preview ${time}s: today unchanged, nothing submitted`, same(today(), SEED) && p.pending.length === 0, today());
+  }
+});
+
+if (failures > 0) {
+  console.error(`\n${failures} check(s) failed.`);
+  process.exit(1);
+}
+console.log("\nAll archive-isolation checks passed.");
