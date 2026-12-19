@@ -4,6 +4,14 @@ Newest first. Every substantive change gets a dated entry here (what changed,
 why, commit hash, follow-ups), committed together with the work. See
 `AGENTS.md` -> "Recording your work".
 
+## 2026-12-19 PT | Stop a guest save if the pilot changes while the profile loads
+
+In both result layouts at `05faeb7`, the original guest form could file under a second pilot if the switch landed during the profile request. The form now closes on that change. A guest waiting for the score reply keeps the input focus so Enter stays in the form. All resends after sign-in restore the spent attempt before the shell exports it.
+
+The server marks a spent ranked budget with DAILY_LIMIT. The result points to the board while temporary rate limits still offer Retry. A dropped reply after the server committed a score still needs a receipt to distinguish a prior save from a new submission.
+
+Eight regression checks failed before these corrections. They pass now, along with 50 local SQLite scenarios using synthetic pilots. No cap or schema change. Test account changes on an iPhone before an app release. See git log for the commit.
+
 ## 2026-12-19 PT | Keep a newly saved guest and the spent attempt through a retry
 
 Local SQLite checks on `e4284ab` found two gaps. A newly named guest could retry under a different pilot after the first score request failed. Signing in as another pilot and switching back to save could also leave the attempt count at zero.

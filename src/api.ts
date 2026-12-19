@@ -465,7 +465,8 @@ export class Api {
       country,
       guestSecret: localStorage.getItem(GUEST_SECRET_KEY) ?? undefined,
     });
-    if (mode === "reopen" && (viewer !== this.signIn || !r.existing)) {
+    if (viewer !== this.signIn) throw new ApiError("pilot changed while saving", 409, "PILOT_CHANGED");
+    if (mode === "reopen" && !r.existing) {
       throw new ApiError("could not reopen this guest pilot", 409);
     }
     this.setSession(r.token, r.user);
@@ -474,7 +475,7 @@ export class Api {
     this.hasPassword = false;
     this.isGuest = true;
     await this.refreshClipInbox();
-    if (guestSession !== this.signIn) throw new ApiError("pilot changed while saving", 409);
+    if (guestSession !== this.signIn) throw new ApiError("pilot changed while saving", 409, "PILOT_CHANGED");
     return !!r.existing;
   }
 

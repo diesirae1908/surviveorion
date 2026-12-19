@@ -3029,9 +3029,14 @@ function submitRun(finished: FinishedRun): void {
       ui.showGameOverPatrolClosed(finished.day);
       return;
     }
+    const formSession = api.signIn;
+    const pilotChanged = (): void => {
+      if (finishedRun === finished) ui.showGameOverSignIn("Score not saved. The pilot changed during signup.", null);
+    };
     const guestHandlers = {
       onSave: async (name: string) => {
         if (finished.pilot) return;
+        if (api.signIn !== formSession) return pilotChanged();
         let reusedName = false;
         if (!api.signedIn) {
           // The patrol may have rolled over while the name form was open.
@@ -3043,6 +3048,7 @@ function submitRun(finished: FinishedRun): void {
             reusedName = await api.guestSignup(name, guessCountry());
             syncDayRecord();
           } catch (e) {
+            if (e instanceof ApiError && e.code === "PILOT_CHANGED") return pilotChanged();
             // 409 = the name is locked to a registered pilot or another
             // device's guest — the server's message says which
             if (e instanceof ApiError && e.status === 409) throw new Error(e.message);
@@ -3056,7 +3062,7 @@ function submitRun(finished: FinishedRun): void {
         if (isShellHost()) exportNativeSession();
         // Once signup succeeds the name form must never be used to retry under another account.
         pilot = finished.pilot = currentPilot();
-        if (finishedRun === finished) ui.showGameOverScoring();
+        // Keep the disabled form and input focus until the reply so Enter cannot launch a flight.
         await trySubmit();
         // the name matched this device's existing guest pilot: scores merge
         if (reusedName && saved && finishedRun === finished && pilotStillOn(finished)) ui.appendGameOverRankNote(`Welcome back, “${name.trim()}”: this run counts for your existing pilot.`);
@@ -3073,6 +3079,10 @@ function submitRun(finished: FinishedRun): void {
   const trySubmit = async (): Promise<void> => {
     if (sent) return;
     if (!pilotStillOn(finished)) return askForPilot();
+    if (pilot && pilot.signIn !== api.signIn) {
+      syncDayRecord();
+      if (isShellHost()) exportNativeSession();
+    }
     sent = true;
     const session = api.signIn;
     let result: SubmitResult;
@@ -3081,6 +3091,10 @@ function submitRun(finished: FinishedRun): void {
     } catch (e) {
       sent = false;
       if (finishedRun !== finished || handlePatrolRefusal(e)) return;
+      if (e instanceof ApiError && e.status === 429 && e.code === "DAILY_LIMIT") {
+        ui.showGameOverSignIn("All ranked attempts used for this patrol. Check the board for your best.", null);
+        return;
+      }
       if (!(e instanceof ApiError) || e.status !== 401) ui.showGameOverSubmitError(trySubmit);
       else if (session === api.signIn) askForPilot();
       else void trySubmit(); // refused for a session already replaced: the new one decides
@@ -3123,7 +3137,6 @@ function submitRun(finished: FinishedRun): void {
       try {
         await api.guestSignup(pilot.callsign, pilot.country, "reopen");
         if (isShellHost()) shellSignedOutPosted = false;
-        if (isShellHost()) exportNativeSession();
         return await afterSignIn();
       } catch (e) {
         if (finishedRun !== finished) return;
@@ -3151,7 +3164,6 @@ function submitRun(finished: FinishedRun): void {
     if (!document.getElementById("rank-line")) finished.repaint(); // PILOT LOGIN took the screen
     if (api.joinedAt === null) return askAgain("Score not saved. Couldn't check which pilot is signed in.", afterSignIn);
     if (!pilotStillOn(finished)) return askForPilot();
-    syncDayRecord();
     ui.showGameOverScoring();
     trySubmit();
   };

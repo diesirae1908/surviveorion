@@ -1434,7 +1434,7 @@ const routes = {
           }
           return {
             errorStatus: 429,
-            errorBody: { error: "daily attempt limit reached, next patrol at midnight Pacific" },
+            errorBody: { error: "daily attempt limit reached, next patrol at midnight Pacific", code: "DAILY_LIMIT" },
           };
         }
       }

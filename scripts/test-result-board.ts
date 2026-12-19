@@ -881,6 +881,52 @@ for (const v2 of [false, true]) {
     });
   }
 
+  await test(`${tag}: switching while the guest profile loads cannot hand Save to the next pilot`, async () => {
+    const { env, call } = boot({}, v2);
+    call.showGameOverUi();
+    input()!.value = "Alpha";
+    await tap("Save score");
+    reqs.at(-1)!.ok({ token: "a", user: ALPHA.user, guestSecret: "s" });
+    await flush();
+    const old = accounts().at(-1)!;
+    store.set("orion.session", "b");
+    const adopted = env.api.adoptStoredSession();
+    accounts().at(-1)!.ok(BRAVO);
+    await adopted;
+    old.ok({ ...ALPHA, guest: true });
+    await flush();
+    if (button("Save score")) await tap("Save score");
+    assert.equal(scores().length, 0);
+    assert.equal(env.api.user.callsign, "Bravo");
+    assert.match(line(), /pilot changed/i);
+  });
+
+  await test(`${tag}: a direct retry after returning restores the spent attempt before native export`, async () => {
+    const { env, settings } = await shellResult(v2);
+    scores()[0].fail();
+    await flush();
+    const noScores = { date: TODAY, used: 0, best: 0 };
+    await settings("b", { ...BRAVO, dailyToday: noScores });
+    await settings("c", { ...ALPHA, dailyToday: noScores });
+    let exported = -1;
+    env.exportNativeSession = () => { exported = save.loadDailyAttempts().used; };
+    await tap("Retry");
+    assert.equal(scores().length, 2);
+    assert.equal(save.loadDailyAttempts().used, 1);
+    assert.equal(exported, 1);
+  });
+
+  await test(`${tag}: a spent ranked budget stops Retry but a temporary rate limit does not`, async () => {
+    const { env } = await shellResult(v2);
+    scores()[0].ok({ error: "slow down" }, 429);
+    await flush();
+    await tap("Retry");
+    scores()[1].ok({ error: "daily attempt limit reached", code: "DAILY_LIMIT" }, 429);
+    await flush();
+    assert.ok(!button("Retry") && /ranked attempts/.test(line()));
+    assert.equal(env.api.user.callsign, "Alpha");
+  });
+
   await test(`${tag}: a guest's first failed score stays with the name already claimed`, async () => {
     for (const expired of [false, true]) {
       const { env, call } = boot({}, v2);
@@ -892,6 +938,7 @@ for (const v2 of [false, true]) {
       await flush();
       accounts().at(-1)!.ok({ ...ALPHA, guest: true });
       await flush();
+      assert.ok(input(), "the name field still receives Enter during submission");
       if (expired) scores()[0].ok({}, 401);
       else scores()[0].fail();
       await flush();
