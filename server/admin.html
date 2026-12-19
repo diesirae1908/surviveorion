@@ -371,6 +371,40 @@ function renderPaywall(p, vsPay, title) {
   "</div>";
 }
 
+// Every field read below can be missing (a server older than this page): show "-", never a made-up zero.
+function windowHead(title, w, words) {
+  const tag = !w ? "" : w.state === "partial"
+    ? ' <span class="tag tag-fill">' + words.partial + "</span>"
+    : ' <span class="tag sw-off">' + (w.state === "closed" ? words.closed : words.upcoming) + "</span>";
+  return "<h3>" + title + tag + "</h3>" +
+    (w ? '<p class="muted">' + esc(w.startLabel) + " to " + esc(w.endLabel) + ", Vancouver time.</p>" : "");
+}
+
+function retentionStat(name, r, key, partial) {
+  const eligible = r ? r[key + "Eligible"] : null;
+  return stat(name + " return" + (partial ? " so far" : "") +
+    (eligible == null ? "" : " (" + fmt(eligible) + " eligible)"), returnText(r, key));
+}
+
+function hot30Stats(h) {
+  const name = "Run records of 30s+ that went hot (overdrive)";
+  if (!h) return stat(name, "-");
+  return stat(name, h.known ? fmt(h.hot) + " of " + fmt(h.known) + " (" + pctRate(h.hot / h.known) + ")" : "n/a") +
+    stat("Run records of 30s+ with no overdrive data", fmt(h.missing));
+}
+
+function firstScoreStats(f, w) {
+  const name = "First real score in the live patrol";
+  if (!f) return stat(name, "-");
+  const none = !w || w.state === "closed" ? "None" : "None yet";
+  // firstAt is the earliest row of all, so it dates the "after" group only when nothing came sooner.
+  const outside = (count, what, isFirst) => !count ? "" : stat(what +
+    (isFirst ? ", first " + esc(f.firstLabel) : ""), fmt(count));
+  return stat(name, f.liveAt == null ? none : esc(f.liveLabel)) +
+    outside(f.before, "Scores filed before the patrol opened (rehearsal)", true) +
+    outside(f.after, "Scores filed after the patrol closed (archive or late finish)", !f.live && !f.before);
+}
+
 function renderDay(day) {
   const body = document.getElementById("day-body");
   if (!body) return;
@@ -382,50 +416,39 @@ function renderDay(day) {
   const vs = (curr, prevVal) => deltaHtml(curr, prevVal, prevDate, null, through);
   const title = document.getElementById("day-title");
   if (title) title.textContent = prettyDate(day.date);
+  const w = day.windows || {};
+  const devicePartial = !!w.device && w.device.state === "partial";
+  const priorBoard = w.patrol?.state === "closed" && !prev?.sameTime ? prev?.board : null;
   const compareNote = prev
-    ? " Percentages are vs " + prettyDate(prev.date) +
+    ? " Change badges compare with " + prettyDate(prev.date) +
       (prev.sameTime && prev.throughLabel
         ? " through " + prev.throughLabel + " (same 15-minute mark, refreshes every 15 minutes)."
-        : ".")
+        : ".") +
+      " Board comparisons require two closed patrols."
     : "";
   body.innerHTML =
-    '<div class="note">Visits are page loads. Runs are finished games (up to 3 attempts per signed-in pilot, plus anonymous play). ' +
+    '<div class="note">' + (w.nowLabel ? "As of " + esc(w.nowLabel) + " (server clock, Vancouver). " : "") +
+      "Visits count web sessions. Run records include practice. Saving a guest score can record the same flight twice, including in Overdrive counts. " +
       "The public leaderboard lists <strong>" + fmt(board.realPilots) + " real scores</strong> and <strong>" +
       fmt(board.fillerBots) + " filler bots</strong>. Fillers are not visits and are not stored as runs." +
       compareNote + "</div>" +
+    windowHead("Visits and runs: Vancouver day", w.device, { partial: "Partial, still counting", closed: "Closed, full day", upcoming: "Not started" }) +
     '<div class="metrics">' +
       stat("Visitors", fmt(day.traffic.uniques), vs(day.traffic.uniques, prev && prev.traffic.uniques)) +
       stat("Visits", fmt(day.traffic.visits), vs(day.traffic.visits, prev && prev.traffic.visits)) +
       stat("New pilots", fmt(day.users.new), vs(day.users.new, prev && prev.users.new)) +
-      stat("Runs", fmt(day.runs.total), vs(day.runs.total, prev && prev.runs.total)) +
+      stat("Run records", fmt(day.runs.total), vs(day.runs.total, prev && prev.runs.total)) +
       stat("Signed-in players", fmt(day.runs.signedInPlayers), vs(day.runs.signedInPlayers, prev && prev.runs.signedInPlayers)) +
       stat("Anonymous runs", fmt(day.runs.anonymous), vs(day.runs.anonymous, prev && prev.runs.anonymous)) +
-      stat("Real scores", fmt(board.realPilots), vs(board.realPilots, prev && prev.board.realPilots)) +
-      stat("Filler scores", fmt(board.fillerBots), vs(board.fillerBots, prev && prev.board.fillerBots)) +
     "</div>" +
     '<div class="metrics">' +
-      stat("Returning devices", fmt(day.retention && day.retention.returningDevices), vs(day.retention && day.retention.returningDevices, prev && prev.retention && prev.retention.returningDevices)) +
-      stat("New devices", fmt(day.retention && day.retention.newDevices), vs(day.retention && day.retention.newDevices, prev && prev.retention && prev.retention.newDevices)) +
-      stat("D1 return", returnText(day.retention, "d1"), vs(returnRate(day.retention, "d1"), returnRate(prev && prev.retention, "d1"))) +
-      stat("D7 return", returnText(day.retention, "d7"), vs(returnRate(day.retention, "d7"), returnRate(prev && prev.retention, "d7"))) +
+      // The day before snapshot carries no retention, so these never show a change.
+      stat("Returning devices", fmt(day.retention && day.retention.returningDevices)) +
+      stat("New devices", fmt(day.retention && day.retention.newDevices)) +
+      retentionStat("D1", day.retention, "d1", devicePartial) +
+      retentionStat("D7", day.retention, "d7", devicePartial) +
+      hot30Stats(day.runs.hot30) +
     "</div>" +
-    (day.emergencyOff ? '<div class="sw-banner">EMERGENCY OFF: overdrive was turned off mid-day. This board mixes rules; mismatches below are expected.</div>' : "") +
-    '<div class="metrics">' +
-      stat("Ruleset mismatches", day.rulesetMismatch == null ? "-" : fmt(day.rulesetMismatch)) +
-      stat("Of which old bundle (no ruleset)", day.rulesetLegacy == null ? "-" : fmt(day.rulesetLegacy)) +
-      stat("Stale bundle (needs gen " + (day.requiredGen == null ? "?" : day.requiredGen) + ")", day.staleBundle == null ? "-" : fmt(day.staleBundle)) +
-      (day.overlayMix
-        ? stat("Overlay day (" + day.overlayMix.id + (day.overlayMix.on ? ", switch on" : ", switch off") + "): flew overlay", fmt(day.overlayMix.flown)) +
-          stat("Overlay day: flew legacy pick", fmt(day.overlayMix.other)) +
-          stat("Overlay day: old bundle (no mutator field)", fmt(day.overlayMix.unreported))
-        : "") +
-    "</div>" +
-    renderOrders(day.orders) +
-    renderChallenge(day.challenge) +
-    renderPaywall(day.paywall, (curr, key) => {
-      if (key === "open") return vs(curr, prev && prev.paywall && prev.paywall.byStep && prev.paywall.byStep.open);
-      return vs(curr, prev && prev.paywall && prev.paywall[key]);
-    }) +
     '<div class="row2">' +
       '<div class="panel"><h3>Countries</h3>' +
         hbars(day.traffic.countries.map((c) => ({ label: flag(c.k) + " " + esc(c.k), value: c.uniques, val: fmt(c.uniques) + " visitors" })), "no traffic that day") +
@@ -466,6 +489,29 @@ function renderDay(day) {
         stat("Best multiplier", "x" + fmt(day.combat.bestMultiplier, 1), vs(day.combat.bestMultiplier, prev && prev.combat.bestMultiplier)) +
       "</div></div>" +
     "</div>" +
+    windowHead("Board: Los Angeles patrol day", w.patrol, { partial: "Live, still open", closed: "Closed", upcoming: "Not open yet" }) +
+    '<div class="metrics">' +
+      stat("Real scores", fmt(board.realPilots), vs(board.realPilots, priorBoard?.realPilots)) +
+      stat("Filler scores", fmt(board.fillerBots), vs(board.fillerBots, priorBoard?.fillerBots)) +
+      firstScoreStats(day.firstScore, w.patrol) +
+    "</div>" +
+    (day.emergencyOff ? '<div class="sw-banner">EMERGENCY OFF: overdrive was turned off mid-day. This board mixes rules; mismatches below are expected.</div>' : "") +
+    '<div class="metrics">' +
+      stat("Ruleset mismatches", day.rulesetMismatch == null ? "-" : fmt(day.rulesetMismatch)) +
+      stat("Of which old bundle (no ruleset)", day.rulesetLegacy == null ? "-" : fmt(day.rulesetLegacy)) +
+      stat("Stale bundle (needs gen " + (day.requiredGen == null ? "?" : day.requiredGen) + ")", day.staleBundle == null ? "-" : fmt(day.staleBundle)) +
+      (day.overlayMix
+        ? stat("Overlay day (" + day.overlayMix.id + (day.overlayMix.on ? ", switch on" : ", switch off") + "): flew overlay", fmt(day.overlayMix.flown)) +
+          stat("Overlay day: flew legacy pick", fmt(day.overlayMix.other)) +
+          stat("Overlay day: old bundle (no mutator field)", fmt(day.overlayMix.unreported))
+        : "") +
+    "</div>" +
+    renderOrders(day.orders) +
+    renderChallenge(day.challenge) +
+    renderPaywall(day.paywall, (curr, key) => {
+      if (key === "open") return vs(curr, prev && prev.paywall && prev.paywall.byStep && prev.paywall.byStep.open);
+      return vs(curr, prev && prev.paywall && prev.paywall[key]);
+    }) +
     '<div class="panel" style="margin-top:16px"><h3>Public daily board</h3>' +
       renderBoard(board) +
     "</div>";
@@ -696,7 +742,7 @@ async function go() {
       '<div class="report-head">' +
         "<div>" +
           "<h2>Selected day</h2>" +
-          '<p>These numbers follow the date control. Days are Pacific Time (PT).</p>' +
+          '<p>These numbers follow the date control. Visits and runs use the Vancouver day, the board uses the Los Angeles patrol day.</p>' +
           '<div class="pill pill-live" id="day-title">' + (TODAY ? prettyDate(TODAY) : "Today") + "</div>" +
         "</div>" +
         '<div class="daynav">' +

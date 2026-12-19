@@ -4,6 +4,16 @@ Newest first. Every substantive change gets a dated entry here (what changed,
 why, commit hash, follow-ups), committed together with the work. See
 `AGENTS.md` -> "Recording your work".
 
+## 2026-12-19 PT | Admin day report: two windows, first real score, 30s+ hot runs
+
+- Why: one picked date covers two different days. Visits, runs and devices use the Vancouver day, the board uses the Los Angeles patrol day, and in winter the patrol opens and closes one hour later. The report did not say so, nor whether either was finished.
+- What (`server/index.mjs`, `server/db.mjs`, `GET /api/admin/stats`, additive fields only): `day.windows` gives both windows with their own state (upcoming, partial, closed) from the server clock. `day.firstScore` gives the first real Classic submission for the patrol over all stored rows (not the board), with rows filed before it opened or after it closed counted apart. `day.runs.hot30` counts runs of 30s or more with `od_hot` above 0, out of those that reported it, with missing values apart.
+- What (`server/admin.html`): the day report is split under the two windows, each with its state. Orders, challenge links, paywall and ruleset counts sit under the patrol because they are stored by patrol date. D1 and D7 show the eligible devices (n/a without any, 0% when none came back) and "so far" on a partial day. Retention no longer asks for a change against the day before, whose payload never carried it.
+- PM check: one guest save produced two run records in both layouts. The report explains this and shows board changes only for closed patrols. A partial snapshot used signed-in players as a substitute for the previous board.
+- Limits: score times are submission times, not launches. A late finish and an archive flight look the same in `scores`. A deleted account takes its scores with it, so a past first score can move. `od_hot` is 0, not missing, when a current bundle flies with Overdrive off.
+- Unchanged: existing fields, the same-time cutoff, public endpoints, collection, schema. No new switch: reporting only.
+- Tests: new `npm run test:admin-report` (in `npm test`), real server with a driven clock on a temporary database, plus the page's own render code. Commit: see `git log`.
+
 ## 2026-12-19 PT | Guest saving and rival refresh
 
 - Review of `c86a85b`. The pace display uses an optional read too. After an unrelated mid-flight network failure an eligible Daily still offers the guest form or attempts the signed-in submission with Retry on failure. An outage can still block the next launch.

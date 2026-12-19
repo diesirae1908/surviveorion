@@ -45,7 +45,7 @@ import {
 import { hashString as botHashString } from "./dailyBots.mjs";
 import { clerkEnabled, clerkPublishableKey, verifyClerkToken, clerkUserProfile } from "./clerk.mjs";
 import { verifyAppleToken } from "./apple.mjs";
-import { patrolDateStr } from "./patrolDate.mjs";
+import { nextPatrolMidnight, patrolDateStr, patrolDayStartMs } from "./patrolDate.mjs";
 import { isStaticMethod, serveStatic } from "./serve-static.mjs";
 import { clipInboxAllowed, handleClipInboxPublic, handleClipInboxUpload, handleClipCutsPublic } from "./clip-inbox.mjs";
 import { applyCors, isAppOrigin, isCorsPreflight } from "./cors.mjs";
@@ -680,6 +680,40 @@ function formatPtClock(ms) {
     hour: "numeric",
     minute: "2-digit",
   }) + " PT";
+}
+
+/** "Dec 19, 1:00 AM" in Vancouver. Formatted here so the page never depends on the browser's timezone data. */
+function formatVancouver(ms) {
+  return new Date(ms).toLocaleString("en-US", {
+    timeZone: "America/Vancouver",
+    month: "short",
+    day: "numeric",
+    hour: "numeric",
+    minute: "2-digit",
+  });
+}
+
+/**
+ * The two windows behind one picked date. Visits, runs and devices use the
+ * Vancouver civil day; the board uses the Los Angeles patrol day. They can start
+ * an hour apart (Vancouver stays on UTC-7 in winter), so each one carries its
+ * own state: upcoming, partial or closed.
+ */
+function adminDayWindows(dateStr, now) {
+  const view = ({ start, end }) => ({
+    start,
+    end,
+    state: now < start ? "upcoming" : now < end ? "partial" : "closed",
+    startLabel: formatVancouver(start),
+    endLabel: formatVancouver(end),
+  });
+  const patrolStart = patrolDayStartMs(dateStr);
+  return {
+    now,
+    nowLabel: formatVancouver(now),
+    device: view(store.ptDateBounds(dateStr)),
+    patrol: view({ start: patrolStart, end: nextPatrolMidnight(new Date(patrolStart)).getTime() }),
+  };
 }
 
 const COMPARE_SNAP_MS = 15 * 60 * 1000;
@@ -1836,6 +1870,14 @@ const routes = {
       day.previous = adminPreviousDay(day.date, {
         sameTimeUntilMs: day.date === todayDate ? Date.now() : undefined,
       });
+      day.windows = adminDayWindows(day.date, Date.now());
+      const { start, end } = day.windows.patrol;
+      const first = store.firstDailyScore(day.date, start, end);
+      day.firstScore = {
+        ...first,
+        firstLabel: first.firstAt == null ? null : formatVancouver(first.firstAt),
+        liveLabel: first.liveAt == null ? null : formatVancouver(first.liveAt),
+      };
     }
     if (day) {
       // Daily scores whose ruleset differs from what the server resolves for

@@ -1849,6 +1849,29 @@ export function mutatorMixForDay(date, overlayId) {
   return out;
 }
 
+/**
+ * When the first real Classic score of patrol `date` was submitted, over every
+ * stored row (no bots, no board limit, not only each pilot's best). `liveAt` is
+ * the first one inside the patrol's own window [start, end). Rows outside it are
+ * counted apart: `before` = filed ahead of the patrol (crew rehearsal), `after`
+ * = filed once it closed (archive flight or late finish; the table cannot tell
+ * which). Submission times only, never launch times. Covered by
+ * idx_scores_daily_board, so it reads that one day's index rows.
+ */
+export function firstDailyScore(date, start, end) {
+  const r = db
+    .prepare(
+      `SELECT COUNT(*) AS total,
+              MIN(created_at) AS firstAt,
+              MIN(CASE WHEN created_at >= ? AND created_at < ? THEN created_at END) AS liveAt,
+              COALESCE(SUM(created_at < ?), 0) AS before,
+              COALESCE(SUM(created_at >= ?), 0) AS after
+       FROM scores WHERE daily_date = ? AND game_mode = 'classic'`,
+    )
+    .get(start, end, start, end, date);
+  return { ...r, live: r.total - r.before - r.after };
+}
+
 /** Back-compat wrapper (counts only the id, ignores the generation suffix). */
 export const rulesetMismatchForDay = (date, expectedId) => {
   const { total, legacy, mismatch } = rulesetHealthForDay(date, expectedId, 1);
@@ -2037,7 +2060,10 @@ export function adminStatsForDay(dateStr, { untilMs } = {}) {
               MAX(score) AS maxScore,
               AVG(kills) AS avgKills,
               AVG(max_multiplier) AS avgMaxMultiplier,
-              MAX(max_multiplier) AS bestMultiplier
+              MAX(max_multiplier) AS bestMultiplier,
+              SUM(time_survived >= 30 AND od_hot > 0) AS hot30,
+              SUM(time_survived >= 30 AND od_hot IS NOT NULL) AS hot30Known,
+              SUM(time_survived >= 30 AND od_hot IS NULL) AS hot30Missing
        FROM runs WHERE created_at >= ? AND created_at < ?`,
     )
     .get(start, end);
@@ -2163,6 +2189,14 @@ export function adminStatsForDay(dateStr, { untilMs } = {}) {
       modeSplit: split("mode").map((r) => ({ mode: r.k, runs: r.runs })),
       platformSplit: split("platform").map((r) => ({ platform: r.k, runs: r.runs })),
       gameModeSplit: split("game_mode").map((r) => ({ gameMode: r.k, runs: r.runs })),
+      // Finished runs of 30s or more whose overdrive went hot at least once, out
+      // of those that reported the counter. NULL od_hot (an older bundle or a
+      // rejected value) is missing, never zero. Runs, not pilots or launches.
+      hot30: {
+        hot: totals.hot30 ?? 0,
+        known: totals.hot30Known ?? 0,
+        missing: totals.hot30Missing ?? 0,
+      },
     },
     gameLength: {
       avg: totals.avgTime ?? 0,
