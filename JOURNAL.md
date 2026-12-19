@@ -4,6 +4,14 @@ Newest first. Every substantive change gets a dated entry here (what changed,
 why, commit hash, follow-ups), committed together with the work. See
 `AGENTS.md` -> "Recording your work".
 
+## 2026-12-19 PT | Only the newest request fills the iPhone calendar
+
+Opening December, then November, then December again could leave an old score on screen. The first December request answered last and replaced 7,000 with 12,000 because the month matched again. A session change during a load could also keep the previous pilot's weeks and the syncing message, with no reload.
+
+SwiftUI now owns the load through the month, session, join date and crew access it depends on. A change cancels the old load for good and starts a new one. Late answers and errors are rejected after each wait. `AppModel` counts session changes in memory, so another account with the same callsign counts too. The count never contains the token. A new session clears the rows and the open day, then reloads the month on screen. The old join date is cleared as well, because it decided which days read as missed.
+
+`npm run test:native-calendar` runs the real loading and session code offline with held replies. It needs `swiftc` and skips the Swift half without it. The app still needs an Xcode build. Check month navigation, an account switch and an expired session on a device before release. No server, score, web or switch change. See `git log` for the commit.
+
 ## 2026-12-19 PT | Check the request before caching a calendar month
 
 At `2a5645c` a pilot could open December, switch to November and reopen December before the first reply arrived. The screen kept the newer 12,000, but the first reply put 7,000 in the cache. Reopening the calendar showed 7,000. A newer empty response had the same problem.

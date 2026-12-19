@@ -78,6 +78,9 @@ final class AppModel: ObservableObject {
     @Published var premiumSource: String?
     @Published var pendingFriends = 0
     @Published var joinedAt: Date?
+    /// Counts session changes so an open screen can drop the last pilot's rows and reload.
+    /// Memory only, and never derived from the token.
+    @Published private(set) var sessionEpoch = 0
     @Published var clipInbox = false
     @Published var premiumToast = false
     @Published var qaPremium = false
@@ -193,10 +196,13 @@ final class AppModel: ObservableObject {
         }
     }
 
+    /// Every session change calls this in the same main actor step as the token write.
     private func clearPilotBoard() {
         board?.me = nil
         serverDaily = nil
         serverDailySince = nil
+        joinedAt = nil
+        sessionEpoch += 1
     }
 
     func refresh() async {

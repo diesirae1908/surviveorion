@@ -31,6 +31,16 @@ struct CalendarWeek: Identifiable {
     var id: String { sunday }
 }
 
+/// Everything the rows depend on. A new value cancels the load in flight, so leaving a
+/// month and coming back never revives an older request for it.
+struct CalendarRequest: Equatable {
+    var year: Int
+    var month: Int
+    var session: Int
+    var joinedAt: Date?
+    var crew: Bool
+}
+
 /// Weekly list of past patrols: big tiles with the mutator name and its subline so
 /// free pilots see what they missed, a lock on every past day until Gold Patrol.
 /// Lucas, TestFlight 9: "more teasing with bigger tiles, a weekly calendar with tiles
@@ -38,9 +48,11 @@ struct CalendarWeek: Identifiable {
 struct CalendarView: View {
     @EnvironmentObject private var model: AppModel
     @Environment(\.dismiss) private var dismiss
-    @State private var year = 0
-    @State private var month = 0
+    @State private var year = Int(PatrolDate.dateString().prefix(4)) ?? 2026
+    @State private var month = Int(PatrolDate.dateString().dropFirst(5).prefix(2)) ?? 9
     @State private var weeks: [CalendarWeek] = []
+    /// `AppModel.sessionEpoch` that `weeks` and `detail` belong to.
+    @State private var rowsSession: Int?
     @State private var footnote = ""
     @State private var detail: CalendarDay?
     @State private var premium: PremiumContext?
@@ -52,6 +64,9 @@ struct CalendarView: View {
     var onPlay: ((PlayLaunch) -> Void)?
 
     private var today: String { PatrolDate.dateString() }
+    private var request: CalendarRequest {
+        CalendarRequest(year: year, month: month, session: model.sessionEpoch, joinedAt: model.joinedAt, crew: model.isAdmin)
+    }
 
     var body: some View {
         VStack(spacing: 0) {
@@ -89,7 +104,7 @@ struct CalendarView: View {
         .navigationBarTitleDisplayMode(.inline)
         .navigationBarBackButtonHidden(true)
         .toolbar(.hidden, for: .navigationBar)
-        .task { await boot() }
+        .task(id: request) { await loadMonth() }
         .onDisappear {
             if let q = queued {
                 queued = nil
@@ -360,7 +375,6 @@ struct CalendarView: View {
             year = n.0
             month = n.1
         }
-        Task { await loadMonth() }
     }
 
     private func nextMonth(year: Int, month: Int) -> (Int, Int) {
@@ -384,20 +398,19 @@ struct CalendarView: View {
         detail = day
     }
 
-    private func boot() async {
-        let t = today
-        let parts = t.split(separator: "-").compactMap { Int($0) }
-        year = parts.count == 3 ? parts[0] : 2026
-        month = parts.count == 3 ? parts[1] : 9
-        await loadMonth()
-    }
-
     private func loadMonth() async {
-        let session = KeychainStore.token
-        let start = PatrolDate.monthStart(year, month)
-        func currentRequest() -> Bool {
-            KeychainStore.token == session && PatrolDate.monthStart(year, month) == start
+        let asked = request
+        // Cancellation is permanent for a replaced load. Comparing the request also covers
+        // the moment between a change and SwiftUI cancelling the task.
+        func currentRequest() -> Bool { !Task.isCancelled && request == asked }
+        // Here and not in `onChange`: a signed-out load never waits, so it can finish first
+        // and a later clear would wipe its rows.
+        if rowsSession != asked.session {
+            rowsSession = asked.session
+            weeks = []
+            detail = nil
         }
+        let start = PatrolDate.monthStart(year, month)
         let lastDay = PatrolDate.daysInMonth(year: year, month: month)
         let end = String(format: "%04d-%02d-%02d", year, month, lastDay)
         var history: [String: DailyHistoryEntry] = [:]
