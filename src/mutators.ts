@@ -641,8 +641,8 @@ export const MUTATOR_POOL: Mutator[] = [
     id: "starfall",
     name: "STARFALL",
     briefing: "The sky opens early. Shields are scarce.",
-    subline: "Meteor rain from the first seconds. Shield is the only drop, and it is late.",
-    hudRule: "Meteors from second one. Shield only, late.",
+    subline: "Meteor rain. Only shield orbs drop. One at the start, then longer waits between drops.",
+    hudRule: "Meteor rain. Shields only. One at the start.",
     difficultyFactor: 0.8,
     // v3 (round 3, replaced the monopower-Meteor-Storm version): now an
     // environmental event day, not a power day, but it still zeroes the

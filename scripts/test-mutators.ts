@@ -790,6 +790,45 @@ function dayRestricted(dateStr: string): boolean {
   check("STARFALL pickupIntervalScale is 1.4", starfall.overrides.pickupIntervalScale === 1.4);
   check("STARFALL rain opens faster than 3s", STARFALL_RAIN.intervalStart === 2.6);
   check("STARFALL rain ramps in 1.2 min", STARFALL_RAIN.rampMinutes === 1.2);
+  // The copy promises one shield at the start, then longer waits. Check the
+  // opening, the first interval and the kind of every drop in the first minute.
+  {
+    const bad: string[] = [];
+    for (const seed of [1, 42, 1234567]) {
+      clearActiveMutators();
+      setRunSeed(seed);
+      const usualWait = createWorld(17.8, 10, false, 0, "classic", true).pickupTimer;
+      setActiveMutators([starfall], "2026-12-23");
+      setRunSeed(seed);
+      const w = createWorld(17.8, 10, false, 0, "classic", true);
+      const opening = w.pickups.map((p) => p.power).join("+");
+      const firstWait = w.pickupTimer;
+      if (w.time !== 0 || opening !== "shield") bad.push(`seed ${seed}: opens with "${opening}"`);
+      if (Math.abs(firstWait - usualWait * 1.4) > 1e-9) bad.push(`seed ${seed}: next drop ${firstWait}s, usual ${usualWait}s`);
+      w.events.length = 0;
+      const later: string[] = [];
+      let firstLaterAt = 0;
+      for (let i = 0; i < 60 * 60; i++) {
+        w.powers.starshellTimer = 9999;
+        tick(w, input, 1 / 60);
+        for (const e of w.events) {
+          if (e.type !== "pickupSpawn") continue;
+          if (later.length === 0) firstLaterAt = w.time;
+          later.push(e.power);
+        }
+        w.events.length = 0;
+      }
+      if (later.length === 0 || later.some((p) => p !== "shield")) bad.push(`seed ${seed}: later drops ${later.join("+") || "none"}`);
+      if (Math.abs(firstLaterAt - firstWait) > 0.05) bad.push(`seed ${seed}: second shield at ${firstLaterAt}s, scheduled ${firstWait}s`);
+    }
+    clearActiveMutators();
+    check("STARFALL opens with one shield, its first interval is 40% longer than usual and later spawns are shields only", bad.length === 0, bad.join(" | "));
+    check(
+      "STARFALL copy says the first shield is there at the start, never late",
+      [starfall.subline, starfall.hudRule].every((t) => /meteor rain/i.test(t) && /shield/i.test(t) && /\bone at the start\b/i.test(t) && !/\blate\b/i.test(t)),
+      `${starfall.subline} / ${starfall.hudRule}`,
+    );
+  }
 
   const blackout = getMutatorById("blackout")!;
   setActiveMutators([blackout]);

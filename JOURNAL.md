@@ -4,6 +4,15 @@ Newest first. Every substantive change gets a dated entry here (what changed,
 why, commit hash, follow-ups), committed together with the work. See
 `AGENTS.md` -> "Recording your work".
 
+## 2026-12-19 PT | STARFALL copy says the first shield is there at the start
+
+- The old subline and short rule said the shield was late. The run opens with one shield orb at second 0 (`PICKUPS.spawnOnStart`). Only the waits after it are 40% longer than on a usual Daily.
+- The subline in `src/mutators.ts` is now "Meteor rain. Only shield orbs drop. One at the start, then longer waits between drops." The short rule is "Meteor rain. Shields only. One at the start." The exporter regenerated both schedule files and only STARFALL sublines changed.
+- The same subline is aligned by hand in `social/assets/mutators.json` and in the September 1, 2026 draft row of `social/calendar.json`. Both are internal copies and editing them triggers nothing. No post was touched. `ORION_Publishing_Calendar.xlsx` was not opened or changed, so a calendar export could bring old text back.
+- Rules, selection, seeds and the briefing line are unchanged. This is text only, so there is no new switch.
+- `test:mutators` checks the opening shield, the first interval and shield-only later spawns over one minute on three seeds. It also checks the copy.
+- Installed iOS apps keep their bundled text until the next app build. The next STARFALL patrol is December 23, 2026. See `git log` for the commit.
+
 ## 2026-12-19 PT | Admin day report: two windows, first real score, 30s+ hot runs
 
 - Why: one picked date covers two different days. Visits, runs and devices use the Vancouver day, the board uses the Los Angeles patrol day, and in winter the patrol opens and closes one hour later. The report did not say so, nor whether either was finished.
