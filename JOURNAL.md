@@ -4,6 +4,12 @@ Newest first. Every substantive change gets a dated entry here (what changed,
 why, commit hash, follow-ups), committed together with the work. See
 `AGENTS.md` -> "Recording your work".
 
+## 2026-12-19 PT | Check the request before caching a calendar month
+
+At `2a5645c` a pilot could open December, switch to November and reopen December before the first reply arrived. The screen kept the newer 12,000, but the first reply put 7,000 in the cache. Reopening the calendar showed 7,000. A newer empty response had the same problem.
+
+The existing navigation check now runs before the web cache changes. Both new cases failed on the old code and pass in `test:result-board`. An independent run using the real date functions kept 12,000 on reopening with three total requests. Leaving an unfinished month for a new fetch may require fetching that first month again later. No server or saved score changes.
+
 ## 2026-12-19 PT | Keep cached calendar months with the pilot who loaded them
 
 The lobby fix in `a681d5a` covered the weekly strip. The full web calendar still reused a month after a sign-in change. A delayed history reply could also repopulate that month with the previous pilot's scores.

@@ -204,7 +204,8 @@ function boot(over: Env = {}, v2 = false): { env: Env; call: Record<string, (...
     DAILY_HISTORY_MAX_SPAN_DAYS: 30, DAILY_EPOCH_DATE: "2026-08-01",
     calendarMonth: { year: 2026, month: 11 }, calendarFocusDate: null, calendarFetchToken: 0,
     calendarViewer: null, calendarServerCache: new Map(), calendarFetchedMonths: new Set(),
-    calendarHandlers: noop, daysInMonth: () => 31, utcDateStr: (_y: number, _m: number, d: number) => "2026-12-" + String(d).padStart(2, "0"),
+    calendarHandlers: noop, daysInMonth: (_y: number, m: number) => m === 10 ? 30 : 31,
+    utcDateStr: (y: number, m: number, d: number) => new Date(Date.UTC(y, m, d)).toISOString().slice(0, 10),
     runIsTraining: false, runIsFirstFlight: false, runIsDaily: true, runIsUnranked: false, runRefunded: false,
     runGameMode: "classic", runMode: "desktop", activeRunToken: null, runPatrolDate: TODAY,
     PATROL_CLOSED_CODES: new Set(), dailyLateFinishOn: () => true,
@@ -258,6 +259,37 @@ async function test(name: string, fn: () => Promise<void>): Promise<void> {
     process.exitCode = 1;
     console.log(`FAIL  ${name}: ${e instanceof Error ? e.message : e}`);
   }
+}
+
+for (const newer of [12000, null]) {
+  await test(`calendar keeps the newest December response after a round trip through November (${newer ?? "empty"})`, async () => {
+    const t = boot();
+    const { env, call } = t;
+    signIn(t);
+    env.api.online = true;
+    const painted: (number | null)[] = [];
+    env.buildCalendarMonth = () => env.calendarServerCache.get(TODAY)?.best ?? null;
+    env.ui.showPatrolCalendar = (best: number | null) => painted.push(best);
+    const open = (month: number) => {
+      env.calendarMonth = { year: 2026, month };
+      call.renderPatrolCalendar();
+    };
+    open(11);
+    open(10);
+    assert.ok(reqs[1].url.includes("from=2026-11-01"));
+    reqs[1].ok({ entries: [] });
+    await flush();
+    open(11);
+    reqs[2].ok({ entries: newer === null ? [] : [{ date: TODAY, best: newer }] });
+    await flush();
+    reqs[0].ok({ entries: [{ date: TODAY, best: 7000 }] });
+    await flush();
+    assert.equal(painted.at(-1), newer);
+    open(10);
+    open(11);
+    assert.equal(painted.at(-1), newer);
+    assert.equal(reqs.length, 3);
+  });
 }
 
 for (const delayed of [false, true]) {

@@ -1888,12 +1888,11 @@ function renderPatrolCalendar(): void {
   void api
     .dailyHistory(from, to)
     .then((r) => {
-      if (api.signIn !== viewer) return;
+      // A slow first visit to this month must not replace a newer cached score.
+      if (api.signIn !== viewer || token !== calendarFetchToken) return;
       calendarFetchedMonths.add(mKey);
       for (const entry of r.entries) calendarServerCache.set(entry.date, entry);
-      // a slower fetch for a month the player has since navigated away
-      // from would otherwise clobber whatever's on screen now
-      if (token !== calendarFetchToken || !calendarMonth || monthKeyStr(calendarMonth) !== mKey) return;
+      if (!calendarMonth || monthKeyStr(calendarMonth) !== mKey) return;
       ui.showPatrolCalendar(buildCalendarMonth(key, false, false), calendarHandlers(), calendarFocusDate ?? undefined);
     })
     .catch(() => {
