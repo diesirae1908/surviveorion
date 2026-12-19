@@ -4,6 +4,30 @@ Newest first. Every substantive change gets a dated entry here (what changed,
 why, commit hash, follow-ups), committed together with the work. See
 `AGENTS.md` -> "Recording your work".
 
+## 2026-12-19 PT | The latest sign-in on a page wins, and gets the guest's score
+
+Sam's order probe: a guest who submitted Alpha, then Bravo, could have the score and the attempt filed under Alpha (6 of 20 cases), or be switched back to Alpha after Bravo had saved (4 of 20). The reply orders are modeled; nothing says how often it happens.
+
+- `Api.choice` is the latest account choice made on this page: password, new pilot, Google, guest save or reopen, sign-out, deletion, or a session the app changed. It is an object in memory, set when the choice is made. A sign-in whose reply comes after a newer choice is dropped, also if the newer one failed. Startup, the guest secret repair, a refused token, a profile refresh and an empty Settings close are nobody's choice and block nothing.
+- The form checks again itself. Session replaced: nothing runs. Still the session but a newer choice waits: profile and bookkeeping are kept, no follow-up (score, checkout, screen). An older failure never touches the newer error.
+- A guest save answered while a newer login waits keeps its session and its only secret, but files nothing.
+- Sign-out sends the old token and clears this page at once. Deletion still waits for the server, then ends only its own session and secret.
+- A Google popup from a closed form signs in after Back, unless a newer choice was made elsewhere since.
+- Two callers needed the same rule: the password step before Gold starts no checkout for a pilot who arrived meanwhile, and a guest reopen overtaken by a login opens no second login over it (a small guard in `main.ts`).
+
+No new text, request, storage, tracking, switch, scoring, cap, credential, server or Swift change. `scores.safeRetry` stays off.
+
+Checks: `test:result-board` has every pair of password, new pilot and Google in both layouts, with the rest above; `test:day-owner` has a guest's early flights. 15 of the new cases fail on `dc2c5dc`. Expectations that changed: none.
+
+Tradeoffs and known limits:
+- Simulated screens, replies and accounts, fake Google. Which form a real popup answers was not checked: if Google sends it to the form now open, it counts as that form's latest choice.
+- A dropped sign-in leaves an unused session on the server until it expires (30 days), and a dropped registration has already created that account. Its pilot can sign in to it.
+- A guest save answered after the newer login was accepted is dropped with its secret, as before, so that new name stays taken.
+- If the older pilot's profile comes before the newer sign-in is accepted, this device gives the guest's attempt to the older pilot, and shows the newer one an attempt too many until their account is read again. The score and the server's count are right.
+- Other tabs are as before: a sign-in here replaces theirs, and theirs is not a choice on this page.
+
+Local QA only. Find this commit with `git log -1 --format=%h --grep="Keep a guest score with the latest submitted sign-in"`.
+
 ## 2026-12-19 PT | A late sign-in no longer opens a screen over the lobby, the briefing or the flight
 
 Follow-up to the entry below. Sam's handoff probe failed 9 of 12 cases: a login left with Back, then Fly, still opened Wingmates or the country screen when its answer came, over the briefing (which was then stuck) or over the flight. The delays are modeled; nothing says how often it happens.

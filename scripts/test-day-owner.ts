@@ -310,6 +310,36 @@ await test("flights from before the profile go to their own sign-in's account an
   assert.deepEqual([record().date === TODAY, save.loadDailyAttempts().used], [false, 0], "yesterday's");
 });
 
+await test("a guest's early flights skip a pilot overtaken by a newer sign-in, and only such a pilot", async () => {
+  const start = (): InstanceType<typeof Api> => {
+    const api = fresh();
+    store.set(KEY, JSON.stringify({ date: TODAY, used: 2, best: null, owner: "comet", ownerSince: 5 }));
+    api.signIn.early = { date: TODAY, used: 1, best: null };
+    return api;
+  };
+  const day = (): unknown[] => [record().owner, record().used];
+  const api = start();
+  hold.add("a");
+  const alpha = api.login("Alpha", "x");
+  await flush();
+  assert.equal(api.user?.callsign, "Alpha", "adopted, its profile still loading");
+  await api.login("Bravo", "x");
+  assert.deepEqual(day(), ["bravo", 2]);
+  held[0]();
+  await alpha;
+  assert.deepEqual([api.user?.callsign, ...day()], ["Bravo", "bravo", 2], "the late profile changes nothing");
+
+  // the page went on with Alpha, so the flight is Alpha's even if the profile never came
+  const went = start();
+  const answer = g.fetch;
+  g.fetch = (url: string, init: any) => (url === "/api/me" ? Promise.reject(new TypeError("offline")) : answer(url, init));
+  await went.login("Alpha", "x");
+  g.fetch = answer;
+  assert.deepEqual([went.user?.callsign, went.joinedAt, ...day()], ["Alpha", null, "comet", 2]);
+  await went.login("Bravo", "x");
+  assert.deepEqual(day(), ["bravo", 1], "not counted twice");
+});
+
 await test("a nameless attempt put back in a rebuilt record can still be handed back once", async () => {
   const api = fresh();
   const spent = save.useDailyAttempt();

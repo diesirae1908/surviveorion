@@ -64,6 +64,12 @@ type Google = {
   };
 };
 
+/** A login form: where its errors go, and the latest account choice when it was opened or last sent. */
+interface AuthForm {
+  error: HTMLElement;
+  choice: object;
+}
+
 export class CommunityUi {
   private boardMode: BoardMode = loadBoardMode();
   private boardGameMode: GameMode = loadBoardGameMode();
@@ -287,22 +293,42 @@ export class CommunityUi {
     screen.appendChild(b);
   }
 
-  private async guard<T>(error: HTMLElement, fn: () => Promise<T>): Promise<T | null> {
+  /** `current`: whether a failure still belongs on the screen. */
+  private async guard<T>(error: HTMLElement, fn: () => Promise<T>, current = (): boolean => true): Promise<T | null> {
     error.textContent = "";
     try {
       return await fn();
     } catch (e) {
-      error.textContent = e instanceof ApiError ? e.message : "something went wrong";
+      if (current()) error.textContent = e instanceof ApiError ? e.message : "something went wrong";
       return null;
     }
   }
 
   // --- auth ---
 
+  /**
+   * One sign-in from a form. The latest account choice on this page wins (Api.choice), and both checks are
+   * made here because another form can be sent between the Api's answer and this one. With a newer choice
+   * waiting, the pilot is kept but nothing goes on for them, and their error is not shown. Once their session
+   * has been replaced, nothing at all is done for them.
+   */
+  private signInFrom<T>(form: AuthForm, start: () => Promise<T>, next: (r: T) => void): void {
+    let choice: object;
+    void this.guard(form.error, async () => {
+      const reply = start();
+      choice = form.choice = this.api.choice;
+      const r = await reply;
+      if (this.api.signIn.choice !== choice) return;
+      this.onAuthChange();
+      if (this.api.choice === choice && this.stillUp(form.error)) next(r);
+    }, () => this.api.choice === choice);
+  }
+
   /** `onBack`: where Back goes on the web form (default: the menu). */
   showAuth(onDone: () => void, onBack?: () => void): void {
     if (this.nativeAccountRoute?.("pilot", onDone)) return;
     const { screen, body, error } = this.screen("PILOT LOGIN", onBack);
+    const auth: AuthForm = { error, choice: this.api.choice };
     body.appendChild(
       this.el("div", "field-hint center", "Enter the ranks. Your scores join the leaderboard."),
     );
@@ -317,7 +343,7 @@ export class CommunityUi {
     if (hasGoogle) {
       const gwrap = this.el("div", "google-wrap hero");
       body.appendChild(gwrap);
-      void this.mountGoogleButton(gwrap, error, onDone);
+      void this.mountGoogleButton(gwrap, auth, onDone);
       body.appendChild(this.el("div", "field-hint center", "One tap, takes 5 seconds"));
     }
 
@@ -374,12 +400,13 @@ export class CommunityUi {
 
       form.appendChild(
         this.button(mode === "login" ? "Sign in" : "Create pilot", true, () => {
-          void this.guard(error, async () => {
-            if (mode === "login") await this.api.login(callsign.value, password.value);
-            else await this.api.register(callsign.value, password.value, country?.value ?? "");
-            this.onAuthChange();
-            if (this.stillUp(error)) onDone();
-          });
+          this.signInFrom(
+            auth,
+            () => mode === "login"
+              ? this.api.login(callsign.value, password.value)
+              : this.api.register(callsign.value, password.value, country?.value ?? ""),
+            onDone,
+          );
         }),
       );
     };
@@ -415,10 +442,12 @@ export class CommunityUi {
     body.appendChild(password);
     body.appendChild(
       this.button("Save password & continue", true, () => {
+        const { signIn } = this.api;
         void this.guard(error, async () => {
           await this.api.updateProfile({ password: password.value });
           this.onAuthChange();
-          if (this.stillUp(error)) onDone();
+          // onDone starts a checkout: never for a pilot whose sign-in arrived meanwhile
+          if (signIn === this.api.signIn && this.stillUp(error)) onDone();
         });
       }),
     );
@@ -450,7 +479,7 @@ export class CommunityUi {
 
   private async mountGoogleButton(
     wrap: HTMLElement,
-    error: HTMLElement,
+    auth: AuthForm,
     onDone: () => void,
   ): Promise<void> {
     const google = await this.loadGoogle();
@@ -462,14 +491,14 @@ export class CommunityUi {
     google.accounts.id.initialize({
       client_id: this.api.googleClientId,
       callback: (resp) => {
-        void this.guard(error, async () => {
-          const isNew = await this.api.googleSignIn(resp.credential, guessCountry());
-          this.onAuthChange();
-          if (!this.stillUp(error)) return;
+        // a popup left open behind a closed form still signs in, unless a newer choice was made elsewhere since
+        if (!this.stillUp(auth.error) && auth.choice !== this.api.choice) return;
+        this.signInFrom(
+          auth,
+          () => this.api.googleSignIn(resp.credential, guessCountry()),
           // Google gives us no reliable location: confirm country for new pilots
-          if (isNew) this.showConfirmCountry(onDone);
-          else onDone();
-        });
+          (isNew) => (isNew ? this.showConfirmCountry(onDone) : onDone()),
+        );
       },
     });
     google.accounts.id.renderButton(wrap, {

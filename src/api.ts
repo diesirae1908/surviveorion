@@ -236,6 +236,10 @@ export interface SignIn {
   refused?: boolean;
   /** Daily flights launched before anyone's name could go on them. They wait here and not on the day all tabs share. */
   early?: EarlyFlights;
+  /** The account choice that made it (see Api.choice). None for a session found at startup or sent by the app. */
+  choice?: object;
+  /** Its choice was still the latest once its profile had been asked for, so the page went on with this pilot. */
+  settled?: boolean;
 }
 
 export class Api {
@@ -243,6 +247,13 @@ export class Api {
   user: UserInfo | null = null;
   /** Replaced on sign-in and sign-out. */
   signIn: SignIn = {};
+  /**
+   * The latest account choice on this page: a sign-in, a guest save, a sign-out, a deletion or a session
+   * from the app. Replaced when it is made, in memory only, compare by identity. A sign-in whose reply comes
+   * after a newer choice is dropped, also when the newer one failed. What the page does by itself (startup,
+   * refreshes, a refused token) is no choice, so `signIn` can change without it.
+   */
+  choice: object = {};
   googleClientId = "";
   /** Incoming friend requests awaiting an answer (menu badge). */
   pendingFriends = 0;
@@ -337,13 +348,18 @@ export class Api {
     return data as T;
   }
 
-  /** A new sign-in. A guest's early flights follow whoever signs in on this page, another session's do not. */
+  /**
+   * A new sign-in. A guest's early flights follow whoever signs in on this page, another session's do not.
+   * A pilot overtaken by a newer choice before the page went on with them leaves the guest's to the next one.
+   */
   private nextSignIn(): SignIn {
-    return this.token ? {} : { early: this.signIn.early };
+    const { early, choice, settled } = this.signIn;
+    const overtaken = !!choice && !settled && !early?.day;
+    return this.token && !overtaken ? {} : { early };
   }
 
-  private setSession(token: string, user: UserInfo): void {
-    this.signIn = this.nextSignIn();
+  private setSession(token: string, user: UserInfo, choice?: object): void {
+    this.signIn = { ...this.nextSignIn(), choice };
     this.token = token;
     this.user = user;
     this.joinedAt = null; // the previous account's, until /api/me answers for this one
@@ -545,7 +561,7 @@ export class Api {
         this.applyMeFields(me);
         if (me.guest && !localStorage.getItem(GUEST_SECRET_KEY)) {
           try {
-            await this.guestSignup(me.user.callsign, me.user.country);
+            await this.guestSignup(me.user.callsign, me.user.country, "repair");
           } catch {
             // 409: already locked without this device's secret. Session still works.
           }
@@ -556,27 +572,34 @@ export class Api {
     }
   }
 
-  async register(callsign: string, password: string, country: string): Promise<void> {
-    const r = await this.request<{ token: string; user: UserInfo }>("POST", "/api/auth/register", {
-      callsign,
-      password,
-      country,
-    });
-    this.setSession(r.token, r.user);
-    this.hasPassword = true;
+  /**
+   * Password, new pilot and Google. The choice is made here, before the first wait. The caller compares
+   * `choice` and `signIn.choice` with it when this resolves: a newer choice may be waiting, or have won.
+   */
+  private async enter<T extends { token: string; user: UserInfo }>(path: string, body: unknown, hasPassword: boolean): Promise<T> {
+    const choice = (this.choice = {});
+    const r = await this.request<T>("POST", path, body);
+    if (choice !== this.choice) throw new ApiError("a newer sign-in took its place", 409, "PILOT_CHANGED");
+    this.setSession(r.token, r.user, choice);
+    this.hasPassword = hasPassword;
     this.isGuest = false;
+    await this.profileFor(choice);
+    return r;
+  }
+
+  /** Load what /api/me adds to the sign-in just made, and note whether its choice is still the latest. */
+  private async profileFor(choice: object | undefined): Promise<void> {
+    const signIn = this.signIn;
     await this.refreshClipInbox();
+    if (choice === this.choice) signIn.settled = true;
+  }
+
+  async register(callsign: string, password: string, country: string): Promise<void> {
+    await this.enter("/api/auth/register", { callsign, password, country }, true);
   }
 
   async login(callsign: string, password: string): Promise<void> {
-    const r = await this.request<{ token: string; user: UserInfo }>("POST", "/api/auth/login", {
-      callsign,
-      password,
-    });
-    this.setSession(r.token, r.user);
-    this.hasPassword = true;
-    this.isGuest = false;
-    await this.refreshClipInbox();
+    await this.enter("/api/auth/login", { callsign, password }, true);
   }
 
   /**
@@ -584,9 +607,13 @@ export class Api {
    * device-locked via a secret the server hands out (kept in localStorage,
    * reclaiming the name later requires it). Returns true when the name
    * already existed as this device's guest pilot (scores merge into it).
-   * A name owned by another device rejects with a 409.
+   * A name owned by another device rejects with a 409. "repair" is the startup load
+   * getting a missing secret for the guest already signed in: nobody's choice.
+   * The reply can carry the only copy of the secret, so it is kept while a newer
+   * sign-in is still waiting. The caller then gets PILOT_CHANGED and files nothing.
    */
-  async guestSignup(callsign: string, country: string, mode: "save" | "reopen" = "save"): Promise<boolean> {
+  async guestSignup(callsign: string, country: string, mode: "save" | "reopen" | "repair" = "save"): Promise<boolean> {
+    const choice = mode === "repair" ? undefined : (this.choice = {});
     const viewer = this.signIn;
     const r = await this.request<{
       token: string;
@@ -602,39 +629,34 @@ export class Api {
     if (mode === "reopen" && !r.existing) {
       throw new ApiError("could not reopen this guest pilot", 409);
     }
-    this.setSession(r.token, r.user);
+    this.setSession(r.token, r.user, choice);
     const guestSession = this.signIn;
     if (r.guestSecret) localStorage.setItem(GUEST_SECRET_KEY, r.guestSecret);
     this.hasPassword = false;
     this.isGuest = true;
-    await this.refreshClipInbox();
-    if (guestSession !== this.signIn) throw new ApiError("pilot changed while saving", 409, "PILOT_CHANGED");
+    await this.profileFor(choice);
+    if (guestSession !== this.signIn || (choice && choice !== this.choice)) {
+      throw new ApiError("pilot changed while saving", 409, "PILOT_CHANGED");
+    }
     return !!r.existing;
   }
 
   async googleSignIn(idToken: string, country: string): Promise<boolean> {
-    const r = await this.request<{ token: string; user: UserInfo; isNew: boolean }>(
-      "POST",
-      "/api/auth/google",
-      { idToken, country },
-    );
-    this.setSession(r.token, r.user);
-    this.hasPassword = false; // Google accounts sign in via Google, no password
-    this.isGuest = false;
-    await this.refreshClipInbox();
+    // Google accounts sign in via Google, no password
+    const r = await this.enter<{ token: string; user: UserInfo; isNew: boolean }>("/api/auth/google", { idToken, country }, false);
     return r.isNew;
   }
 
+  /** Signed out here at once. The request goes out first, with the old token, and its reply changes nothing. */
   async logout(): Promise<void> {
-    try {
-      await this.request("POST", "/api/auth/logout");
-    } catch {
-      // best effort — clear locally regardless
-    }
+    this.choice = {};
+    const told = this.request("POST", "/api/auth/logout");
     this.clearLocalSession();
+    await told.catch(() => {}); // best effort
   }
 
-  private clearLocalSession(): void {
+  /** `stored`: also end the session the device keeps for the next page. */
+  private clearLocalSession(stored = true): void {
     // Closing native Settings without signing in keeps the current guest form valid.
     if (this.token || this.user) this.signIn = {};
     this.token = null;
@@ -650,18 +672,26 @@ export class Api {
     this.pendingFriends = 0;
     this.dailyToday = null;
     this.setMeOrders(null);
-    localStorage.removeItem(TOKEN_KEY);
+    if (stored) localStorage.removeItem(TOKEN_KEY);
   }
 
   /**
    * In-app account deletion (App Store 5.1.1(v)). Wipes the server row
-   * (scores, badges, friends cascade) and the local session. Guest secret
-   * stays on device so a later guest signup is a new account, not a reclaim.
+   * (scores, badges, friends cascade), then the local session and guest secret.
+   * A pilot who signed in while the server worked keeps theirs.
    */
   async deleteAccount(): Promise<void> {
+    const choice = (this.choice = {});
+    const signIn = this.signIn;
+    const secret = this.isGuest ? localStorage.getItem(GUEST_SECRET_KEY) : null;
     await this.request("DELETE", "/api/me");
-    this.clearLocalSession();
-    localStorage.removeItem(GUEST_SECRET_KEY);
+    const replaced = this.sessionReplaced; // by another tab
+    // with no newer choice the session is still this account's, also if the startup repair renewed it
+    const own = choice === this.choice || signIn === this.signIn;
+    if (own) this.clearLocalSession(!replaced);
+    if ((own && !replaced) || (secret && localStorage.getItem(GUEST_SECRET_KEY) === secret)) {
+      localStorage.removeItem(GUEST_SECRET_KEY);
+    }
   }
 
   /** Re-fetch GET /api/me (after Stripe checkout return, etc.). */
@@ -702,10 +732,12 @@ export class Api {
   async adoptStoredSession(): Promise<void> {
     const stored = localStorage.getItem(TOKEN_KEY);
     if (!stored) {
+      if (this.token || this.user) this.choice = {}; // Settings closed by a guest ends nothing
       this.clearLocalSession();
       return;
     }
     if (stored !== this.token) {
+      this.choice = {};
       this.signIn = this.nextSignIn();
       this.token = stored;
       this.user = null;

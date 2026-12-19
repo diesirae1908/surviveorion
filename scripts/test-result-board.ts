@@ -3780,4 +3780,555 @@ await test("Enter and Space activate focused controls and never fly from PILOT L
   }
 });
 
+// --- two account choices waiting at once: the latest one made on the page wins ---
+
+const SECRET = "orion.guestSecret";
+const HELD = "orion.session";
+type How = "password" | "register" | "google";
+type Outcome = "ok" | "refused" | "offline";
+const PILOTS: Record<string, any> = { Alpha: ALPHA, Bravo: BRAVO, Nova: { user: { callsign: "Nova", country: "CA" }, joinedAt: 3, guest: true, ...DAY } };
+const guests = (): Req[] => reqs.filter((r) => r.url.endsWith("/api/auth/guest"));
+const bearer = (r: Req): string | undefined => r.headers.Authorization?.slice(7);
+
+/** The result of a guest's flight with the real login screens. A pilot's token is their callsign. */
+function twoChoices(v2 = false) {
+  const t = boot({}, v2);
+  const { env, call } = t;
+  const ui = (env.community = pilotLogin(env));
+  env.showMenu = () => void (body.innerHTML = "");
+  env.api.googleClientId = "id";
+  /** Who was signed in at each onAuthChange. */
+  const changed: (string | undefined)[] = [];
+  ui.onAuthChange = () => changed.push(env.api.user?.callsign);
+  /** One per login form that mounted the Google button, oldest first. */
+  const popups: ((r: { credential: string }) => void)[] = [];
+  ui.loadGoogle = async () => ({ accounts: { id: { initialize: (c: any) => popups.push(c.callback), renderButton: noop } } });
+  const choose = async (how: How, name: string): Promise<Req> => {
+    if (how === "google") popups.at(-1)!({ credential: name });
+    else {
+      await tap(how === "register" ? "New pilot" : "Sign in");
+      const [callsign, password] = body.all().filter((e) => e.tag === "input");
+      callsign.value = name;
+      password.value = "x";
+      body.querySelector("button.primary")!.on.click[0]({});
+    }
+    await flush();
+    const r = reqs.at(-1)!;
+    assert.ok(r.url.endsWith({ password: "/login", register: "/register", google: "/google" }[how]), r.url);
+    return r;
+  };
+  const answer = async (r: Req, name: string, outcome: Outcome = "ok", isNew = false): Promise<void> => {
+    if (outcome === "ok") r.ok({ token: name, user: PILOTS[name].user, isNew });
+    else if (outcome === "refused") r.ok({ error: `${name} refused` }, 401);
+    else r.fail();
+    await flush();
+  };
+  const profile = async (name: string): Promise<void> => {
+    accounts().filter((r) => bearer(r) === name).at(-1)!.ok(PILOTS[name]);
+    await flush();
+  };
+  const error = (): string | undefined => body.querySelector(".form-error")?.textContent;
+  const active = (): unknown[] => [env.api.user?.callsign, store.get(HELD)];
+  const toLogin = async (): Promise<void> => {
+    call.showGameOverUi();
+    await tap("Already a pilot? Sign in");
+  };
+  const saveAs = async (name: string): Promise<Req> => {
+    input()!.value = name;
+    button("Save score")!.on.click[0]({});
+    await flush();
+    return guests().at(-1)!;
+  };
+  return { env, call, ui, api: env.api, changed, popups, choose, answer, profile, error, active, toLogin, saveAs };
+}
+
+for (const v2 of [false, true]) {
+  const tag = v2 ? "result v2" : "old layout";
+  const HOW: How[] = ["password", "register", "google"];
+
+  await test(`${tag}: the guest score goes once to the latest sign-in, for every pair of ways and order of replies`, async () => {
+    for (const first of HOW) for (const second of HOW)
+      for (const older of ["adopted", "ok", "refused", "offline"] as const)
+        for (const last of [false, true])
+          for (const newer of ["ok", "refused", "offline"] as const) {
+            const name = [first, second, older, last ? "older last" : "older first", newer].join(", ");
+            const t = twoChoices(v2);
+            await t.toLogin();
+            const front = body.children[0];
+            const waiting = (why: string): void => {
+              assert.deepEqual([t.ui.isOpen, body.children[0] === front, scores().length], [true, true, 0], `${name}: ${why}`);
+            };
+            const alpha = await t.choose(first, "Alpha");
+            if (older === "adopted") {
+              await t.answer(alpha, "Alpha");
+              assert.deepEqual([t.api.user.callsign, t.api.joinedAt], ["Alpha", null]);
+            }
+            const bravo = await t.choose(second, "Bravo");
+            const finishOlder = () => (older === "adopted" ? t.profile("Alpha") : t.answer(alpha, "Alpha", older));
+            const before = older === "adopted" ? ["Alpha", "Alpha"] : [undefined, undefined];
+            if (!last) {
+              await finishOlder();
+              waiting("the older reply goes nowhere");
+              assert.deepEqual([t.error(), t.active(), t.changed], ["", before, older === "adopted" ? ["Alpha"] : []], name);
+              if (older === "adopted") assert.equal(t.api.joinedAt, 1, "its profile is kept");
+            }
+            await t.answer(bravo, "Bravo", newer);
+            if (newer === "ok") await t.profile("Bravo");
+            if (last) await finishOlder();
+            if (newer !== "ok") {
+              waiting("the failure stays on the form");
+              assert.match(t.error()!, newer === "refused" ? /^Bravo refused$/ : /can't reach/, name);
+              assert.deepEqual([t.active(), t.changed], [before, older === "adopted" ? ["Alpha"] : []], name);
+              await t.answer(await t.choose(second, "Bravo"), "Bravo");
+              assert.equal(t.error(), "", "cleared by the retry");
+              await t.profile("Bravo");
+            }
+            assert.deepEqual(scores().map(bearer), ["Bravo"], name);
+            assert.deepEqual(t.active(), ["Bravo", "Bravo"], name);
+            assert.equal(t.api.signIn.account.callsign, "Bravo");
+            assert.deepEqual(t.changed, older === "adopted" && (!last || newer !== "ok") ? ["Alpha", "Bravo"] : ["Bravo"], name);
+          }
+  });
+
+  await test(`${tag}: a guest save and a login, the later one gets the score and a new guest keeps the only secret`, async () => {
+    for (const refused of [false, true]) {
+      // saved first, then signed in, and the guest's reply comes while the login waits
+      const t = twoChoices(v2);
+      t.call.showGameOverUi();
+      const save = await t.saveAs("Nova");
+      await tap("Already a pilot? Sign in");
+      const bravo = await t.choose("password", "Bravo");
+      save.ok({ token: "Nova", user: PILOTS.Nova.user, guestSecret: "only" });
+      await flush();
+      await t.profile("Nova");
+      assert.deepEqual([t.active(), store.get(SECRET), t.api.isGuest], [["Nova", "Nova"], "only", true]);
+      assert.deepEqual([scores().length, t.ui.isOpen, t.error()], [0, true, ""]);
+      await t.answer(bravo, "Bravo", refused ? "refused" : "ok");
+      if (refused) {
+        assert.deepEqual([t.active(), t.error(), scores().length], [["Nova", "Nova"], "Bravo refused", 0]);
+        await t.answer(await t.choose("password", "Bravo"), "Bravo");
+      }
+      await t.profile("Bravo");
+      assert.deepEqual([scores().map(bearer), t.active(), store.get(SECRET)], [["Bravo"], ["Bravo", "Bravo"], "only"]);
+    }
+
+    // the guest's reply comes after the login was adopted: the existing guard drops it
+    const late = twoChoices(v2);
+    late.call.showGameOverUi();
+    const save = await late.saveAs("Nova");
+    await tap("Already a pilot? Sign in");
+    await late.answer(await late.choose("password", "Bravo"), "Bravo");
+    save.ok({ token: "Nova", user: PILOTS.Nova.user, guestSecret: "only" });
+    await flush();
+    await late.profile("Bravo");
+    assert.deepEqual([scores().map(bearer), late.active()], [["Bravo"], ["Bravo", "Bravo"]]);
+
+    // signed in first, left with Back, then saved as a guest
+    for (const order of ["login first", "login last", "save fails"]) {
+      const u = twoChoices(v2);
+      u.ui.showAuth(u.env.showMenu);
+      const alpha = await u.choose("password", "Alpha");
+      await tap("Back");
+      u.call.showGameOverUi();
+      const save = await u.saveAs("Nova");
+      if (order === "login first") await u.answer(alpha, "Alpha");
+      if (order === "save fails") {
+        save.ok({ error: "that callsign is taken, pick another name" }, 409);
+        await flush();
+        await u.answer(alpha, "Alpha");
+        assert.deepEqual([u.active(), scores().length, !!input()], [[undefined, undefined], 0, true], "the older login is not revived");
+        assert.match(line(), /taken, pick another name/);
+        continue;
+      }
+      save.ok({ token: "Nova", user: PILOTS.Nova.user, guestSecret: "only" });
+      await flush();
+      await u.profile("Nova");
+      if (order === "login last") await u.answer(alpha, "Alpha");
+      assert.deepEqual([scores().map(bearer), u.active(), store.get(SECRET), u.changed], [["Nova"], ["Nova", "Nova"], "only", []], order);
+    }
+  });
+
+  await test(`${tag}: a guest reopened while a newer login waits neither files nor covers it`, async () => {
+    for (const reply of ["reopened", "refused", "offline"]) {
+      const t = twoChoices(v2);
+      store.set(SECRET, "s");
+      const nova = t.api.guestSignup("Nova", "CA");
+      reqs.at(-1)!.ok({ token: "old", user: PILOTS.Nova.user, existing: true });
+      await flush();
+      accounts().at(-1)!.ok(PILOTS.Nova);
+      await nova;
+      t.call.showGameOverUi();
+      scores()[0].ok({ error: "not signed in" }, 401);
+      await flush();
+      await tap("Sign back in");
+      const reopen = guests().at(-1)!;
+      assert.equal(reopen.body.reopenCallsign, "Nova");
+      t.ui.showAuth(noop); // from a pilot's record, opened over the result
+      const front = body.children[0];
+      const bravo = await t.choose("password", "Bravo");
+      if (reply === "reopened") {
+        reopen.ok({ token: "Nova", user: PILOTS.Nova.user, existing: true });
+        await flush();
+        await t.profile("Nova");
+      } else if (reply === "refused") reopen.ok({ error: "registered" }, 409);
+      else reopen.fail();
+      await flush();
+      assert.deepEqual([body.children[0] === front, scores().length, t.error()], [true, 1, ""], reply);
+      await t.answer(bravo, "Bravo");
+      await t.profile("Bravo");
+      assert.deepEqual([t.active(), scores().length], [["Bravo", "Bravo"], 1], "Nova's run is never Bravo's");
+    }
+  });
+}
+
+await test("two sign-ins: the Gold follow-up runs once, for the latest, also from a form opened again", async () => {
+  for (const again of [false, true]) for (const last of [false, true]) {
+    const t = twoChoices();
+    const checkouts: string[] = [];
+    const open = () => t.ui.showAuth(() => checkouts.push(t.api.user.callsign));
+    open();
+    const alpha = await t.choose("password", "Alpha");
+    if (again) {
+      await tap("Back");
+      open();
+    }
+    const bravo = await t.choose("password", "Bravo");
+    if (!last) await t.answer(alpha, "Alpha");
+    await t.answer(bravo, "Bravo");
+    assert.deepEqual(checkouts, []);
+    await t.profile("Bravo");
+    if (last) await t.answer(alpha, "Alpha");
+    assert.deepEqual([checkouts, t.changed, t.active()], [["Bravo"], ["Bravo"], ["Bravo", "Bravo"]]);
+  }
+});
+
+await test("secure your account: no checkout for a pilot whose older sign-in arrives while the password is saved", async () => {
+  for (const arrives of [false, true]) {
+    const t = twoChoices();
+    const nova = t.api.guestSignup("Nova", "CA");
+    await t.answer(reqs.at(-1)!, "Nova");
+    await t.profile("Nova");
+    await nova;
+    t.ui.showAuth(noop);
+    const bravo = await t.choose("password", "Bravo");
+    await tap("Back");
+    let checkouts = 0;
+    t.ui.showRecoverableUpgrade(() => checkouts++, noop);
+    await tap("Save password & continue");
+    const patch = reqs.at(-1)!;
+    if (arrives) {
+      await t.answer(bravo, "Bravo");
+      await t.profile("Bravo");
+    }
+    patch.ok({ user: PILOTS.Nova.user });
+    await flush();
+    assert.equal(checkouts, arrives ? 0 : 1);
+  }
+});
+
+await test("two sign-ins: a choice made between the Api's answer and the form's own check still counts", async () => {
+  for (const gap of ["sign in", "fail", "sign out"]) {
+    const t = twoChoices();
+    let went = 0;
+    t.ui.showAuth(() => went++);
+    const login = t.api.login.bind(t.api);
+    let bravo: Req | undefined;
+    const meanwhile = (): void => {
+      if (gap === "sign out") return void t.api.logout();
+      t.api.login = login;
+      body.querySelector("button.primary")!.on.click[0]({});
+      bravo = reqs.at(-1);
+    };
+    t.api.login = (name: string, password: string) => {
+      const p = login(name, password);
+      p.then(meanwhile, meanwhile); // runs before the form's own continuation
+      return p;
+    };
+    const alpha = await t.choose("password", "Alpha");
+    await t.answer(alpha, "Alpha", gap === "fail" ? "refused" : "ok");
+    if (gap !== "fail") await t.profile("Alpha");
+    assert.deepEqual([went, t.error(), t.changed], [0, "", gap === "sign in" ? ["Alpha"] : []], gap);
+    if (gap === "sign out") continue;
+    assert.ok(bravo && bravo !== alpha);
+    await t.answer(bravo, "Bravo");
+    await t.profile("Bravo");
+    assert.deepEqual([went, t.api.user.callsign], [1, "Bravo"]);
+  }
+});
+
+await test("Google: a popup from a closed form signs in after Back, but never over a choice made elsewhere since", async () => {
+  const t = twoChoices();
+  let went = 0;
+  const open = async (): Promise<void> => {
+    t.ui.showAuth(() => went++);
+    await flush();
+  };
+  await open();
+  await tap("Back");
+  t.popups[0]({ credential: "Alpha" });
+  await flush();
+  await t.answer(reqs.at(-1)!, "Alpha");
+  await t.profile("Alpha");
+  assert.deepEqual([went, t.active(), t.changed], [0, ["Alpha", "Alpha"], ["Alpha"]], "Back alone");
+
+  const u = twoChoices();
+  u.ui.showAuth(noop);
+  await flush();
+  await u.answer(await u.choose("password", "Alpha"), "Alpha", "refused");
+  await tap("Back");
+  u.popups[0]({ credential: "Alpha" });
+  await flush();
+  assert.ok(reqs.at(-1)!.url.endsWith("/google"), "a try on its own form is not another form's");
+
+  for (const newer of ["sign in", "failed", "guest save", "sign out"]) {
+    const w = twoChoices();
+    w.ui.showAuth(noop);
+    await flush();
+    await tap("Back");
+    if (newer === "guest save") {
+      w.call.showGameOverUi();
+      await w.saveAs("Nova");
+    } else if (newer === "sign out") {
+      const out = w.api.logout();
+      reqs.at(-1)!.ok({});
+      await out;
+    } else {
+      w.ui.showAuth(noop);
+      const bravo = await w.choose("password", "Bravo");
+      if (newer === "failed") await w.answer(bravo, "Bravo", "refused");
+    }
+    const [asked, shown] = [reqs.length, w.error()];
+    w.popups[0]({ credential: "Alpha" });
+    await flush();
+    assert.deepEqual([reqs.length, w.error()], [asked, shown], newer);
+  }
+});
+
+await test("Google: the country step of a new pilot stays when an older reply comes", async () => {
+  for (const older of ["ok", "refused"] as const) {
+    const t = twoChoices();
+    await t.toLogin();
+    const alpha = await t.choose("password", "Alpha");
+    const bravo = await t.choose("google", "Bravo");
+    await t.answer(bravo, "Bravo", "ok", true);
+    await t.profile("Bravo");
+    const front = body.children[0];
+    assert.match(front.text(), /WHERE DO YOU FLY FROM/);
+    await t.answer(alpha, "Alpha", older);
+    assert.deepEqual([body.children[0] === front, t.error(), scores().length, t.active()], [true, "", 0, ["Bravo", "Bravo"]]);
+    await tap("Skip");
+    assert.deepEqual(scores().map(bearer), ["Bravo"]);
+  }
+  // and an older new pilot never gets one over the form
+  const t = twoChoices();
+  await t.toLogin();
+  const alpha = await t.choose("google", "Alpha");
+  await t.answer(alpha, "Alpha", "ok", true);
+  const bravo = await t.choose("password", "Bravo");
+  await t.profile("Alpha");
+  assert.ok(!/WHERE DO YOU FLY FROM/.test(body.text()));
+  await t.answer(bravo, "Bravo");
+  await t.profile("Bravo");
+  assert.deepEqual(scores().map(bearer), ["Bravo"]);
+});
+
+await test("startup: a refused token or the guest repair does not hold up a sign-in already sent", async () => {
+  for (const startup of ["refused", "repaired", "repaired late", "repair starts later"]) {
+    boot();
+    store.set(HELD, "Nova");
+    const api = new Api();
+    const started = api.init();
+    reqs.at(-1)!.ok({ googleClientId: "" });
+    await flush();
+    const me = reqs.at(-1)!;
+    assert.ok(me.url.endsWith("/api/me"));
+    const startRepair = async (): Promise<void> => {
+      me.ok(PILOTS.Nova);
+      await flush();
+      assert.equal(guests().length, 1);
+    };
+    if (startup === "repaired" || startup === "repaired late") await startRepair();
+    const login = api.login("Bravo", "x");
+    const bravo = reqs.at(-1)!;
+    if (startup === "repair starts later") await startRepair();
+    const repair = async (): Promise<void> => {
+      guests()[0].ok({ token: "repaired", user: PILOTS.Nova.user, existing: true, guestSecret: "only" });
+      await flush();
+    };
+    if (startup === "refused") me.ok({}, 401);
+    if (startup === "repaired" || startup === "repair starts later") await repair();
+    await flush();
+    if (startup === "repaired" || startup === "repair starts later") assert.deepEqual([store.get(HELD), store.get(SECRET)], ["repaired", "only"]);
+    bravo.ok({ token: "Bravo", user: BRAVO.user });
+    await flush();
+    if (startup === "repaired late") await repair();
+    for (const r of accounts()) r.ok(bearer(r) === "Bravo" ? BRAVO : PILOTS.Nova);
+    await login;
+    await started;
+    assert.deepEqual([api.user?.callsign, store.get(HELD), api.joinedAt, api.isGuest], ["Bravo", "Bravo", 2, false], startup);
+  }
+});
+
+/** An Api signed in as `name`. */
+async function signedInApi(name: string) {
+  const { env } = boot();
+  const { api } = env;
+  const enter = async (who: string): Promise<{ reply: (status?: number) => Promise<void>; done: Promise<unknown> }> => {
+    const done: Promise<unknown> = api.login(who, "x").catch((e: unknown) => e);
+    const r = reqs.at(-1)!;
+    const reply = async (status = 200): Promise<void> => {
+      const asked = accounts().length;
+      r.ok(status === 200 ? { token: who, user: PILOTS[who].user } : { error: "no" }, status);
+      await flush();
+      accounts()[asked]?.ok(PILOTS[who]);
+      await done;
+    };
+    return { reply, done };
+  };
+  if (name === "Nova") {
+    const p = api.guestSignup("Nova", "CA");
+    reqs.at(-1)!.ok({ token: "Nova", user: PILOTS.Nova.user, guestSecret: "nova" });
+    await flush();
+    accounts().at(-1)!.ok(PILOTS.Nova);
+    await p;
+  } else await (await enter(name)).reply();
+  return { api, enter, held: () => [api.user?.callsign, store.get(HELD)] };
+}
+
+await test("sign out: at once, with the old token, and never of the pilot who signs in next", async () => {
+  for (const end of ["ok", "refused", "offline"]) {
+    const t = await signedInApi("Alpha");
+    const out = t.api.logout();
+    const sent = reqs.at(-1)!;
+    assert.deepEqual([sent.url.endsWith("/logout"), bearer(sent), t.held()], [true, "Alpha", [undefined, undefined]]);
+    await (await t.enter("Bravo")).reply();
+    if (end === "offline") sent.fail();
+    else sent.ok({}, end === "ok" ? 200 : 401);
+    await out;
+    assert.deepEqual([t.held(), t.api.joinedAt, t.api.online], [["Bravo", "Bravo"], 2, true], end);
+  }
+  const t = await signedInApi("Alpha");
+  const bravo = await t.enter("Bravo");
+  const out = t.api.logout();
+  await bravo.reply();
+  assert.equal(((await bravo.done) as any).code, "PILOT_CHANGED");
+  reqs.find((r) => r.url.endsWith("/logout"))!.ok({});
+  await out;
+  assert.deepEqual(t.held(), [undefined, undefined], "a sign-in sent before it stays out");
+});
+
+await test("delete: a late answer ends only its own session and guest secret", async () => {
+  const remove = (api: any) => {
+    const done: Promise<unknown> = api.deleteAccount().catch((e: unknown) => e);
+    return { done, r: reqs.at(-1)! };
+  };
+  const gone = [undefined, undefined];
+
+  const alone = await signedInApi("Nova");
+  const a = remove(alone.api);
+  assert.deepEqual(alone.held(), ["Nova", "Nova"], "nothing ends before the server has answered");
+  a.r.ok({});
+  await a.done;
+  assert.deepEqual([alone.held(), store.has(SECRET)], [gone, false]);
+
+  const failed = await signedInApi("Nova");
+  const older = await failed.enter("Bravo");
+  const f = remove(failed.api);
+  f.r.fail();
+  await f.done;
+  await older.reply();
+  assert.deepEqual([failed.held(), store.get(SECRET)], [["Nova", "Nova"], "nova"], "a failed one keeps the session and revives no older sign-in");
+
+  // the next pilot is already in: they stay, and the deleted guest's secret goes
+  const next = await signedInApi("Nova");
+  const n = remove(next.api);
+  await (await next.enter("Bravo")).reply();
+  n.r.ok({});
+  await n.done;
+  assert.deepEqual([next.held(), next.api.joinedAt, store.has(SECRET)], [["Bravo", "Bravo"], 2, false]);
+
+  // the next pilot is a new guest: their secret is the only one
+  const guest = await signedInApi("Nova");
+  const g2 = remove(guest.api);
+  const signup = guest.api.guestSignup("Alpha", "CA");
+  reqs.at(-1)!.ok({ token: "Alpha", user: ALPHA.user, guestSecret: "new" });
+  await flush();
+  accounts().at(-1)!.ok({ ...ALPHA, guest: true });
+  await signup;
+  g2.r.ok({});
+  await g2.done;
+  assert.deepEqual([guest.held(), store.get(SECRET)], [["Alpha", "Alpha"], "new"]);
+
+  // the next sign-in still waits, then works or fails
+  for (const status of [200, 401]) {
+    const t = await signedInApi("Alpha");
+    const d = remove(t.api);
+    const bravo = await t.enter("Bravo");
+    d.r.ok({});
+    await d.done;
+    assert.deepEqual(t.held(), gone);
+    await bravo.reply(status);
+    assert.deepEqual(t.held(), status === 200 ? ["Bravo", "Bravo"] : gone);
+  }
+
+  // another tab signed someone in meanwhile: this page ends its own session, not the device's
+  const tab = await signedInApi("Nova");
+  const o = remove(tab.api);
+  store.set(HELD, "other");
+  store.set(SECRET, "others");
+  o.r.ok({});
+  await o.done;
+  assert.deepEqual([tab.held(), store.get(SECRET)], [[undefined, "other"], "others"]);
+});
+
+await test("delete: also ends a session the startup repair renewed while it waited", async () => {
+  boot();
+  store.set(HELD, "Nova");
+  const api = new Api();
+  const started = api.init();
+  reqs.at(-1)!.ok({ googleClientId: "" });
+  await flush();
+  reqs.at(-1)!.ok(PILOTS.Nova);
+  await flush();
+  const gone = api.deleteAccount();
+  const r = reqs.at(-1)!;
+  guests()[0].ok({ token: "repaired", user: PILOTS.Nova.user, existing: true, guestSecret: "only" });
+  await flush();
+  accounts().at(-1)!.ok(PILOTS.Nova);
+  await started;
+  r.ok({});
+  await gone;
+  assert.deepEqual([api.user, store.has(HELD), store.has(SECRET)], [null, false, false]);
+});
+
+await test("app: a native sign-in or sign-out overtakes a waiting login, closing Settings empty or on the same session does not", async () => {
+  for (const [from, stored, wins] of [
+    ["Alpha", "Nova", "Nova"], ["Alpha", null, undefined], ["Alpha", "Alpha", "Bravo"], [null, null, "Bravo"], [null, "Nova", "Nova"],
+  ] as const) {
+    const t = await signedInApi(from ?? "Alpha");
+    if (!from) {
+      const out = t.api.logout();
+      reqs.at(-1)!.ok({});
+      await out;
+    }
+    const bravo = await t.enter("Bravo");
+    if (stored) store.set(HELD, stored);
+    else store.delete(HELD);
+    const asked = accounts().length;
+    const adopted = t.api.adoptStoredSession();
+    accounts()[asked]?.ok(PILOTS[stored!]);
+    await adopted;
+    await bravo.reply();
+    assert.deepEqual(t.held(), [wins, wins], `${from} then ${stored}`);
+  }
+});
+
+await test("a sign-in here still wins over another tab's, which is not a choice made on this page", async () => {
+  const t = await signedInApi("Alpha");
+  const bravo = await t.enter("Bravo");
+  store.set(HELD, "other");
+  await bravo.reply();
+  assert.deepEqual(t.held(), ["Bravo", "Bravo"]);
+});
+
 if (!process.exitCode) console.log("\nAll result-board checks passed.");

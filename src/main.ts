@@ -3671,8 +3671,10 @@ function submitRun(finished: FinishedRun): void {
     if (pilot?.guest) {
       // a guest has no password: this device's secret reopens the account, as in the save form
       reclaiming = true;
+      const reopening = api.guestSignup(pilot.callsign, pilot.country, "reopen");
+      const { choice } = api;
       try {
-        await api.guestSignup(pilot.callsign, pilot.country, "reopen");
+        await reopening;
         if (isShellHost()) shellSignedOutPosted = false;
         const reopened = api.signIn;
         await afterSignIn();
@@ -3682,6 +3684,7 @@ function submitRun(finished: FinishedRun): void {
         return;
       } catch (e) {
         if (finishedRun !== finished || state !== "gameover" || launchCheck) return; // flying again by now
+        if (choice !== api.choice) return; // a newer sign-in decides, and may still be on screen
         if (!(e instanceof ApiError) || e.status !== 409) {
           return askAgain(`${unsaved()} Couldn't reach the leaderboard.`, signBackIn);
         }
