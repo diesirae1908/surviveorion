@@ -4,6 +4,32 @@ Newest first. Every substantive change gets a dated entry here (what changed,
 why, commit hash, follow-ups), committed together with the work. See
 `AGENTS.md` -> "Recording your work".
 
+## 2026-12-19 PT | A Daily launched before the account is known waits for its pilot
+
+Follow-up to `81ce9bb`. Sam's `--between` probe failed 6 of 9 checks there. A fresh page holding a new session showed and could share the previous pilot's best, and charged that pilot for a launch, until `/api/me` answered. A quit attempt came back after another tab signed someone else in and the pilot back. A guest's second launch, counted on its page alone, could refund the first one from the account that had adopted it.
+
+- While a session has no confirmed account, or the server refused it before it had one, a day record in anyone's name is hidden: no best, no share, no count. Launch still works.
+- A launch with no name to count under stays in memory with its sign-in and changes no stored day. When the profile loads, it is added to that pilot's day at once. A score saved meanwhile counts once. If the session ends or another replaces it, nobody is charged. A guest's go with whoever signs in on that page.
+- A free flight is handed back only where it was spent.
+- If a pilot's record was rebuilt, the page puts back what it knew, once. It also does so when another tab writes the record (`storage` event), so a refund there or a refresh here does not lose it.
+
+Nothing new is stored on the device. No server, cap, scoring, switch or gameplay change. The lobby line for an unknown count is now "Attempt count unavailable · best one counts". It is a placeholder and needs approval.
+
+Checks: 29 new cases per layout in `test:result-board`, three in `test:day-owner` and a stale guest tab at the reset in `test:archive-isolation`. Expectations that changed:
+- `test:result-board`: the new lobby line, and a flight whose profile loads before the result now has its attempt number (1) where it had none.
+- `test:first-flight`: the pinned lines that spend an attempt.
+- Five test files lift the two new functions.
+
+Known limits:
+- Every signed-in page load shows no count and no best until the profile answers, also for a pilot alone on the device. If it never answers, that stays. A pilot with no attempts left can launch in that gap, and the server then refuses the score.
+- After the server refuses an unconfirmed session, the page hides the device's count until a sign-in or a reload.
+- An attempt still waiting for its profile is lost if the page is closed or reloaded. The server still counts saved scores.
+- A quit attempt is put back only by a page that was open and knew it. A tab the browser has frozen does so when it wakes, and can then undo a refund made meanwhile.
+- If a sign-in succeeds but its profile fails, the record is matched by callsign alone until the profile loads.
+- Device history (streak, calendar, flight log, personal bests) is still shared by everyone on the device, and a signed-out device still shows the last pilot's count.
+
+Synthetic pilots and local SQLite only. Phone and browser checks remain pending. Uncommitted, for Sam to review.
+
 ## 2026-12-19 PT | Pilots who share a device each see their own Daily
 
 Follow-up to the entry below. Two probe modes found what it left open. `--lobby`: after another tab signed in, the first tab's lobby and its share put that pilot's name on the other one's score and attempts. `--startup`: a guest whose old session was refused at startup could not save, and an attempt launched before the day record had a name was adopted by the next pilot for good, even after a refund.

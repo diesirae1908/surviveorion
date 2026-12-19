@@ -5,7 +5,7 @@
 import type { GameMode } from "./config";
 import { apiBase, isAppBinary } from "./native";
 import { loadDeviceId } from "./device";
-import { loadRunCount, syncDailyAttemptsFromServer } from "./save";
+import { keepGuestFlights, loadRunCount, syncDailyAttemptsFromServer, type EarlyFlights } from "./save";
 import { setCreatorPreview, setRemoteFeatures } from "./flags";
 import { setOrdersSession } from "./orders";
 import type { ChallengeMintResponse, ChallengeResolveResponse, ChallengeStep } from "./challenge";
@@ -234,6 +234,8 @@ export interface SignIn {
   account?: { callsign: string; country: string; joinedAt: number; guest: boolean };
   /** The server refused the token before any account was confirmed, and nothing had replaced it: nobody was signed in. */
   refused?: boolean;
+  /** Daily flights launched before anyone's name could go on them. They wait here and not on the day all tabs share. */
+  early?: EarlyFlights;
 }
 
 export class Api {
@@ -330,9 +332,14 @@ export class Api {
     return data as T;
   }
 
+  /** A new sign-in. A guest's early flights follow whoever signs in on this page, another session's do not. */
+  private nextSignIn(): SignIn {
+    return this.token ? {} : { early: this.signIn.early };
+  }
+
   private setSession(token: string, user: UserInfo): void {
+    this.signIn = this.nextSignIn();
     this.token = token;
-    this.signIn = {};
     this.user = user;
     this.joinedAt = null; // the previous account's, until /api/me answers for this one
     this.dailyToday = null;
@@ -346,10 +353,16 @@ export class Api {
   private dropRefused(signIn: SignIn, e: unknown): void {
     if (signIn !== this.signIn || !(e instanceof ApiError) || e.status !== 401) return;
     const replaced = this.sessionReplaced;
-    if (!this.user && !replaced) signIn.refused = true;
-    this.signIn = {};
+    const guest = !this.user && !replaced;
+    if (guest) signIn.refused = true;
+    this.signIn = guest ? { ...signIn } : {};
     this.token = null;
     if (!replaced) localStorage.removeItem(TOKEN_KEY);
+    try {
+      if (guest && signIn.early) keepGuestFlights(signIn.early);
+    } catch {
+      // private mode / storage unavailable
+    }
   }
 
   /** Server-reported today's Daily attempts & best (cross-device sync from GET /api/me). */
@@ -403,7 +416,7 @@ export class Api {
       this.dailyToday = me.dailyToday;
       this.noteFiled(me.dailyToday.date, me.dailyToday.filed);
       try {
-        syncDailyAttemptsFromServer(me.dailyToday, this.user?.callsign, me.joinedAt, !this.sessionReplaced);
+        syncDailyAttemptsFromServer(me.dailyToday, this.user?.callsign, me.joinedAt, !this.sessionReplaced, this.signIn.early);
       } catch {
         // private mode / storage unavailable
       }
@@ -649,8 +662,8 @@ export class Api {
       return;
     }
     if (stored !== this.token) {
+      this.signIn = this.nextSignIn();
       this.token = stored;
-      this.signIn = {};
       this.user = null;
       this.joinedAt = null;
       this.dailyToday = null;

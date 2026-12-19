@@ -50,7 +50,7 @@ const LIFTED = [
   "playArchiveDay", "beginLaunch", "archivePatrolDate", "isArchiveRun", "currentPatrolDateStr", "unrankedDailyUnlocked", "dailyLaunchBlocked",
   "todaysMutators", "dailySeed", "startRun", "quitToMenu", "onGameOver", "showGameOverUi", "currentPilot", "launchPilot", "flightPilot", "ownsDay", "pilotStillOn", "renderRankResult", "submitRun", "shareCurrent",
   "datedBoard", "rivalsOn", "readCombinedDaily", "comparesWithToday", "refreshResultBoard",
-  "knownPilot", "pilotOwner", "fitsPilot", "holdsDay", "pilotDay", "rankedAttemptsLeft", "flightDay", "keepPageDay",
+  "knownPilot", "pilotOwner", "fitsPilot", "holdsDay", "pilotDay", "rankedAttemptsLeft", "flightDay", "keepPageDay", "earlyFlights", "catchUpDays",
 ];
 const constant = (name: string): string => {
   const line = main.code.match(new RegExp(`^const ${name} = [\\s\\S]*?;$`, "m"));
@@ -761,6 +761,22 @@ await scenario("rollover archive, native and practice", async () => {
   const p = boot({ PREVIEW_ACTIVE: true });
   overMidnight(p, "daily", 60, 900);
   check("a preview over midnight records and submits nothing", p.pending.length === 0 && history(TODAY)?.best?.score === 300 && save.loadDailyAttempts().best === null, history(TODAY));
+});
+
+await scenario("a guest's stale tab at the reset", async () => {
+  for (const time of [10, 60]) {
+    // another tab's pilot adopted this guest's first attempt; the second launch crosses midnight
+    seed({ date: TODAY, used: 1, best: null, owner: "bravo", adopted: 1 });
+    const t = boot({ gold: false });
+    Object.assign(t.env.api, { signIn: {}, user: null, signedIn: false, holdsSession: false, sessionReplaced: true });
+    overMidnight(t, "daily", time, 500);
+    check(`guest over midnight ${time}s: the closed day of the other pilot is as it was`, history(TODAY)?.attemptsUsed === 1 && !history(TODAY)?.best, history(TODAY));
+    check(`guest over midnight ${time}s: nothing is refunded or spent on the new day`, save.loadDailyAttempts().used === 0 && t.call.rankedAttemptsLeft() === 3, save.loadDailyAttempts());
+    launch(t, "daily");
+    check(`guest over midnight ${time}s: the next launch counts on the new day, on this page`, t.call.rankedAttemptsLeft() === 2 && save.loadDailyAttempts().used === 0, t.env.api.signIn);
+    die(t, 10, 80);
+    check(`guest over midnight ${time}s: and is handed back there`, t.call.rankedAttemptsLeft() === 3 && history(TODAY)?.attemptsUsed === 1, t.env.api.signIn);
+  }
 });
 
 await scenario("sandboxed runs", async () => {

@@ -78,7 +78,7 @@ const SETTINGS_KEY = "orion.settings";
 const CONTROLS_KEY = "orion.controls";
 const KEYBINDS_KEY = "orion.keybinds";
 const GAME_MODE_KEY = "orion.gameMode";
-const DAILY_ATTEMPTS_KEY = "orion.dailyAttempts";
+export const DAILY_ATTEMPTS_KEY = "orion.dailyAttempts";
 const DAILY_HISTORY_KEY = "orion.dailyHistory";
 const FIRST_FLIGHT_DONE_KEY = "orion.firstFlightDone";
 
@@ -427,12 +427,46 @@ export function withServerDay(day: DailyAttempts, server: { used: number; best: 
 }
 
 /**
+ * Daily flights launched while nothing said whose they are: the session's profile had not loaded, or
+ * the stored day is in another pilot's name. In memory only, with the sign-in that flew them.
+ */
+export interface EarlyFlights {
+  date: string;
+  /** Launches, less the free ones. */
+  used: number;
+  /** Their best. `attempt` counts within these flights. */
+  best: DailyBestResult | null;
+  /** The server's count of saved scores just before the first of these was sent. */
+  from?: number;
+  /** The day they were added to, once their pilot was known. Nothing is added to them after that. */
+  day?: DailyAttempts;
+}
+
+/** A pilot's day with their early flights in it. A score saved meanwhile can be in both counts, and counts once. */
+export function withEarlyFlights(day: DailyAttempts, early: EarlyFlights, server = { used: 0, best: 0 }): DailyAttempts {
+  const filed = wholeCount(server.used);
+  const used = Math.max(Math.max(day.used, early.from ?? filed) + early.used, filed);
+  const next = withServerDay({ ...day, used }, server);
+  if (!early.best || (next.best && next.best.score > early.best.score)) return next;
+  return { ...next, best: { ...early.best, attempt: Math.max(1, used - early.used + early.best.attempt) } };
+}
+
+/** Nobody was signed in after all: early flights are a guest's and go on the device's day, unless that names a pilot. */
+export function keepGuestFlights(early: EarlyFlights): void {
+  const state = loadDailyDay(early.date);
+  if (early.day || state.owner) return;
+  early.day = withEarlyFlights(state, early);
+  saveDailyDay(early.day);
+}
+
+/**
  * Fold server-reported today attempts & best (from GET /api/me `dailyToday`)
  * into localStorage so cross-device play (desktop -> phone) never shows stale
  * attempts remaining. Uses Math.max(localUsed, serverUsed) and keeps the
  * higher daily best. `accountCreatedAt` is `joinedAt` from the same answer.
  * `mayClaim` false: another tab has signed someone in since, so this answer only
  * updates a record already in its own account's name.
+ * `early`: this sign-in's flights from before the answer, added to the day it updates.
  */
 export function syncDailyAttemptsFromServer(
   server: {
@@ -443,6 +477,7 @@ export function syncDailyAttemptsFromServer(
   ownerCallsign?: string | null,
   accountCreatedAt?: number | null,
   mayClaim = true,
+  early?: EarlyFlights,
 ): DailyAttempts {
   const state = loadDailyAttempts();
   if (!server || server.date !== state.date) return state;
@@ -453,22 +488,25 @@ export function syncDailyAttemptsFromServer(
   const account: DailyOwner = { owner: normOwner, ownerSince: normOwner ? accountTime(accountCreatedAt) : undefined };
   const another = !!state.owner && !!normOwner && !sameDailyOwner(state, account);
   if (!mayClaim && (another || !state.owner)) return state;
+  const mine = early && !early.day && early.date === state.date && account.owner ? early : undefined;
+  const withServer = (day: DailyAttempts): DailyAttempts =>
+    mine ? (mine.day = withEarlyFlights(day, mine, server)) : withServerDay(day, server);
 
   // Switching to a different signed-in account on the same device: overwrite
   // with the new account's server state so Account A's attempts/best never
   // lock out Account B or unlock unranked early.
   if (another) {
-    const next = withServerDay({ date: state.date, used: 0, best: null, ...account, handovers: (state.handovers ?? 0) + 1 }, server);
+    const next = withServer({ date: state.date, used: 0, best: null, ...account, handovers: (state.handovers ?? 0) + 1 });
     saveDailyAttempts(next);
     return next;
   }
 
-  const next = withServerDay(state, server);
+  const next = withServer(state);
   if (account.owner) next.owner = account.owner;
   if (account.ownerSince !== undefined) next.ownerSince = account.ownerSince;
   // what nobody's name was on yet becomes this account's, less what its server count already covers
   const nameless = state.owner ? (state.adopted ?? 0) : account.owner ? state.used : 0;
-  const adopted = Math.min(nameless, next.used - wholeCount(server.used));
+  const adopted = Math.min(nameless, state.used - (mine?.from ?? wholeCount(server.used)));
   if (adopted > 0) next.adopted = adopted;
   else delete next.adopted;
   if (JSON.stringify(next) !== JSON.stringify(state)) saveDailyAttempts(next);
@@ -493,11 +531,16 @@ export function withKnownDay(day: DailyAttempts, known: DailyAttempts): DailyAtt
 const changedHands = (a: DailyAttempts, b: DailyAttempts): boolean => (a.handovers ?? 0) !== (b.handovers ?? 0);
 
 /**
- * Put back what a flight knew of its pilot's day. When another account takes the record and the pilot
- * returns, it is rebuilt from filed scores alone. Otherwise a lower count is another tab's refund, and stays.
+ * A page's copy of its pilot's day, brought up to the stored one, or left as it is while the record is another
+ * pilot's. When another account takes the record and the pilot returns, it is rebuilt from filed scores alone:
+ * what the page knew goes back in, once. Otherwise a lower count is another tab's refund, and stays.
  */
-export function restoreDailyDay(known: DailyAttempts): void {
-  if (changedHands(loadDailyDay(known.date), known)) raiseDailyDay(known);
+export function restoreDailyDay(known: DailyAttempts): DailyAttempts {
+  const state = loadDailyDay(known.date);
+  if (!sameDailyOwner(state, known)) return known;
+  if (!changedHands(state, known)) return state;
+  raiseDailyDay(known);
+  return loadDailyDay(known.date);
 }
 
 /** Raise a pilot's stored day to what is certain. Never lowers a count and never touches another pilot's. */
@@ -505,6 +548,9 @@ export function raiseDailyDay(known: DailyAttempts): void {
   const state = loadDailyDay(known.date);
   if (!known.owner || !state.owner || !sameDailyOwner(state, known)) return;
   const next = withKnownDay(state, known);
+  // a nameless attempt put back this way can still be handed back by its flight
+  const adopted = Math.min(known.adopted ?? 0, next.used - state.used);
+  if (adopted > 0) next.adopted = (state.adopted ?? 0) + adopted;
   if (next.used !== state.used || next.best !== state.best) saveDailyDay(next);
 }
 

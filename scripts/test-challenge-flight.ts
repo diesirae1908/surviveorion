@@ -171,7 +171,7 @@ const LIFTED = [
   "challengeParams", "challengeAllowed", "challengeViewer", "ownsChallenge", "activeChallengeTarget", "runChallengeOpponent",
   "fireChallengeEvent", "readChallenge", "loadChallengeTarget", "repaintChallenge", "refreshChallengeTarget", "recheckChallengeViewer",
   "currentChallengeBanner", "challengeResultFor", "currentChallengeMint", "prefetchChallengeMint", "challengeShareExtras", "challengeSendBackCode", "noteChallengeShared",
-  "knownPilot", "pilotOwner", "fitsPilot", "holdsDay", "pilotDay", "rankedAttemptsLeft", "flightDay", "keepPageDay",
+  "knownPilot", "pilotOwner", "fitsPilot", "holdsDay", "pilotDay", "rankedAttemptsLeft", "flightDay", "keepPageDay", "earlyFlights", "catchUpDays",
 ];
 const lifted = LIFTED.map((name) => {
   const fn = main.code.match(new RegExp(`^(?:async )?function ${name}\\([\\s\\S]*?^}`, "m"));

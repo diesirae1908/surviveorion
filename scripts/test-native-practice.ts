@@ -49,7 +49,7 @@ const main = await transformWithOxc(mainSrc, "main.ts");
 const LIFTED = [
   "todayFairness", "rankedDailyCap", "unlimitedDailyRuns", "unrankedDailyUnlocked", "dailyLaunchBlocked",
   "isArchiveRun", "archivePatrolDate", "currentPatrolDateStr", "beginLaunch", "doLaunch", "startRun", "emitNativePlayGameOver",
-  "currentPilot", "launchPilot", "knownPilot", "flightPilot", "pilotOwner", "fitsPilot", "holdsDay", "pilotDay", "rankedAttemptsLeft",
+  "currentPilot", "launchPilot", "knownPilot", "flightPilot", "pilotOwner", "fitsPilot", "holdsDay", "pilotDay", "rankedAttemptsLeft", "earlyFlights", "catchUpDays",
 ];
 const js = LIFTED.map((name) => {
   const fn = main.code.match(new RegExp(`^(?:async )?function ${name}\\([\\s\\S]*?^}`, "m"));

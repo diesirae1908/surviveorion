@@ -2448,7 +2448,7 @@ export class Ui {
       } else if (info.unlimitedDaily) {
         sub.textContent = phase === "pre" && !info.best ? "Unlimited today · Gold Patrol" : "FLY AGAIN · unlimited";
       } else if (info.attemptsLeft === null) {
-        sub.textContent = "Attempts unavailable · best one counts";
+        sub.textContent = "Attempt count unavailable · best one counts";
       } else {
         sub.innerHTML =
           `${this.pipsHtml(info.attemptsLeft, info.maxAttempts)} ` +

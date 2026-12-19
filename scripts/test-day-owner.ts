@@ -265,6 +265,68 @@ await test("a page another tab has replaced updates only its own account's day",
   }
 });
 
+await test("flights from before the profile are counted once, with what the device and the server know", async () => {
+  // local count, server count, early launches, server count before the first of them was sent, total
+  for (const [local, server, flown, from, total] of [
+    [0, 0, 1, undefined, 1], [2, 1, 1, undefined, 3], [1, 2, 1, undefined, 3],
+    [0, 1, 1, 0, 1], [0, 1, 2, 0, 2], [1, 2, 1, 1, 2], [2, 2, 1, 1, 3], [0, 3, 1, 0, 3], [1, 0, 0, undefined, 1],
+  ]) {
+    for (const owner of [{ owner: "alpha", ownerSince: A }, {}]) {
+      fresh();
+      store.set("orion.session", "token-a");
+      store.set(KEY, JSON.stringify({ date: TODAY, used: local, best: null, ...owner }));
+      accounts.a.used = server!;
+      const api = new Api();
+      const early = (api.signIn.early = { date: TODAY, used: flown!, best: null, from });
+      await api.init();
+      await api.refreshAccount();
+      const at = JSON.stringify([local, server, flown, from, owner]);
+      assert.deepEqual([record().used, record().owner], [total, "alpha"], at);
+      assert.deepEqual(api.signIn.early, { ...early, day: api.signIn.early?.day }, "and never again");
+    }
+  }
+});
+
+await test("flights from before the profile go to their own sign-in's account and patrol only", async () => {
+  const start = (token: string | null): InstanceType<typeof Api> => {
+    fresh();
+    store.set(KEY, JSON.stringify({ date: TODAY, used: 2, best: null, owner: "alpha", ownerSince: A }));
+    if (token) store.set("orion.session", token);
+    const api = new Api();
+    api.signIn.early = { date: TODAY, used: 1, best: null };
+    return api;
+  };
+  const other = start("token-a");
+  store.set("orion.session", "token-b");
+  await other.adoptStoredSession();
+  assert.deepEqual([record().owner, record().used], ["bravo", 1], "another session's");
+  const guest = start(null);
+  await guest.login("Bravo", "x");
+  assert.deepEqual([record().owner, record().used], ["bravo", 2], "a guest's follow the sign-in on the page");
+  const stale = start("token-a");
+  clock += 86_400_000;
+  accounts.a.used = 0;
+  await stale.init();
+  assert.deepEqual([record().date === TODAY, save.loadDailyAttempts().used], [false, 0], "yesterday's");
+});
+
+await test("a nameless attempt put back in a rebuilt record can still be handed back once", async () => {
+  const api = fresh();
+  const spent = save.useDailyAttempt();
+  await api.login("Alpha", "x");
+  const known = record();
+  for (const who of ["Bravo", "Alpha"]) {
+    await api.logout();
+    await api.login(who, "x");
+  }
+  assert.equal(record().used, 0);
+  assert.equal(save.restoreDailyDay(known).used, 1);
+  for (const _ of [1, 2]) {
+    save.refundDailyAttempt(spent);
+    assert.deepEqual([record().owner, record().used], ["alpha", 0]);
+  }
+});
+
 await test("a late account answer never replaces the next profile or its day", async () => {
   for (const moved of [false, true]) {
     const api = fresh();

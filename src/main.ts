@@ -142,8 +142,10 @@ import {
   shouldStartFirstFlight,
   useDailyAttempt,
   withDailyResult,
+  withEarlyFlights,
   withKnownDay,
   withServerDay,
+  DAILY_ATTEMPTS_KEY,
   DAILY_FREE_DEATH_SECONDS,
   DAILY_MAX_ATTEMPTS,
   DEFAULT_KEYBINDS,
@@ -153,6 +155,7 @@ import {
   type DailyAttempts,
   type DailyDayLog,
   type DailyOwner,
+  type EarlyFlights,
   type KeyBindings,
 } from "./save";
 import {
@@ -966,8 +969,10 @@ let activeRunTokenSeq = 0;
 let activeFlight: {
   /** Who was signed in at launch, null for a guest. Read through `flightPilot`. No other account may file it. */
   launchedBy?: RunPilot | null;
-  /** The launch day's local record just after this attempt. Unset when no attempt was taken from it. */
+  /** The launch day's local record with this attempt in it. Unset when no attempt was taken from it. */
   day?: DailyAttempts;
+  /** Set when the launch had no name to count under. Its attempt is in here until that gives it a day. */
+  early?: EarlyFlights;
   /** Who sent it first, null again if that session turned out to be nobody's. No other account may file it. */
   pilot?: RunPilot | null;
   /**
@@ -1241,6 +1246,8 @@ function shareCurrent(format: ShareFormat): Promise<ShareOutcome> {
   // game over shares the run that just ended; the lobby shares today's best
   const runShare = state === "gameover" ? lastRunShare : null;
   const dayBest = pilotDay()?.best ?? null;
+  // the attempt's number was unknown at the result if the pilot was
+  if (runShare && activeFlight.early?.day) runShare.attempt ??= activeFlight.early.day.used;
   const source = runShare ?? dayBest;
   if (!source) return Promise.resolve("failed" as const);
   // a result shared after its patrol closed: no "today" rank, no link to the new day
@@ -2280,9 +2287,15 @@ function startRun(): void {
     // another tab may have signed a different pilot in: their count is not this flight's to spend,
     // so it is counted on this page alone, if the pilot's own count is known
     const own = pilotDay();
-    const stored = loadDailyDay(runPatrolDate);
-    activeFlight.day = holdsDay(stored) ? useDailyAttempt(runPatrolDate, pilotOwner()) : own ? { ...own, used: own.used + 1 } : undefined;
-    if (activeFlight.day) pageDay = { signIn: api.signIn, day: activeFlight.day };
+    const held = holdsDay(loadDailyDay(runPatrolDate));
+    if (!currentPilot() && (api.holdsSession || !held)) {
+      // no name to spend it under yet: it waits with this sign-in, and no stored day changes
+      activeFlight.early = earlyFlights() ?? (api.signIn.early = { date: runPatrolDate, used: 0, best: null });
+      activeFlight.early.used += 1;
+    } else {
+      activeFlight.day = held ? useDailyAttempt(runPatrolDate, pilotOwner()) : own ? { ...own, ...pilotOwner(), used: own.used + 1 } : undefined;
+      if (activeFlight.day) pageDay = { signIn: api.signIn, day: activeFlight.day };
+    }
   }
   runRefunded = false;
   activeRunToken = null;
@@ -2634,11 +2647,16 @@ function onGameOver(): void {
   // touches the run count or personal bests.
   const recordLocal = shouldRecordLocalBest(world.rules, PREVIEW_ACTIVE) && !runIsUnranked;
   // Same for an archive run: it spent nothing, so today's count stays put.
-  const spent = activeFlight.day;
-  if (runRefunded && recordLocal && !isArchiveRun() && spent) {
-    refundDailyAttempt(spent);
-    activeFlight.day = { ...spent, used: spent.used - 1 };
-    keepPageDay(spent, (day) => ({ ...day, used: Math.max(0, day.used - 1) }));
+  if (runRefunded && recordLocal && !isArchiveRun()) {
+    catchUpDays();
+    const spent = activeFlight.day;
+    if (spent) {
+      refundDailyAttempt(spent);
+      activeFlight.day = { ...spent, used: spent.used - 1 };
+      keepPageDay(spent, (day) => ({ ...day, used: Math.max(0, day.used - 1) }));
+    } else if (activeFlight.early) {
+      activeFlight.early.used -= 1; // spent there, so handed back there
+    }
   }
   if (recordLocal) bumpRunCount(); // new-pilot grace fades out with completed runs
   prevBestScore = bestScore;
@@ -2755,7 +2773,7 @@ function showGameOverUi(): void {
   // Another account may have taken the local record over since launch, here or in another tab.
   // The result then shows the pilot's own day as this page knows it and leaves that record alone.
   // If the pilot has it back, it was rebuilt without this launch.
-  if (activeFlight.day) restoreDailyDay(activeFlight.day);
+  catchUpDays();
   const stored = loadDailyDay(runPatrolDate);
   const ownDay = ownsDay(stored);
   let day: DailyAttempts = ownDay ? stored : (flightDay() ?? { date: runPatrolDate, used: 0, best: null });
@@ -2777,7 +2795,8 @@ function showGameOverUi(): void {
       } else {
         day = withDailyResult(day, result);
       }
-      keepPageDay(day, (known) => withDailyResult(known, { ...result, attempt: runAttempt }));
+      if (activeFlight.early && !activeFlight.day) Object.assign(activeFlight.early, withDailyResult(activeFlight.early, result));
+      else keepPageDay(day, (known) => withDailyResult(known, { ...result, attempt: runAttempt }));
       if (ownDay || activeFlight.day) activeFlight.day = day; // what a pilot who signs back in gets back
     }
     // best-of-day medal (score): the real day's running best, or (preview,
@@ -2975,9 +2994,9 @@ function fitsPilot(day: DailyOwner): boolean {
   if (!day.owner) return true;
   const pilot = pilotOwner();
   if (pilot.owner) return sameDailyOwner(day, pilot);
-  // Signed out, the device's count stays. A session still loading keeps it too, unless this page
-  // had it from the session before.
-  return !api.holdsSession || !pageDay || pageDay.signIn === api.signIn;
+  // Signed out, the device's count stays. While a session has no confirmed account, or was refused
+  // before it had one, nothing says this day is theirs.
+  return !api.holdsSession && !api.signIn?.refused;
 }
 
 /** Whether the stored day is this page's to show and spend. After another tab's sign-in or out, only one in this pilot's name is. */
@@ -2985,8 +3004,22 @@ function holdsDay(day: DailyOwner): boolean {
   return fitsPilot(day) && (!api.sessionReplaced || (!!day.owner && !!pilotOwner().owner));
 }
 
+/** This sign-in's flights of the day that still wait for a name, if any. */
+function earlyFlights(): EarlyFlights | undefined {
+  const early = api.signIn?.early;
+  return early && !early.day && early.date === patrolDateStr() ? early : undefined;
+}
+
+/** Bring what this page and a flight know of a day up to the stored one, and put back what it lost if it was rebuilt. */
+function catchUpDays(flight = activeFlight): void {
+  flight.day ??= flight.early?.day;
+  if (pageDay) pageDay = { ...pageDay, day: restoreDailyDay(pageDay.day) };
+  if (flight.day) flight.day = restoreDailyDay(flight.day);
+}
+
 /** Today for the pilot on this page, never another pilot's. Null when nothing here knows it. */
 function pilotDay(): DailyAttempts | null {
+  catchUpDays();
   const stored = loadDailyAttempts();
   const server = api.dailyToday?.date === stored.date ? api.dailyToday : null;
   let day: DailyAttempts | null = null;
@@ -2995,9 +3028,17 @@ function pilotDay(): DailyAttempts | null {
   // nothing flown on this page: the server's count, or a day on which this device has no flights at all
   else if (server || (!stored.owner && !stored.used && !stored.best)) day = { date: stored.date, used: 0, best: null, ...pilotOwner() };
   if (!day) return null;
-  if (server) day = withServerDay(day, server);
+  const early = earlyFlights();
+  if (early && api.user && api.joinedAt !== null) {
+    // the account is known, but another tab's pilot had the stored day when it was confirmed
+    day = early.day = withEarlyFlights({ ...day, ...pilotOwner() }, early, server ?? undefined);
+    raiseDailyDay(day);
+    catchUpDays();
+  } else if (server) {
+    day = withServerDay(day, server);
+  }
   pageDay = { signIn: api.signIn, day };
-  return day;
+  return early && !early.day ? withEarlyFlights(day, early) : day;
 }
 
 /** Ranked attempts the pilot on this page has left today, null when unknown. */
@@ -3009,6 +3050,7 @@ function rankedAttemptsLeft(): number | null {
 /** The flight's own day when another pilot has the stored record: this page's copy, or the one from launch. */
 function flightDay(): DailyAttempts | undefined {
   const launch = activeFlight.day;
+  if (!launch && activeFlight.early && activeFlight.early === earlyFlights()) return pilotDay() ?? undefined;
   return launch && pageDay?.day.date === launch.date && sameDailyOwner(pageDay.day, launch) ? pageDay.day : launch;
 }
 
@@ -3022,6 +3064,7 @@ function keepPageDay(of: DailyAttempts, change: (day: DailyAttempts) => DailyAtt
  * sign-in can give it to another account. A guest's flight follows whoever signs in on this page.
  */
 function ownsDay(day: DailyOwner, flight = activeFlight): boolean {
+  if (flight.early && !flight.day) return false; // nobody's yet
   if (!day.owner) return !api.sessionReplaced || (!!flight.day && !flight.day.owner);
   const launched = flightPilot(flight);
   const pilot = pilotOwner(launched ?? currentPilot());
@@ -3052,7 +3095,7 @@ function renderRankResult(r: SubmitResult, run: FinishedRun): void {
     const known: DailyAttempts = { date: run.day, used: r.filed, best, owner, ownerSince };
     raiseDailyDay(known);
     if (ownRun && !pageDay && owner) pageDay = { signIn: api.signIn, day: known };
-    else keepPageDay(known, (day) => withKnownDay(day, known));
+    else if (owner) keepPageDay(known, (day) => withKnownDay(day, known));
   }
   // daily-only site: the submit response carries the rank for the share card. An
   // archive rank belongs to another day's board, so it never reaches today's state.
@@ -3167,7 +3210,7 @@ function submitRun(finished: FinishedRun): void {
   const syncDayRecord = (): void => {
     if (finished.day !== patrolDateStr()) return;
     // A returning pilot's count at launch (less a refund). A first guest save has none.
-    if (flight.day) restoreDailyDay(flight.day);
+    catchUpDays(flight);
     if (!finished.countsToday || finished !== latestDailyResult) return;
     const local = loadDailyAttempts();
     if (!ownsDay(local, flight)) return; // another tab's pilot has it
@@ -3239,6 +3282,7 @@ function submitRun(finished: FinishedRun): void {
     flight.pilot ??= pilot;
     if (conditional) {
       flight.filedBefore ??= api.filedOn(finished.day);
+      if (flight.early && flight.filedBefore !== COUNT_UNKNOWN) flight.early.from ??= flight.filedBefore;
       if (safeRetryOn()) flight.id ??= run.runToken ? { runToken: run.runToken } : { runToken: undefined, retryKey: crypto.randomUUID() };
     }
     try {
@@ -3311,6 +3355,16 @@ function submitRun(finished: FinishedRun): void {
       return;
     }
     saved = true;
+    const early = finished.countsToday && finished === latestDailyResult ? flight.early : undefined;
+    if (early?.day && !finished.dayOwner.owner) {
+      // the profile came after the result: compare with the day the flight was added to
+      finished.dayOwner = early.day;
+      finished.dayBest = early.day.best?.score ?? 0;
+      finished.attempt = early.day.used;
+    } else if (early?.best && !early.day) {
+      // saved before anyone's name is known: the rank waits with the flight
+      early.best = withDailyResult(early, { ...early.best, score: finished.score, rank: result.dailyRank ?? null }).best;
+    }
     renderRankResult(result, finished);
   };
   /** Sending again can't help, so nothing offers it. */
@@ -3414,6 +3468,12 @@ document.addEventListener("visibilitychange", () => {
       if (!IS_NATIVE_PLAY) audio.resumeMusic();
     }
   }
+});
+
+// Another tab changed the day record. If it was rebuilt for this pilot, put back what this page knows now,
+// before a refund there can look like the loss, or a refresh here forgets it.
+window.addEventListener("storage", (e) => {
+  if (e.key === DAILY_ATTEMPTS_KEY) pilotDay();
 });
 
 window.addEventListener("orion-native-pause", () => {
