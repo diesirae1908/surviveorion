@@ -175,6 +175,7 @@ const main = await transformWithOxc(fs.readFileSync(path.join(ROOT, "src/main.ts
 const LIFTED = [
   "archivePatrolDate", "isArchiveRun", "currentPatrolDateStr", "datedBoard", "rivalsOn", "readCombinedDaily",
   "fillDailyBoard", "fillLobbyWeek",
+  "renderPatrolCalendar", "monthKeyStr",
   "comparesWithToday", "refreshResultBoard", "showGameOverUi", "renderRankResult", "submitRun", "fillDailyBoard",
 ];
 const js = LIFTED.map((name) => {
@@ -201,6 +202,9 @@ function boot(over: Env = {}, v2 = false): { env: Env; call: Record<string, (...
     state: "gameover", gameOverUiShown: false, finishedRun: null, latestDailyResult: null, lastRunShare: null,
     cachedCombinedDaily: null, boardReadSeq: 0, cachedBoardSeq: 0,
     DAILY_HISTORY_MAX_SPAN_DAYS: 30, DAILY_EPOCH_DATE: "2026-08-01",
+    calendarMonth: { year: 2026, month: 11 }, calendarFocusDate: null, calendarFetchToken: 0,
+    calendarViewer: null, calendarServerCache: new Map(), calendarFetchedMonths: new Set(),
+    calendarHandlers: noop, daysInMonth: () => 31, utcDateStr: (_y: number, _m: number, d: number) => "2026-12-" + String(d).padStart(2, "0"),
     runIsTraining: false, runIsFirstFlight: false, runIsDaily: true, runIsUnranked: false, runRefunded: false,
     runGameMode: "classic", runMode: "desktop", activeRunToken: null, runPatrolDate: TODAY,
     PATROL_CLOSED_CODES: new Set(), dailyLateFinishOn: () => true,
@@ -254,6 +258,46 @@ async function test(name: string, fn: () => Promise<void>): Promise<void> {
     process.exitCode = 1;
     console.log(`FAIL  ${name}: ${e instanceof Error ? e.message : e}`);
   }
+}
+
+for (const delayed of [false, true]) {
+  await test(`calendar discards a previous pilot's ${delayed ? "delayed" : "cached"} month`, async () => {
+    const { env, call } = boot();
+    const painted: number[] = [];
+    env.buildCalendarMonth = () => env.calendarServerCache.get(TODAY)?.best ?? 0;
+    env.ui.showPatrolCalendar = (score: number) => painted.push(score);
+    const open = async (key: string) => {
+      const login = env.api.login("Nova", "x");
+      reqs.at(-1)!.ok({ token: key, user: { callsign: "Nova", country: "CA" } });
+      await flush();
+      reqs.at(-1)!.ok({});
+      await login;
+      const count = reqs.length;
+      call.renderPatrolCalendar();
+      assert.equal(painted.at(-1), 0);
+      assert.equal(reqs.length, count + 1);
+      return reqs.at(-1)!;
+    };
+    const first = await open("first");
+    const answer = async (r: Req, best: number) => {
+      r.ok({ entries: [{ date: TODAY, best }] });
+      await flush();
+    };
+    if (!delayed) await answer(first, 12000);
+    const second = await open("second");
+    await answer(second, 7000);
+    if (delayed) await answer(first, 12000);
+    const count = reqs.length;
+    call.renderPatrolCalendar();
+    assert.equal(painted.at(-1), 7000);
+    assert.equal(reqs.length, count, "same pilot reuses the month");
+    const logout = env.api.logout();
+    reqs.at(-1)!.ok({});
+    await logout;
+    call.renderPatrolCalendar();
+    assert.equal(painted.at(-1), 0);
+    assert.equal(env.calendarFetchedMonths.size, 0);
+  });
 }
 
 await test("late profile, Orders and tier answers do not change the new lobby", async () => {

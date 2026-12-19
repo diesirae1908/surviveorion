@@ -393,7 +393,11 @@ struct CalendarView: View {
     }
 
     private func loadMonth() async {
+        let session = KeychainStore.token
         let start = PatrolDate.monthStart(year, month)
+        func currentRequest() -> Bool {
+            KeychainStore.token == session && PatrolDate.monthStart(year, month) == start
+        }
         let lastDay = PatrolDate.daysInMonth(year: year, month: month)
         let end = String(format: "%04d-%02d-%02d", year, month, lastDay)
         var history: [String: DailyHistoryEntry] = [:]
@@ -402,11 +406,11 @@ struct CalendarView: View {
             footnote = "Syncing your account's record…"
             do {
                 let r = try await APIClient.shared.dailyHistory(from: start, to: min(end, today))
+                guard currentRequest() else { return }
                 for e in r.entries { history[e.date] = e }
                 footnote = ""
-            } catch APIError.offline {
-                footnote = "Couldn't reach the server, showing this device's local history."
             } catch {
+                guard currentRequest() else { return }
                 footnote = "Couldn't reach the server, showing this device's local history."
             }
         } else {
@@ -426,6 +430,7 @@ struct CalendarView: View {
             }
         }
 
+        guard currentRequest() else { return }
         let join = model.joinedAt.map { PatrolDate.dateString(from: $0) }
         var days: [CalendarDay] = []
         for d in 1...lastDay {

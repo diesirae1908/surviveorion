@@ -1702,9 +1702,8 @@ function fillLobbyWeek(): void {
 let calendarMonth: MonthKey | null = null;
 /** Date the lobby strip asked to show. Scroll only; never click/unlock that day. */
 let calendarFocusDate: string | null = null;
-/** Server day entries fetched so far this session, keyed by date string.
- * Never evicted (a session-lifetime cache of a few dozen small rows at
- * most) so flipping back to an already-seen month is instant. */
+/** Reuse fetched months only within one sign-in, even if a callsign is reused. */
+let calendarViewer: object | null = null;
 const calendarServerCache = new Map<string, DailyHistoryEntry>();
 /** "YYYY-MM" keys already fetched (or attempted), so re-opening a month
  * doesn't refire the request — including a month with zero entries, which
@@ -1869,6 +1868,12 @@ function buildCalendarMonth(key: MonthKey, loading: boolean, serverUnavailable: 
  * signed-in server fetch for that month if it hasn't been fetched yet. */
 function renderPatrolCalendar(): void {
   if (!calendarMonth) return;
+  const viewer = api.signIn;
+  if (calendarViewer !== viewer) {
+    calendarServerCache.clear();
+    calendarFetchedMonths.clear();
+    calendarViewer = viewer;
+  }
   const key = calendarMonth;
   const mKey = monthKeyStr(key);
   const alreadyFetched = calendarFetchedMonths.has(mKey);
@@ -1883,6 +1888,7 @@ function renderPatrolCalendar(): void {
   void api
     .dailyHistory(from, to)
     .then((r) => {
+      if (api.signIn !== viewer) return;
       calendarFetchedMonths.add(mKey);
       for (const entry of r.entries) calendarServerCache.set(entry.date, entry);
       // a slower fetch for a month the player has since navigated away
@@ -1891,6 +1897,7 @@ function renderPatrolCalendar(): void {
       ui.showPatrolCalendar(buildCalendarMonth(key, false, false), calendarHandlers(), calendarFocusDate ?? undefined);
     })
     .catch(() => {
+      if (api.signIn !== viewer) return;
       if (token !== calendarFetchToken || !calendarMonth || monthKeyStr(calendarMonth) !== mKey) return;
       ui.showPatrolCalendar(buildCalendarMonth(key, false, true), calendarHandlers(), calendarFocusDate ?? undefined);
     });

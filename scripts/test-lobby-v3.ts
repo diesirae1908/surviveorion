@@ -7,6 +7,7 @@ import path from "node:path";
 import { fileURLToPath } from "node:url";
 import type { LobbyParams } from "../src/flags";
 import { tierName } from "../src/ladder";
+import { Ui } from "../src/ui";
 import { LOBBY_FILL_TARGETS } from "../src/lobby/fillTargets";
 import {
   CHIP_MAX,
@@ -162,8 +163,22 @@ const pilotRows = new Set(rows.filter((r) => r.visible).map((r) => r.id));
 check("every lobbyMenuRows id is reachable with the tab bar on (Pilot rows, launch slab or a tab)", rows.every((r) => pilotRows.has(r.id) || launchSlab.has(r.id) || tabIds.has(r.id)));
 check("launch slab carries a Training Ground link wired to onTraining", /v3-train[\s\S]{0,200}onTraining/.test(uiSource));
 
+// Exercise the real gate without constructing either layout.
+for (const params of [null, ON]) {
+  for (const allowed of [false, true]) {
+    const ui = Object.create(Ui.prototype);
+    ui.lobbyParams = params;
+    ui.lobbyAllowed = () => allowed;
+    const selected: string[] = [];
+    ui.showDailyLobbyV3 = () => selected.push("v3");
+    ui.showDailyLobbyCurrent = () => selected.push("current");
+    ui.showDailyLobby(info(), {});
+    check(`showDailyLobby with params=${!!params} allowed=${allowed}`,
+      selected.join() === (params && allowed ? "v3" : "current"));
+  }
+}
+
 // ---- gates in source ----
-check("showDailyLobby gates v3 on params AND lobbyAllowed()", /showDailyLobby\(info: DailyLobbyInfo\): void \{\s*if \(this\.lobbyParams && this\.lobbyAllowed\(\)\) return this\.showDailyLobbyV3\(info\);/.test(uiSource));
 check("ui.ts uses model.hamburger for the hamburger", /if \(model\.hamburger\) \{\s*const lobbyTier/.test(uiSource));
 check("v3 falls back to today's lobby when the model is null", /if \(!model \|\| !params\) return this\.showDailyLobbyCurrent\(info\);/.test(uiSource));
 check("v3 root is div.screen.menu.daily-lobby.lobby-v3", /screen menu daily-lobby lobby-v3/.test(uiSource));

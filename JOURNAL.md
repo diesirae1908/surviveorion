@@ -4,6 +4,16 @@ Newest first. Every substantive change gets a dated entry here (what changed,
 why, commit hash, follow-ups), committed together with the work. See
 `AGENTS.md` -> "Recording your work".
 
+## 2026-12-19 PT | Keep cached calendar months with the pilot who loaded them
+
+The lobby fix in `a681d5a` covered the weekly strip. The full web calendar still reused a month after a sign-in change. A delayed history reply could also repopulate that month with the previous pilot's scores.
+
+The next calendar render now clears the server entries and fetched months when the sign-in changes. A reply for an earlier sign-in cannot update either cache or repaint the calendar. Swift checks the session and requested month before using a history or schedule response. The existing on-device history and server data are unchanged.
+
+Both web regressions failed on the previous code and passed with the fix in `test:result-board`. The tests also check sign-out and reuse of a month by the same pilot. The Swift file passed a syntax check. Check a real account switch and rapid month navigation on a device before release.
+
+The full suite at `a681d5a` stopped because the lobby test matched the old method signature. It now calls the real layout selector for all four combinations of settings and host permission.
+
 ## 2026-12-19 PT | Keep the lobby board and patrol history with the current pilot
 
 Review of `a9e2cd6` led to a local reproduction. Bravo's board showed 7,000 at rank 18, then Alpha's slower answer put 12,000 at rank 11 under Bravo's name. Patrol history changed too. A failed old request could clear the new board.
