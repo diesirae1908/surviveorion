@@ -51,7 +51,7 @@ const LIFTED = [
   "todaysMutators", "dailySeed", "startRun", "quitToMenu", "onGameOver", "showGameOverUi", "currentPilot", "launchPilot", "flightPilot", "ownsDay", "pilotStillOn", "renderRankResult", "submitRun", "shareCurrent",
   "datedBoard", "rivalsOn", "readCombinedDaily", "comparesWithToday", "refreshResultBoard",
   "knownPilot", "pilotOwner", "fitsPilot", "holdsDay", "pilotDay", "rankedAttemptsLeft", "flightDay", "keepPageDay", "earlyFlights", "catchUpDays",
-  "budgetUnchecked", "holdLaunch", "checkBudget", "clearedToLaunch", "refreshLobby", "dropCappedRun",
+  "budgetUnchecked", "holdLaunch", "launchWithFlags", "checkBudget", "clearedToLaunch", "refreshLobby", "dropCappedRun",
 ];
 const constant = (name: string): string => {
   const line = main.code.match(new RegExp(`^const ${name} = [\\s\\S]*?;$`, "m"));

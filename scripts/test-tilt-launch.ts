@@ -105,6 +105,7 @@ const main = (await transformWithOxc(fs.readFileSync(new URL("../src/main.ts", i
 const LIFTED = [
   "beginLaunch", "launchOnTilt", "clearedToLaunch", "doLaunch", "holdLaunch", "checkBudget", "budgetUnchecked", "dailyLaunchBlocked",
   "enableTilt", "failTiltToStick", "setStickMode", "currentPilot", "launchPilot", "knownPilot", "pilotStillOn", "showMenu", "refreshLobby", "playArchiveDay",
+  "launchWithFlags", "repaintMenu",
 ];
 const js = LIFTED.map((name) => {
   const fn = main.match(new RegExp(`^(?:async )?function ${name}\\([\\s\\S]*?^}`, "m"));
@@ -118,6 +119,14 @@ const callback = (name: string): string => {
   return `${name}: ${m[1]}`;
 };
 const callbacks = ["onDaily", "onControlModeChange"].map(callback).join(",\n");
+/** What main.ts does when the switch rows change the day's mutators. */
+const newRows = main.match(/^onFlagsChange\((\(\) => \{\n\tconst before = getMutatorsForDateStr[\s\S]*?^\})\);/m)?.[1];
+if (!newRows) throw new Error("main.ts no longer repaints when the switch rows change the day");
+
+type Flags = typeof import("../src/flags");
+let copies = 0;
+/** The real switch rows of a page that has just opened: none yet, so the first launch waits for them. */
+const unloaded = (): Promise<Flags> => import(`../src/flags.ts?copy=${++copies}`);
 
 type Env = Record<string, any>;
 interface Opts {
@@ -129,6 +138,8 @@ interface Opts {
   native?: boolean;
   /** What the browser has for this site: not asked yet, or the player's earlier answer. */
   site?: "prompt" | "granted" | "denied";
+  /** The switch rows, still to come (see `unloaded`). Left out: they are in. */
+  flags?: Flags;
 }
 
 /** A fresh page. The permission dialog stays up until `answer`, and the sensor is silent until `lean`. */
@@ -184,7 +195,8 @@ function page(o: Opts = {}) {
     ensureSessionRecording: noop, refreshPreviewActive: noop, flagsNeedWait: () => false, briefing: { shouldShow: () => false }, buildBriefingContext: () => ({}),
     recheckChallengeViewer: async () => {}, currentChallengeBanner: () => null, challengeRecheck: null, prefetchChallengeMint: noop, dailyLobbyInfo: () => ({}),
     fillDailyBoard: noop, fillLobbyWeek: noop, maybeShowPatrolComplete: noop, maybeAskForReview: noop,
-    home: 0,
+    home: 0, day: "legacy", getMutatorsForDateStr: () => [{ id: env.day }], invalidateOverlayCache: () => void (env.day = env.nextDay ?? env.day),
+    ...(o.flags && { flagsNeedWait: o.flags.flagsNeedWait, flagsReady: o.flags.flagsReady }),
     quitToMenu: () => {
       env.webArchiveDate = null;
       env.pendingUnranked = false;
@@ -206,7 +218,8 @@ function page(o: Opts = {}) {
       return t[k];
     },
   });
-  const { cb, ...call } = new Function("scope", `with (scope) { ${js}\nreturn { ${LIFTED.join(", ")}, cb: { ${callbacks} } }; }`)(scope) as Record<string, any>;
+  const { cb, newRows: onRows, ...call } = new Function("scope", `with (scope) { ${js}\nreturn { ${LIFTED.join(", ")}, newRows: ${newRows}, cb: { ${callbacks} } }; }`)(scope) as Record<string, any>;
+  o.flags?.onFlagsChange(onRows);
   Object.assign(ui, {
     root, pauseBtn: new El(), clear: () => (root.innerHTML = ""), toast: (s: string) => toasts.push(s), hideToast: noop, setChallengeBanner: noop,
     toggleRow: () => new El(), senseButton: () => new El(),
@@ -270,6 +283,13 @@ function page(o: Opts = {}) {
       if (known) Object.assign(api, { accountPending: false, user: { callsign: "Ace", country: "CA" }, joinedAt: 1, signedIn: true });
       confirm(known);
       await flush();
+    },
+    /** The switch rows arrive, or the 1.5 s run out without them. */
+    rows: async (how: "arrive" | "time out"): Promise<void> => {
+      if (how === "arrive") o.flags!.setRemoteFeatures({ schema: 1, flags: {} });
+      else await pass(1500);
+      await flush();
+      assert.equal(o.flags!.flagsNeedWait(), false);
     },
     elsewhere: (): void => {
       root.innerHTML = "";
@@ -712,6 +732,248 @@ await test("app: a second Confirm while the sensor starts does not wait for an a
   assert.equal(t.flown.length, 1);
   await t.flew({ on: "tilt" });
   assert.deepEqual(t.posted, ["requestMotion"]);
+});
+
+// --- the first launch of a page waits for the switch rows, on any controls ---
+
+for (const how of ["arrive", "time out"] as const) {
+  const late = async (o: Opts = {}): Promise<Page> => page({ mode: "stick", flags: await unloaded(), ...o });
+  /** Press, and check that the launch does wait. */
+  const press = async (o: Opts = {}, ...a: unknown[]): Promise<Page> => {
+    const t = await late(o);
+    await t.fly(...a);
+    assert.equal(t.flown.length, 0, "waiting for the rows");
+    return t;
+  };
+
+  await test(`rows ${how}: pilot, guest, First Flight, training, practice, archive and keyboard each fly once, as asked`, async () => {
+    for (const [name, o, args, left, want] of [
+      ["pilot", {}, [], 3, { daily: true }], ["guest", { who: "guest" }, [], 3, { daily: true }],
+      ["first", { who: "guest" }, [], 3, { firstFlight: true, training: true, daily: false }],
+      ["training", {}, [false, "classic", true], 3, { training: true, daily: false }],
+      ["practice", {}, [true, "classic", false, true], 0, { unranked: true }],
+      ["keyboard", {}, [], 3, { daily: true }],
+    ] as [string, Opts, unknown[], number, Env][]) {
+      const t = await late(o);
+      Object.assign(t.env, { left, newcomer: name === "first" });
+      if (name === "keyboard") touch = false;
+      await t.fly(...args);
+      assert.equal(t.flown.length, 0, name);
+      await t.rows(how);
+      await t.flew({ on: "stick", ...want });
+    }
+    const day = await late();
+    await day.act(() => day.call.playArchiveDay("2026-12-10"));
+    await day.rows(how);
+    await day.flew({ day: "2026-12-10" });
+  });
+
+  await test(`rows ${how}: a launch left behind never flies`, async () => {
+    for (const who of ["pilot", "guest"] as const) {
+      for (const [name, leave] of Object.entries(LEAVING)) {
+        if (who === "guest" && name === "signed out") continue; // still the same guest
+        const t = await press({ who });
+        leave(t);
+        await t.rows(how);
+        await t.nothing().catch((e) => assert.fail(`${who}, ${name}: ${e.message}`));
+      }
+    }
+  });
+
+  await test(`rows ${how}: away and back to the lobby is leaving it, and the next press flies`, async () => {
+    const t = await press();
+    t.elsewhere();
+    t.call.showMenu();
+    await t.rows(how);
+    await t.nothing();
+    await t.fly();
+    await t.flew({ daily: true });
+  });
+
+  await test(`rows ${how}: the attempts run out meanwhile: nothing flies`, async () => {
+    const t = await press();
+    t.env.left = 0;
+    await t.rows(how);
+    await t.nothing();
+  });
+
+  await test(`rows ${how}: a lobby repaint is not leaving it, also one that covers the control picker`, async () => {
+    const lobby = await press();
+    lobby.call.refreshLobby();
+    lobby.env.nextDay = "overlay";
+    lobby.call.repaintMenu();
+    await lobby.rows(how);
+    await lobby.flew({ daily: true });
+    const picker = await late({ picker: true });
+    picker.env.nextDay = "overlay";
+    await picker.fly();
+    await picker.tap("Touch");
+    if (how === "time out") picker.call.repaintMenu(); // the startup load ended without rows
+    await picker.rows(how);
+    assert.ok(picker.ui.lobbyInFront(), "the repaint did cover the picker");
+    await picker.flew({ on: "stick", daily: true });
+  });
+
+  await test(`rows ${how}: a repaint does not bring back a launch already left, or another pilot's`, async () => {
+    for (const leave of [(t: Page) => t.elsewhere(), (t: Page) => t.signIn("Somebody")]) {
+      const t = await press();
+      leave(t);
+      t.env.nextDay = "overlay";
+      t.call.repaintMenu();
+      await t.rows(how);
+      await t.nothing();
+    }
+  });
+
+  await test(`rows ${how}: the latest press owns the launch`, async () => {
+    const twice = await press();
+    await twice.fly();
+    await twice.rows(how);
+    await twice.flew({ daily: true });
+    const training = await press();
+    await training.fly(false, "classic", true);
+    await training.rows(how);
+    await training.flew({ training: true, daily: false });
+    const daily = await press({}, false, "classic", true);
+    await daily.fly();
+    await daily.rows(how);
+    await daily.flew({ training: false, daily: true });
+    // the second press opens the picker: the first must not launch from under it
+    const choosing = await press({ picker: true }, false, "classic", true);
+    await choosing.tap("Touch");
+    await choosing.fly();
+    await choosing.rows(how);
+    assert.ok(choosing.flown.length === 0 && choosing.sees("Touch"));
+    await choosing.tap("Touch");
+    await choosing.flew({ training: false, daily: true });
+  });
+
+  await test(`rows ${how}: another pilot's own press is theirs`, async () => {
+    const t = await press();
+    t.signIn("Somebody");
+    await t.fly();
+    await t.rows(how);
+    await t.flew({ daily: true });
+  });
+
+  await test(`rows ${how}: Fly again keeps its result, and leaving the result cancels it`, async () => {
+    for (const left of [false, true]) {
+      const t = await late();
+      Object.assign(t.env, { state: "gameover", pendingDaily: true });
+      t.elsewhere();
+      await t.act(() => t.call.doLaunch(true));
+      if (left) t.env.quitToMenu();
+      await t.rows(how);
+      if (left) await t.nothing();
+      else await t.flew({ daily: true });
+    }
+  });
+
+  await test(`rows ${how}: the account check comes first, then the rows, and leaving during either cancels`, async () => {
+    for (const leave of ["never", "account", "rows"]) {
+      const t = await press({ who: "unconfirmed" });
+      if (leave === "account") t.signIn("Somebody");
+      await t.account(leave !== "account");
+      assert.equal(t.flown.length, 0);
+      if (leave === "rows") t.signIn("Somebody");
+      if (leave !== "account") await t.rows(how); // dropped at the account check, it never waits for the rows
+      if (leave === "never") await t.flew({ daily: true });
+      else await t.nothing();
+    }
+  });
+
+  await test(`rows ${how}: a session still loading at the press is the same pilot once it is named`, async () => {
+    const t = await press({ who: "unconfirmed" }, false, "classic", true);
+    await t.account(true);
+    await t.rows(how);
+    await t.flew({ training: true });
+  });
+
+  await test(`rows ${how}: after the motion dialog, the flight is on tilt, or dropped if the pilot or screen changed`, async () => {
+    for (const leave of [null, (t: Page) => t.signIn("Somebody"), (t: Page) => t.elsewhere()]) {
+      const t = await press({ mode: "tilt" });
+      await t.answer("granted");
+      await t.lean();
+      assert.equal(t.flown.length, 0);
+      leave?.(t);
+      await t.rows(how);
+      if (!leave) await t.flew({ on: "tilt", daily: true });
+      else {
+        await pass(30_000);
+        assert.equal(t.flown.length, 0);
+      }
+    }
+  });
+
+  await test(`rows ${how}: touch left for tilt does not fly under the motion dialog`, async () => {
+    const t = await late({ picker: true });
+    await t.fly();
+    await t.tap("Touch");
+    await t.tap("Tilt");
+    await t.tap("Confirm");
+    await t.rows(how);
+    assert.equal(t.flown.length, 0);
+    await t.answer("granted");
+    await t.lean();
+    await t.flew({ on: "tilt" });
+  });
+
+  await test(`rows ${how}: an archive day keeps its date if the controls are chosen again, and loses it once left`, async () => {
+    const again = await late({ picker: true });
+    await again.act(() => again.call.playArchiveDay("2026-12-10"));
+    await again.tap("Touch");
+    await again.tap("Tilt");
+    await again.rows(how);
+    await again.tap("Cancel");
+    await again.tap("Touch");
+    await again.flew({ day: "2026-12-10" });
+    const gone = await late();
+    await gone.act(() => gone.call.playArchiveDay("2026-12-10"));
+    gone.elsewhere();
+    gone.call.showMenu();
+    await gone.rows(how);
+    assert.equal(gone.env.webArchiveDate, null);
+    await gone.fly();
+    await gone.flew({ day: null });
+  });
+
+  await test(`rows ${how}: app, with and without the automatic stick: flies, or goes back to Home if the pilot has gone`, async () => {
+    for (const auto of ["stick", null]) {
+      for (const how2 of ["stay", "pilot", "key"]) {
+        const t = await late({ native: true });
+        t.env.NATIVE_AUTO = auto;
+        t.call.beginLaunch(true);
+        await flush();
+        assert.equal(t.flown.length, 0);
+        if (how2 === "pilot") t.signIn("Somebody");
+        if (how2 === "key") t.env.state = "menu"; // a key on the blank page
+        await t.rows(how);
+        if (how2 === "stay") await t.flew({ on: "stick" });
+        else await t.nothing();
+        assert.equal(t.env.home, how2 === "stay" ? 0 : 1, `${auto}, ${how2}`);
+      }
+    }
+  });
+
+  await test(`rows ${how}: app, a dropped touch launch leaves the open picker alone`, async () => {
+    const t = await late({ native: true, picker: true });
+    t.call.beginLaunch(true);
+    await t.tap("Touch");
+    await t.tap("Tilt");
+    await t.rows(how);
+    assert.deepEqual([t.flown.length, t.env.home, t.sees("Confirm")], [0, 0, true]);
+  });
+}
+
+await test("an archive day keeps its date if the tilt dialog is answered after Cancel", async () => {
+  const t = page({ picker: true, mode: "stick" });
+  await t.act(() => t.call.playArchiveDay("2026-12-10"));
+  await t.tap("Tilt");
+  await t.tap("Confirm");
+  await t.tap("Cancel");
+  await t.answer("granted");
+  await t.tap("Touch");
+  await t.flew({ on: "stick", day: "2026-12-10" });
 });
 
 console.log(failures ? `\n${failures} failed` : "\nAll tilt launch checks passed");

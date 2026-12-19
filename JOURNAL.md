@@ -4,6 +4,28 @@ Newest first. Every substantive change gets a dated entry here (what changed,
 why, commit hash, follow-ups), committed together with the work. See
 `AGENTS.md` -> "Recording your work".
 
+## 2026-12-19 PT | A launch waiting for the switch rows belongs to its press too
+
+Follow-up to `23afe7c`, which listed this as a known limit. The first launch of a page waits up to 1.5 s for the switch rows (`flagsReady`), and launched afterwards whatever had happened meanwhile. Sam's settings probe failed 6 of 16 cases: after going to another screen it still spent an attempt, and after a sign-in the flight was spent by, and filed for, the new pilot. The delay is modeled; nothing says how often it happens.
+
+- That wait is now held like the account and motion waits (`launchWithFlags` over `holdLaunch`), for every control and for the app's automatic stick. A newer press, another pilot, screen or state drops it, whether the rows arrive or the time runs out. The gates then run as before.
+- The page's own repaint is not the pilot leaving. Rows that change the day's mutators, and the end of the startup load, can paint the lobby over the control picker: a launch held there still goes (`repaintMenu`). This covers a launch waiting for the account or the sensor as well.
+- A dropped launch is tidied up in one place, shared with tilt. In the app it goes back to Home if the page would be left blank, now also after a key pressed on the blank page, and never from under an open picker.
+- Choosing the controls again for an archive day keeps that day. Before, an earlier choice dropped meanwhile (tilt, Cancel, late answer, then touch) turned it into today's Daily and could spend an attempt.
+
+No new text, and no timeout, switch, storage, scoring, cap, tracking, server or Swift change.
+
+Checks: `test:tilt-launch` has the new cases, over the real launch functions and the real `flags.ts`, for both ways the wait ends. Expectations that changed: none. `test:archive-isolation` lifts `launchWithFlags`.
+
+Known limits:
+- Simulated clock, screens and accounts. Not tried in a browser or on a phone.
+- A dropped launch says nothing. Pressing again works.
+- Opening something over the lobby and closing it again before the rows arrive is not leaving it: the launch goes.
+- A repaint of the lobby over another screen for a challenge link, or in the app shell for a native tier or session change, still drops a launch held on that screen.
+- Fly again only waits if the rows went stale (24 h) on an open page. A result drawn again in that moment drops it.
+
+Local QA only. Find the commit with `git log -1 --format=%h --grep="Cancel stale launches while waiting for settings"`.
+
 ## 2026-12-19 PT | A launch waiting for the motion sensor belongs to its press, and tilt survives the account check
 
 Follow-up to `43732a7`. Sam's tilt launch probe failed 4 of 12 cases there. A returning pilot on saved tilt whose profile took longer than the tap stays valid was switched to the stick and launched, because Safari's "a tap is needed" was read as a refusal. And a late answer to the motion dialog launched a flight after the pilot, the screen or the state had changed.

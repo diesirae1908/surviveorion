@@ -720,7 +720,7 @@ function budgetUnchecked(): boolean {
   return DAILY_ONLY && !PREVIEW_ACTIVE && !isArchiveRun() && api.accountPending === true && !unlimitedDailyRuns();
 }
 
-/** A launch waiting for an answer: the pilot's account, or the motion sensor. */
+/** A launch waiting for an answer: the pilot's account, the motion sensor, or the switch rows. */
 interface HeldLaunch {
   /** The screen it was asked from (showMenu moves it along when it repaints the lobby). */
   screen: Element | null;
@@ -729,6 +729,8 @@ interface HeldLaunch {
   here: () => boolean;
   /** Still there, as the same pilot. */
   wanted: () => boolean;
+  /** Tidy up after a launch that is no longer wanted. */
+  dropped: () => void;
 }
 /** The launch being held. The latest press wins. */
 let launchCheck: HeldLaunch | null = null;
@@ -743,9 +745,28 @@ function holdLaunch(): HeldLaunch {
     here: () => state === askedIn && ui.frontScreen() === held.screen,
     // a guest's press is not the go of whoever has signed in since
     wanted: () => held.here() && (pilot ? pilotStillOn({ pilot }) : !launchPilot()),
+    dropped: () => {
+      if (IS_NATIVE_PLAY) {
+        // nothing to press again here: back to Home
+        if ((state === "gate" || state === "menu") && (held.here() || !ui.frontScreen())) quitToMenu();
+      } else if (webArchiveDate && !held.here()) {
+        webArchiveDate = null; // the next Daily is today's, not the archive day left behind
+        refreshLobby();
+      }
+    },
   };
   launchCheck = held;
   return held;
+}
+
+/** Launch once the switch rows are in (1.5 s at most), if that is still what this pilot is waiting for. */
+async function launchWithFlags(quick = false): Promise<void> {
+  const check = holdLaunch();
+  await flagsReady(1500);
+  if (launchCheck !== check) return; // a newer press replaced this one
+  launchCheck = null;
+  if (check.wanted()) doLaunch(quick);
+  else check.dropped();
 }
 
 /**
@@ -768,6 +789,14 @@ async function checkBudget(launch: () => void): Promise<void> {
 /** Repaint the lobby if it is what the pilot is looking at. */
 function refreshLobby(): void {
   if (state === "menu" && ui.lobbyInFront()) showMenu();
+}
+
+/** Show the menu for news the page got by itself. A launch held on the screen this covers has not been left. */
+function repaintMenu(): void {
+  const held = launchCheck?.here() ? launchCheck : null;
+  if (held) held.inLobby = true; // showMenu moves it along
+  showMenu();
+  if (held && !DAILY_ONLY) held.screen = ui.frontScreen();
 }
 
 if (DAILY_ONLY) document.title = "ORION Daily";
@@ -890,7 +919,7 @@ onFlagsChange(() => {
   const before = getMutatorsForDateStr(patrolDateStr());
   invalidateOverlayCache();
   const after = getMutatorsForDateStr(patrolDateStr());
-  if (state === "menu" && before.map((m) => m.id).join() !== after.map((m) => m.id).join()) showMenu();
+  if (state === "menu" && before.map((m) => m.id).join() !== after.map((m) => m.id).join()) repaintMenu();
 });
 
 function addIsoDays(dateStr: string, n: number): string {
@@ -2115,7 +2144,7 @@ function beginLaunch(daily: boolean, gameMode: GameMode = "classic", training = 
   }
   if (IS_NATIVE_PLAY && NATIVE_AUTO === "stick") {
     setStickMode();
-    void flagsReady(1500).then(() => doLaunch());
+    void launchWithFlags();
     return;
   }
   if (IS_NATIVE_PLAY && NATIVE_AUTO === "tiltconfirm") {
@@ -2135,7 +2164,9 @@ function beginLaunch(daily: boolean, gameMode: GameMode = "classic", training = 
       funnel,
     })
   ) {
+    const archiveDay = webArchiveDate;
     ui.showModeSelect(controls.mode, (mode) => {
+      webArchiveDate = archiveDay; // an earlier choice dropped meanwhile must not turn this one into today's Daily
       controls.tiltPromptSeen = true;
       saveControlPrefs(controls);
       if (mode === "tilt") {
@@ -2173,15 +2204,7 @@ async function launchOnTilt(tapped: boolean): Promise<void> {
   const r = await enableTilt(() => launchCheck === check && check.wanted());
   if (launchCheck !== check) return; // a newer press has its own answer coming
   launchCheck = null;
-  if (r === "stale" || !check.wanted()) {
-    if (check.here()) {
-      if (IS_NATIVE_PLAY && state !== "gameover") quitToMenu(); // nothing to press again here: back to Home
-    } else if (webArchiveDate) {
-      webArchiveDate = null; // the next Daily is today's, not the archive day left behind
-      refreshLobby();
-    }
-    return;
-  }
+  if (r === "stale" || !check.wanted()) return check.dropped();
   if (r === "needs-tap" && !tapped) {
     // this Confirm is the tap the browser wants
     ui.showTiltReadyConfirm(() => void launchOnTilt(true), quitToMenu);
@@ -2224,7 +2247,7 @@ function doLaunch(quick = false): void {
   // First launch of a session with stale or no switch rows: give the server a
   // moment (1.5 s max) so the run resolves today's rules, not yesterday's cache.
   if (flagsNeedWait()) {
-    void flagsReady(1500).then(() => doLaunch(quick));
+    void launchWithFlags(quick);
     return;
   }
   if (!clearedToLaunch(() => doLaunch(quick))) return;
@@ -4338,7 +4361,7 @@ void apiInit.then(async () => {
     enterSkippedGateLobby();
     return;
   }
-  if (state === "menu") showMenu();
+  if (state === "menu") repaintMenu();
 });
 if (!IS_NATIVE_PLAY) void bootNativeShell();
 
