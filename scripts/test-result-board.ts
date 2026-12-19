@@ -83,6 +83,10 @@ class El {
   append(...c: El[]): void {
     c.forEach((x) => this.appendChild(x));
   }
+  replaceChildren(...c: El[]): void {
+    this.innerHTML = "";
+    this.append(...c);
+  }
   insertAdjacentElement(): void {}
   setAttribute(): void {}
   getContext(): null {
@@ -4329,6 +4333,378 @@ await test("a sign-in here still wins over another tab's, which is not a choice 
   store.set(HELD, "other");
   await bravo.reply();
   assert.deepEqual(t.held(), ["Bravo", "Bravo"]);
+});
+
+// --- an account screen belongs to the sign-in it was opened with ---
+
+/** What changes an account. They stop at the stand-in fetch, like every request here. */
+const changes = (): Req[] => reqs.filter((r) => r.method === "PATCH" || r.method === "DELETE" || r.url.endsWith("/logout"));
+/** Who takes the pilot's place: somebody else, or another account that now has the same callsign. */
+const NEXT: Record<string, any> = { Bravo: BRAVO, "same name": { user: { callsign: "Nova", country: "FR" }, joinedAt: 99, ...DAY } };
+
+const SCREEN_ACTIONS: Record<string, { screen: "profile" | "gold" | "country"; sends: string | null; body?: unknown; goesOn: "menu" | "next" | "stays" }> = {
+  Save: { screen: "profile", sends: "PATCH", body: { callsign: "Nova", country: "CA" }, goesOn: "menu" },
+  "Set password": { screen: "profile", sends: "PATCH", body: { password: "synthetic" }, goesOn: "stays" },
+  "Sign out": { screen: "profile", sends: "POST", goesOn: "menu" },
+  "Delete account": { screen: "profile", sends: "DELETE", goesOn: "menu" },
+  "Save password & continue": { screen: "gold", sends: "PATCH", body: { password: "synthetic" }, goesOn: "next" },
+  Confirm: { screen: "country", sends: "PATCH", body: { country: "CA" }, goesOn: "next" },
+  Skip: { screen: "country", sends: null, goesOn: "next" },
+};
+
+/** Nova, a guest, on one of their account screens. */
+async function novaOn(action: string) {
+  const t = twoChoices();
+  const { screen } = SCREEN_ACTIONS[action];
+  const nova = t.api.guestSignup("Nova", "CA");
+  reqs.at(-1)!.ok({ token: "Nova", user: PILOTS.Nova.user, guestSecret: "nova" });
+  await flush();
+  await t.profile("Nova");
+  await nova;
+  const seen = { next: 0, menu: 0, back: 0, asked: 0, answer: true };
+  t.env.showMenu = () => {
+    seen.menu++;
+    body.innerHTML = "";
+  };
+  g.window.confirm = () => (seen.asked++, seen.answer);
+  const open = async (): Promise<void> => {
+    if (screen === "profile") t.ui.showProfile();
+    else if (screen === "country") t.ui.showConfirmCountry(() => void seen.next++);
+    else t.ui.showRecoverableUpgrade(() => void seen.next++, () => {
+      seen.back++;
+      body.innerHTML = "";
+    });
+    await flush();
+    for (const e of body.all()) if (e.tag === "input" && /password/i.test((e as any).placeholder)) e.value = "synthetic";
+    for (const e of body.all()) if (e.tag === "select") e.value = "CA";
+  };
+  /** A sign-in sent now, as a form left open or another tab of the same page would. */
+  const send = (who: string) => {
+    void t.api.login(NEXT[who].user.callsign, "x").catch(noop);
+    const r = reqs.at(-1)!;
+    return async (): Promise<void> => {
+      r.ok({ token: who, user: NEXT[who].user });
+      await flush();
+      accounts().filter((a) => bearer(a) === who).at(-1)!.ok(NEXT[who]);
+      await flush();
+    };
+  };
+  const held = (who: string): void => assert.deepEqual([t.api.user, t.api.joinedAt, store.get(HELD), t.api.hasPassword], [NEXT[who].user, NEXT[who].joinedAt, who, true]);
+  return { ...t, seen, open, send, held };
+}
+
+for (const [action, a] of Object.entries(SCREEN_ACTIONS)) {
+  const left = (seen: any): void => assert.deepEqual([seen.next, seen.menu, seen.back], a.screen === "gold" ? [0, 0, 1] : [0, 1, 0]);
+
+  await test(`${action}: works for the pilot whose screen it is`, async () => {
+    const t = await novaOn(action);
+    await t.open();
+    await tap(action);
+    assert.deepEqual(changes().map((r) => [r.method, bearer(r), r.body]), a.sends ? [[a.sends, "Nova", a.body]] : []);
+    if (a.sends === "PATCH") changes()[0].ok({ user: { ...PILOTS.Nova.user, callsign: "Nova" } });
+    else changes()[0]?.ok({});
+    await flush();
+    assert.deepEqual([t.seen.next, t.seen.menu, t.seen.back, t.error() ?? ""], [a.goesOn === "next" ? 1 : 0, a.goesOn === "menu" ? 1 : 0, 0, ""]);
+    if (action === "Set password") assert.match(body.text(), /PILOT PROFILE.*Password set\./);
+    assert.equal(t.api.signedIn, !["Sign out", "Delete account"].includes(action));
+  });
+
+  for (const who of Object.keys(NEXT)) {
+    await test(`${action}: ${who} signed in behind the screen, the press changes nothing, asks nothing and leaves`, async () => {
+      const t = await novaOn(action);
+      const arrive = t.send(who); // sent first, answered once the screen is up
+      await t.open();
+      await arrive();
+      assert.ok(t.ui.isOpen, "nothing moves by itself");
+      await tap(action);
+      assert.deepEqual([changes().length, t.seen.asked, scores().length], [0, 0, 0]);
+      left(t.seen);
+      t.held(who);
+      // and their own screen works at once
+      t.ui.showProfile();
+      await flush();
+      const name = body.all().find((e) => e.tag === "input")!;
+      assert.equal(name.value, NEXT[who].user.callsign);
+      await tap("Save");
+      assert.deepEqual(changes().map(bearer), [who]);
+    });
+
+    if (a.sends) await test(`${action}: ${who} signs in while it waits, so it ends there and their account is untouched`, async () => {
+      for (const reply of ["ok", "refused", "offline"]) {
+        const t = await novaOn(action);
+        await t.open();
+        await tap(action);
+        await t.send(who)();
+        t.held(who);
+        const sent = changes();
+        assert.deepEqual(sent.map(bearer), ["Nova"]);
+        if (reply === "ok") sent[0].ok({ user: { callsign: "Renamed", country: "DE" } });
+        else if (reply === "refused") sent[0].ok({ error: "refused" }, 409);
+        else sent[0].fail();
+        await flush();
+        t.held(who);
+        assert.equal(t.seen.next, 0);
+        if (reply !== "ok" && action !== "Sign out") {
+          // the pilot who pressed is told, then the next press only leaves
+          assert.match(t.error()!, reply === "refused" ? /^refused$/ : /can't reach/);
+          await tap(action);
+          assert.deepEqual([changes().length, t.seen.asked], [1, action === "Delete account" ? 1 : 0]);
+        }
+        left(t.seen);
+        t.held(who);
+        assert.deepEqual(t.changed, [], "nothing is announced for a pilot who is gone");
+      }
+    });
+  }
+}
+
+await test("delete: saying no deletes nothing, also if another pilot is in by the time the question closes", async () => {
+  const no = await novaOn("Delete account");
+  no.seen.answer = false;
+  await no.open();
+  await tap("Delete account");
+  assert.deepEqual([changes().length, no.seen.asked, no.ui.isOpen], [0, 1, true]);
+
+  const t = await novaOn("Delete account");
+  await t.open();
+  g.window.confirm = () => {
+    t.api.setSession("Bravo", BRAVO.user);
+    return true;
+  };
+  await tap("Delete account");
+  assert.deepEqual([changes().length, t.seen.menu, store.get(HELD)], [0, 1, "Bravo"]);
+});
+
+await test("profile: a press left over after Sign out only leaves, and a wait that ends signed out stops", async () => {
+  const t = await novaOn("Save");
+  await t.open();
+  await tap("Save");
+  await tap("Sign out");
+  changes()[0].ok({ user: { callsign: "Renamed", country: "DE" } });
+  await flush();
+  assert.deepEqual([t.api.user, store.has(HELD), t.seen.menu], [null, false, 1]);
+  const again = await novaOn("Save");
+  await again.open();
+  await tap("Sign out");
+  await tap("Delete account");
+  assert.deepEqual([changes().map((r) => r.method), again.seen.asked, again.seen.menu], [["POST"], 0, 1]);
+});
+
+await test("secure your account: signing in as somebody else from it still goes on, for them", async () => {
+  const t = await novaOn("Save password & continue");
+  await t.open();
+  const other = body.querySelector("button.legacy-auth-link")!;
+  other.on.click[0]({});
+  await flush();
+  await t.answer(await t.choose("password", "Bravo"), "Bravo");
+  await t.profile("Bravo");
+  assert.deepEqual([t.seen.next, t.api.user.callsign], [1, "Bravo"]);
+});
+
+for (const v2 of [false, true]) {
+  await test(`${v2 ? "result v2" : "old layout"}: the country step never hands the guest's score to a pilot who came after it`, async () => {
+    for (const press of ["Skip", "Confirm"]) for (const when of ["before", "during"]) {
+      if (press === "Skip" && when === "during") continue;
+      const t = twoChoices(v2);
+      await t.toLogin();
+      await t.answer(await t.choose("google", "Bravo"), "Bravo", "ok", true);
+      await t.profile("Bravo");
+      assert.match(body.text(), /WHERE DO YOU FLY FROM/);
+      const alpha = async (): Promise<void> => {
+        await t.answer(await t.choose("google", "Alpha"), "Alpha"); // a second popup of the same form
+        await t.profile("Alpha");
+      };
+      if (when === "before") await alpha();
+      await tap(press);
+      if (when === "during") {
+        await alpha();
+        changes()[0].ok({ user: BRAVO.user });
+        await flush();
+      }
+      assert.deepEqual([changes().length, scores().length, t.ui.isOpen, t.active()], [when === "during" ? 1 : 0, 0, false, ["Alpha", "Alpha"]], `${press}, ${when}`);
+    }
+  });
+}
+
+// --- the same form sent more than once ---
+
+/** Press the form again as it stands. */
+const pressAgain = async (): Promise<void> => {
+  body.querySelector("button.primary")!.on.click[0]({});
+  await flush();
+};
+const entries = (): Req[] => reqs.filter((r) => /\/auth\/(login|register|google)$/.test(r.url));
+
+for (const v2 of [false, true]) for (const how of ["password", "register", "google"] as How[]) {
+  await test(`${v2 ? "result v2" : "old layout"}: ${how} sent again before its reply or its profile is one request and one score`, async () => {
+    const t = twoChoices(v2);
+    await t.toLogin();
+    const again = async (): Promise<void> => {
+      if (how === "google") {
+        t.popups.at(-1)!({ credential: "Bravo" });
+        await flush();
+      } else for (let i = 0; i < 2; i++) await pressAgain();
+    };
+    const first = await t.choose(how, "Bravo");
+    await again();
+    assert.ok(![...store.values()].includes("x"), "no password is stored");
+    await t.answer(first, "Bravo");
+    await again();
+    assert.deepEqual([entries().length, accounts().length, scores().length, t.error()], [1, 1, 0, ""]);
+    await t.profile("Bravo");
+    assert.deepEqual([entries().length, scores().map(bearer), t.active(), t.changed], [1, ["Bravo"], ["Bravo", "Bravo"], ["Bravo"]]);
+  });
+
+  await test(`${v2 ? "result v2" : "old layout"}: ${how} can be sent again after a failure`, async () => {
+    for (const outcome of ["refused", "offline"] as const) {
+      const t = twoChoices(v2);
+      await t.toLogin();
+      await t.answer(await t.choose(how, "Bravo"), "Bravo", outcome);
+      assert.notEqual(t.error(), "");
+      if (how === "google") t.popups.at(-1)!({ credential: "Bravo" });
+      else await pressAgain();
+      await flush();
+      assert.deepEqual([entries().length, t.error()], [2, ""]);
+      await t.answer(entries()[1], "Bravo");
+      await t.profile("Bravo");
+      assert.deepEqual([scores().map(bearer), t.active()], [["Bravo"], ["Bravo", "Bravo"]]);
+    }
+  });
+}
+
+await test("one form: a changed callsign, password, country or mode is a new choice, also back to the first one", async () => {
+  for (const loading of [false, true]) {
+    const t = twoChoices();
+    let went = 0;
+    t.ui.showAuth(() => went++);
+    await t.answer(await t.choose("register", "Alpha"), "Alpha", loading ? "ok" : "offline");
+    if (!loading) await t.choose("register", "Alpha");
+    const n = entries().length;
+    const [callsign, password] = body.all().filter((e) => e.tag === "input");
+    const country = body.all().find((e) => e.tag === "select")!;
+    country.value = "FR";
+    await pressAgain();
+    assert.deepEqual([entries().length, entries().at(-1)!.body.country], [n + 1, "FR"]);
+    password.value = "y";
+    await pressAgain();
+    callsign.value = "Nova";
+    await pressAgain();
+    await pressAgain();
+    assert.deepEqual(entries().slice(n + 1).map((r) => [r.body.callsign, r.body.password]), [["Alpha", "y"], ["Nova", "y"]]);
+    callsign.value = "Alpha";
+    await pressAgain(); // Alpha again after Nova is the latest choice, not a second tap
+    assert.equal(entries().length, n + 4);
+    const last = await t.choose("password", "Alpha");
+    assert.equal(entries().length, n + 5);
+    for (const r of entries().slice(n, -1)) await t.answer(r, "Nova", "refused");
+    assert.deepEqual([t.error(), went], ["", 0]);
+    await t.answer(last, "Alpha");
+    await t.profile("Alpha");
+    assert.deepEqual([went, t.active()], [1, ["Alpha", "Alpha"]]);
+  }
+});
+
+await test("one form: the same press counts again once another choice was made elsewhere on the page", async () => {
+  const t = twoChoices();
+  t.ui.showAuth(noop);
+  const first = await t.choose("password", "Bravo");
+  void t.api.logout();
+  await pressAgain();
+  assert.equal(entries().length, 2);
+  await t.answer(first, "Alpha");
+  assert.deepEqual(t.active(), [undefined, undefined]);
+  await t.answer(entries()[1], "Bravo");
+  await t.profile("Bravo");
+  assert.deepEqual(t.active(), ["Bravo", "Bravo"]);
+});
+
+// --- an older guest whose secret the startup load asks for ---
+
+/** Nova, a guest from before secrets, at startup with the repair sent. */
+async function repairing() {
+  const t = twoChoices();
+  store.set(HELD, "Nova");
+  const api = (t.env.api = t.ui.api = new Api());
+  const started = api.init();
+  reqs.at(-1)!.ok({ googleClientId: "" });
+  await flush();
+  reqs.at(-1)!.ok(PILOTS.Nova);
+  await flush();
+  const repair = guests()[0];
+  assert.equal(bearer(repair), "Nova");
+  const reply = async (over: object = {}): Promise<void> => {
+    repair.ok({ token: "repaired", user: PILOTS.Nova.user, existing: true, guestSecret: "only", ...over });
+    await flush();
+    accounts().filter((r) => bearer(r) === "repaired").at(-1)?.ok(PILOTS.Nova);
+    await started;
+  };
+  return { ...t, api, reply };
+}
+
+await test("guest repair: after sign-out it signs nobody in, but keeps the only way back", async () => {
+  const t = await repairing();
+  void t.api.logout();
+  await t.reply();
+  assert.deepEqual([t.api.user, t.api.holdsSession, store.has(HELD), store.get(SECRET)], [null, false, false, "only"]);
+  const back = t.api.guestSignup("Nova", "CA");
+  assert.equal(reqs.at(-1)!.body.guestSecret, "only");
+  reqs.at(-1)!.ok({ token: "back", user: PILOTS.Nova.user, existing: true });
+  await flush();
+  accounts().at(-1)!.ok(PILOTS.Nova);
+  assert.equal(await back, true);
+});
+
+await test("guest repair: a late one never replaces a newer guest's secret, nor the pilot signed in since", async () => {
+  const t = await repairing();
+  void t.api.logout();
+  const signup = t.api.guestSignup("Alpha", "CA");
+  guests().at(-1)!.ok({ token: "Alpha", user: ALPHA.user, guestSecret: "newer" });
+  await flush();
+  accounts().at(-1)!.ok({ ...ALPHA, guest: true });
+  await signup;
+  await t.reply();
+  assert.deepEqual([t.api.user.callsign, store.get(HELD), store.get(SECRET)], ["Alpha", "Alpha", "newer"]);
+
+  const u = await repairing();
+  const login = u.api.login("Bravo", "x");
+  reqs.at(-1)!.ok({ token: "Bravo", user: BRAVO.user });
+  await flush();
+  accounts().at(-1)!.ok(BRAVO);
+  await login;
+  await u.reply();
+  assert.deepEqual([u.api.user.callsign, store.get(HELD), store.get(SECRET), u.api.isGuest], ["Bravo", "Bravo", "only", false]);
+});
+
+await test("guest repair: nothing is kept for a deleted guest, nor for an account it was not asked for", async () => {
+  const t = await repairing();
+  const gone = t.api.deleteAccount();
+  reqs.at(-1)!.ok({});
+  await gone;
+  await t.reply();
+  assert.deepEqual([t.api.user, store.has(HELD), store.has(SECRET)], [null, false, false]);
+
+  for (const out of [false, true]) {
+    const u = await repairing();
+    if (out) void u.api.logout();
+    await u.reply({ existing: false }); // renamed meanwhile: the server made a new guest under the old name
+    assert.deepEqual([store.get(HELD), store.has(SECRET)], [out ? undefined : "Nova", false]);
+  }
+});
+
+await test("guest repair: the profile open meanwhile is still the same pilot's", async () => {
+  for (const when of ["before", "during"]) {
+    const t = await repairing();
+    t.ui.showProfile();
+    await flush();
+    if (when === "before") await t.reply();
+    body.all().find((e) => e.tag === "input")!.value = "Supernova";
+    await tap("Save");
+    if (when === "during") await t.reply();
+    assert.deepEqual(changes().map(bearer), [when === "before" ? "repaired" : "Nova"]);
+    changes()[0].ok({ user: { callsign: "Supernova", country: "CA" } });
+    await flush();
+    assert.deepEqual([t.api.user.callsign, t.ui.isOpen, store.get(SECRET), t.changed], ["Supernova", false, "only", ["Supernova"]]);
+  }
 });
 
 if (!process.exitCode) console.log("\nAll result-board checks passed.");

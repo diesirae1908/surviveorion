@@ -9,6 +9,7 @@ import {
   type FriendRequest,
   type LeaderboardEntry,
   type PlayerProfile,
+  sameSignIn,
 } from "./api";
 import { BADGES, TIER_LABEL, type BadgeProgressStats } from "./badges";
 import { GAME_MODES, GAME_MODE_LABEL, type GameMode } from "./config";
@@ -68,6 +69,8 @@ type Google = {
 interface AuthForm {
   error: HTMLElement;
   choice: object;
+  /** What was last sent, in memory and only until its answer, to tell a second tap from a new choice. */
+  sent?: string[];
 }
 
 export class CommunityUi {
@@ -311,17 +314,51 @@ export class CommunityUi {
    * made here because another form can be sent between the Api's answer and this one. With a newer choice
    * waiting, the pilot is kept but nothing goes on for them, and their error is not shown. Once their session
    * has been replaced, nothing at all is done for them.
+   *
+   * `sent` is what the press sends. The same again, while it is still the latest choice and not over yet, is a
+   * second tap and sends nothing: a second registration would be refused as taken and would drop the first.
    */
-  private signInFrom<T>(form: AuthForm, start: () => Promise<T>, next: (r: T) => void): void {
+  private signInFrom<T>(form: AuthForm, sent: string[], start: () => Promise<T>, next: (r: T) => void): void {
+    const before = form.sent;
+    if (before && this.api.choosing && form.choice === this.api.choice && sent.every((v, i) => v === before[i])) return;
     let choice: object;
     void this.guard(form.error, async () => {
       const reply = start();
       choice = form.choice = this.api.choice;
-      const r = await reply;
+      form.sent = sent;
+      const r = await reply.finally(() => {
+        if (form.sent === sent) form.sent = undefined;
+      });
       if (this.api.signIn.choice !== choice) return;
       this.onAuthChange();
       if (this.api.choice === choice && this.stillUp(form.error)) next(r);
     }, () => this.api.choice === choice);
+  }
+
+  /**
+   * An account screen acts only for the sign-in it was opened with. Another pilot can take its place behind
+   * the screen, also one with the same callsign. From then on a press changes nothing and leaves the screen,
+   * and so does the answer to an earlier press.
+   */
+  private accountScreen(error: HTMLElement, leave: () => void) {
+    const { signIn } = this.api;
+    const mine = (): boolean => sameSignIn(this.api.signIn, signIn);
+    const exit = (): void => {
+      if (this.stillUp(error)) leave();
+    };
+    const press = (fn: () => void): void => (mine() ? fn() : exit());
+    return {
+      press,
+      /** `ends`: the work signs the pilot out, so `next` also runs when nobody is signed in after it. */
+      act: (work: () => Promise<void>, next: () => void, ends = false): void =>
+        press(() => {
+          void this.guard(error, async () => {
+            await work();
+            if (mine() || (ends && !this.api.holdsSession)) next();
+            else exit();
+          });
+        }),
+    };
   }
 
   /** `onBack`: where Back goes on the web form (default: the menu). */
@@ -400,11 +437,13 @@ export class CommunityUi {
 
       form.appendChild(
         this.button(mode === "login" ? "Sign in" : "Create pilot", true, () => {
+          const from = country?.value ?? "";
           this.signInFrom(
             auth,
+            [mode, callsign.value, password.value, from],
             () => mode === "login"
               ? this.api.login(callsign.value, password.value)
-              : this.api.register(callsign.value, password.value, country?.value ?? ""),
+              : this.api.register(callsign.value, password.value, from),
             onDone,
           );
         }),
@@ -430,6 +469,7 @@ export class CommunityUi {
   showRecoverableUpgrade(onDone: () => void, onBack: () => void): void {
     if (this.nativeAccountRoute?.("pilot", onDone)) return;
     const { screen, body, error } = this.screen("SECURE YOUR ACCOUNT", onBack);
+    const account = this.accountScreen(error, onBack);
     const callsign = this.api.user?.callsign ?? "your pilot";
     body.appendChild(
       this.el(
@@ -442,12 +482,10 @@ export class CommunityUi {
     body.appendChild(password);
     body.appendChild(
       this.button("Save password & continue", true, () => {
-        const { signIn } = this.api;
-        void this.guard(error, async () => {
-          await this.api.updateProfile({ password: password.value });
+        // onDone starts a checkout: never for a pilot whose sign-in arrived meanwhile
+        account.act(() => this.api.updateProfile({ password: password.value }), () => {
           this.onAuthChange();
-          // onDone starts a checkout: never for a pilot whose sign-in arrived meanwhile
-          if (signIn === this.api.signIn && this.stillUp(error)) onDone();
+          if (this.stillUp(error)) onDone();
         });
       }),
     );
@@ -495,6 +533,7 @@ export class CommunityUi {
         if (!this.stillUp(auth.error) && auth.choice !== this.api.choice) return;
         this.signInFrom(
           auth,
+          ["google", resp.credential],
           () => this.api.googleSignIn(resp.credential, guessCountry()),
           // Google gives us no reliable location: confirm country for new pilots
           (isNew) => (isNew ? this.showConfirmCountry(onDone) : onDone()),
@@ -509,9 +548,13 @@ export class CommunityUi {
     });
   }
 
-  /** Post-signup step: confirm the guessed country (all-cases geo). */
+  /**
+   * Post-signup step: confirm the guessed country (all-cases geo). It has no Back, so once another pilot is
+   * signed in both buttons go to the menu. `onDone` can file a guest's score, and that was for this pilot.
+   */
   showConfirmCountry(onDone: () => void): void {
     const { screen, body, error } = this.screen("WHERE DO YOU FLY FROM?", null);
+    const account = this.accountScreen(error, this.onBack);
     body.appendChild(
       this.el("div", "field-hint", "Your country places you in its country leaderboard. You can change it anytime."),
     );
@@ -519,14 +562,13 @@ export class CommunityUi {
     body.appendChild(select);
     body.appendChild(
       this.button("Confirm", true, () => {
-        void this.guard(error, async () => {
-          await this.api.updateProfile({ country: select.value });
+        account.act(() => this.api.updateProfile({ country: select.value }), () => {
           this.onAuthChange();
           if (this.stillUp(error)) onDone();
         });
       }),
     );
-    const skip = this.button("Skip", false, onDone);
+    const skip = this.button("Skip", false, () => account.press(onDone));
     skip.classList.add("small-btn");
     screen.appendChild(skip);
   }
@@ -536,6 +578,11 @@ export class CommunityUi {
     const user = this.api.user;
     if (!user) return this.showAuth(() => this.onBack());
     const { screen, body, error } = this.screen("PILOT PROFILE");
+    const account = this.accountScreen(error, this.onBack);
+    const done = (): void => {
+      this.onAuthChange();
+      if (this.stillUp(error)) this.onBack();
+    };
 
     const callsign = this.input("Callsign");
     callsign.value = user.callsign;
@@ -543,11 +590,7 @@ export class CommunityUi {
     body.append(callsign, select);
     body.appendChild(
       this.button("Save", true, () => {
-        void this.guard(error, async () => {
-          await this.api.updateProfile({ callsign: callsign.value, country: select.value });
-          this.onAuthChange();
-          if (this.stillUp(error)) this.onBack();
-        });
+        account.act(() => this.api.updateProfile({ callsign: callsign.value, country: select.value }), done);
       }),
     );
 
@@ -582,8 +625,7 @@ export class CommunityUi {
       panel.appendChild(password);
       panel.appendChild(
         this.button("Set password", false, () => {
-          void this.guard(error, async () => {
-            await this.api.updateProfile({ password: password.value });
+          account.act(() => this.api.updateProfile({ password: password.value }), () => {
             panel.replaceChildren(
               this.el("div", "field-hint", "Password set. You can sign in anywhere now."),
             );
@@ -608,10 +650,7 @@ export class CommunityUi {
     } else {
       body.appendChild(
         this.button("Sign out", false, () => {
-          void this.api.logout().then(() => {
-            this.onAuthChange();
-            if (this.stillUp(error)) this.onBack();
-          });
+          account.act(() => this.api.logout(), done, true);
         }),
       );
     }
@@ -630,11 +669,9 @@ export class CommunityUi {
     );
     danger.appendChild(
       this.button("Delete account", false, () => {
-        if (!window.confirm("Delete this pilot and every score on it? This cannot be undone.")) return;
-        void this.guard(error, async () => {
-          await this.api.deleteAccount();
-          this.onAuthChange();
-          if (this.stillUp(error)) this.onBack();
+        account.press(() => {
+          if (!window.confirm("Delete this pilot and every score on it? This cannot be undone.")) return;
+          account.act(() => this.api.deleteAccount(), done, true);
         });
       }),
     );

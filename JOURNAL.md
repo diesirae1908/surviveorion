@@ -4,6 +4,30 @@ Newest first. Every substantive change gets a dated entry here (what changed,
 why, commit hash, follow-ups), committed together with the work. See
 `AGENTS.md` -> "Recording your work".
 
+## 2026-12-19 PT | An account screen acts only for the pilot it was opened for
+
+Follow-up to the entry below. Sam's forms probe: a late sign-in could replace the pilot behind an open profile, and the old screen then saved, signed out or deleted the new one (14 of 14 cases, also with a reused callsign). Its repeat probe: a second tap on Create pilot was refused as taken and dropped the first (4 of 6). Replies are modeled; nothing says how often it happens.
+
+- The profile (Save, Set password, Sign out, Delete), the country step (Confirm, Skip) and the password step before Gold keep the sign-in they were opened with. Once another is in, a press sends nothing, asks nothing and leaves: to the menu, or back to the paywall from the password step. Checked before the press, before and after the delete question, and after the wait.
+- A request already sent goes out for the pilot who pressed. If another is in when it succeeds, nothing goes on and the screen is left. If it fails, the error stays on that screen, and the next press leaves.
+- The country step has no Back, so both its buttons leave. It never files the guest's score for the pilot who came after it.
+- The same login, new pilot or Google credential sent again from one form is ignored until its reply and profile are in (`Api.choosing`). Any change in callsign, password, country or mode is a new choice, and so is a retry after a failure or after another choice on the page. What was typed is compared in memory and dropped with the answer.
+- The startup repair of an older guest's secret (`SignIn.renews`) is still the same pilot, so an open profile keeps working. If it ends after sign-out it signs nobody in, but the secret is kept when the device has none. Not for a deleted guest, and a repair answered with a new account (the guest was renamed meanwhile) is refused.
+
+No new text, stored data, request, switch, scoring, cap, auth, server or Swift change. `scores.safeRetry` stays off.
+
+Checks: `test:result-board` has the real screens and Api over a stand-in `fetch`, before the press and during the wait. Expectations that changed: none. Its stand-in DOM gained `replaceChildren`.
+
+Known limits:
+- Simulated screens, replies and accounts. Not tried in a browser or on a phone.
+- A guest's unsaved score is left behind when the country step is left for the menu.
+- A registration whose reply is lost, or one sent again from a form closed and opened again, can still be told the name is taken. The account exists: its pilot can sign in to it.
+- A sign-in that hangs without failing ignores the same press until the browser gives up on it. Changing a field, or Back and the form again, sends a new one.
+- The trail picker on the pilot dossier (`main.ts`), wingmates and arenas do not check the pilot yet.
+- If the guest is deleted while the repair is out, the server can make a new empty guest under that name.
+
+Local QA only. Find this commit with `git log -1 --format=%h --grep="Keep account screens on the pilot they were opened for"`.
+
 ## 2026-12-19 PT | The latest sign-in on a page wins, and gets the guest's score
 
 Sam's order probe: a guest who submitted Alpha, then Bravo, could have the score and the attempt filed under Alpha (6 of 20 cases), or be switched back to Alpha after Bravo had saved (4 of 20). The reply orders are modeled; nothing says how often it happens.
