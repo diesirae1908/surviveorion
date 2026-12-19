@@ -40,6 +40,8 @@ enum PreferencesStore {
         /// Pilot this count belongs to (written by the web). Dropping it here made the next
         /// page load treat another pilot's attempts as this pilot's own.
         var owner: String?
+        /// That pilot's account creation time (ms), also written by the web.
+        var ownerSince: Double?
         struct Best: Codable {
             var score: Int
             var time: Double

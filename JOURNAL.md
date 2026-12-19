@@ -4,6 +4,16 @@ Newest first. Every substantive change gets a dated entry here (what changed,
 why, commit hash, follow-ups), committed together with the work. See
 `AGENTS.md` -> "Recording your work".
 
+## 2026-12-19 PT | Keep today's attempts with the pilot when a callsign changes hands
+
+A pilot posted 12,000, spent two more attempts locally and renamed elsewhere. The next pilot using that name posted 7,000. The server counted two submissions under the name, but the device showed three attempts used and a best of 12,000. The device now shows two used and 7,000. The original pilot keeps the two local attempts when returning under the new name on the same device before another account replaces the record.
+
+Web and native Home compare the account creation time already supplied by `/api/me` when both values are available. The local record keeps it for the current day and the most recent previous day to check a late rank. Older records still fall back to callsign and can show the previous pilot's count until reset. There is one local day record. Switching accounts can still lose attempts never filed on the server.
+
+Integration testing showed a late profile response could change the name after a second sign-in or sign-out. Both clients check the session before applying the response. No new collection, server changes or adjustment to the callsign limit. No switch is needed for a correction to the displayed account.
+
+Run `npm run test:day-owner`, the archive and native practice tests, and the full suite. The simulator and iPhone still need an Xcode build and account-switch check. See `git log` for the commit.
+
 ## 2026-12-19 PT | Count replies to expired invitations and restore verified opponents
 
 Review of `5e144dd` found two gaps. A ranked flight now remembers an expired invitation for the reply counter. Its old score never becomes a pace target or a comparison. A guest save or sign-in can briefly look like the sender when two displayed names match. Keep the result line and reply button hidden during that check, even after the three second hold ends. Reveal both only when the server confirms another pilot.

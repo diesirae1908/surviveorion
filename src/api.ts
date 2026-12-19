@@ -208,7 +208,7 @@ const GUEST_SECRET_KEY = "orion.guestSecret";
 export class Api {
   private token: string | null = localStorage.getItem(TOKEN_KEY);
   user: UserInfo | null = null;
-  /** Replaced each time a session token is taken. Compare by identity only: it holds no data, and a callsign can change hands. */
+  /** Replaced on sign-in and sign-out. Compare by identity only. A callsign can change hands. */
   signIn: object = {};
   googleClientId = "";
   /** Incoming friend requests awaiting an answer (menu badge). */
@@ -290,8 +290,9 @@ export class Api {
   /** Server-reported today's Daily attempts & best (cross-device sync from GET /api/me). */
   dailyToday: DailyTodayInfo | null = null;
 
-  /** Load server config + restore the saved session if still valid. */
+  /** Apply account fields after the caller checks that the sign-in is still current. */
   private applyMeFields(me: {
+    joinedAt?: number;
     clipInbox?: boolean;
     tier?: "free" | "premium" | "admin";
     premiumActive?: boolean;
@@ -319,7 +320,7 @@ export class Api {
     if (me.dailyToday && typeof me.dailyToday.date === "string") {
       this.dailyToday = me.dailyToday;
       try {
-        syncDailyAttemptsFromServer(me.dailyToday, this.user?.callsign);
+        syncDailyAttemptsFromServer(me.dailyToday, this.user?.callsign, me.joinedAt);
       } catch {
         // private mode / storage unavailable
       }
@@ -380,6 +381,7 @@ export class Api {
       return; // server offline — community features hidden
     }
     if (this.token) {
+      const signIn = this.signIn;
       try {
         const me = await this.request<{
           user: UserInfo;
@@ -394,6 +396,7 @@ export class Api {
           stripeCustomer?: boolean;
           stripeBilling?: boolean;
         }>("GET", "/api/me");
+        if (signIn !== this.signIn) return;
         this.user = me.user;
         this.pendingFriends = me.pendingFriends ?? 0;
         this.hasPassword = me.hasPassword ?? true;
@@ -408,7 +411,8 @@ export class Api {
           }
         }
       } catch (e) {
-        if (e instanceof ApiError && e.status === 401) {
+        if (signIn === this.signIn && e instanceof ApiError && e.status === 401) {
+          this.signIn = {};
           this.token = null;
           localStorage.removeItem(TOKEN_KEY);
         }
@@ -488,6 +492,7 @@ export class Api {
   }
 
   private clearLocalSession(): void {
+    this.signIn = {};
     this.token = null;
     this.user = null;
     this.clipInbox = false;
@@ -518,6 +523,7 @@ export class Api {
   /** Re-fetch GET /api/me (after Stripe checkout return, etc.). */
   async refreshAccount(): Promise<void> {
     if (!this.token) return;
+    const signIn = this.signIn;
     try {
       const me = await this.request<{
         user: UserInfo;
@@ -532,6 +538,7 @@ export class Api {
         stripeCustomer?: boolean;
         stripeBilling?: boolean;
       }>("GET", "/api/me");
+      if (signIn !== this.signIn) return;
       this.user = me.user;
       this.pendingFriends = me.pendingFriends ?? 0;
       this.hasPassword = me.hasPassword ?? true;
@@ -572,6 +579,7 @@ export class Api {
       this.setMeOrders(null);
       return;
     }
+    const signIn = this.signIn;
     try {
       const me = await this.request<{
         clipInbox?: boolean;
@@ -581,9 +589,9 @@ export class Api {
         stripeCustomer?: boolean;
         stripeBilling?: boolean;
       }>("GET", "/api/me");
-      this.applyMeFields(me);
+      if (signIn === this.signIn) this.applyMeFields(me);
     } catch {
-      this.clipInbox = false;
+      if (signIn === this.signIn) this.clipInbox = false;
     }
   }
 

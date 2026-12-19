@@ -137,6 +137,7 @@ import {
   markFirstFlightDone,
   recordDailyResult,
   refundDailyAttempt,
+  sameDailyOwner,
   shouldStartFirstFlight,
   useDailyAttempt,
   DAILY_FREE_DEATH_SECONDS,
@@ -146,6 +147,7 @@ import {
   formatKeyCode,
   type BooleanSetting,
   type DailyDayLog,
+  type DailyOwner,
   type KeyBindings,
 } from "./save";
 import {
@@ -1046,7 +1048,7 @@ interface FinishedRun {
   maxMultiplier: number;
   attempt: number;
   /** Local pilot and best at submission, after any guest signup sync. */
-  dayOwner: string | undefined;
+  dayOwner: DailyOwner;
   dayBest: number;
   share: RunShare | null;
 }
@@ -2731,7 +2733,7 @@ function showGameOverUi(): void {
     time: world.time,
     maxMultiplier: world.maxMultiplier,
     attempt: runAttempt,
-    dayOwner: countsToday ? loadDailyDay(runPatrolDate).owner : undefined,
+    dayOwner: countsToday ? loadDailyDay(runPatrolDate) : {},
     dayBest: countsToday ? (loadDailyDay(runPatrolDate).best?.score ?? 0) : 0,
     share: runShare,
   };
@@ -2853,7 +2855,7 @@ function renderRankResult(r: SubmitResult, run: FinishedRun): void {
     // A late rank is stored only while it still describes its own day's best: no
     // better run recorded since.
     const local = loadDailyDay(run.day);
-    if (run === latestDailyResult && run.day === local.date && run.dayOwner === local.owner &&
+    if (run === latestDailyResult && run.day === local.date && sameDailyOwner(run.dayOwner, local) &&
         (local.best?.score ?? 0) === run.dayBest) {
       recordDailyResult({
         score: run.score,
@@ -2978,7 +2980,7 @@ function submitRun(finished: FinishedRun): void {
             // that snapshot so a successful save can restore this run or rank a higher best.
             if (finished.countsToday && finished === latestDailyResult && finished.day === patrolDateStr()) {
               const local = loadDailyAttempts();
-              finished.dayOwner = local.owner;
+              finished.dayOwner = local;
               finished.dayBest = local.best?.score ?? 0;
             }
           } catch (e) {

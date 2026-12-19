@@ -224,14 +224,35 @@ export interface DailyBestResult {
   attempt: number;
 }
 
-export interface DailyAttempts {
+/** The account a day record belongs to. Local only. */
+export interface DailyOwner {
+  /** Lowercased callsign of the signed-in account owning this day's local counter. */
+  owner?: string;
+  /** That account's creation time (`joinedAt` from /api/me). A callsign can change hands, this cannot. */
+  ownerSince?: number;
+}
+
+export interface DailyAttempts extends DailyOwner {
   /** UTC date (YYYY-MM-DD) these attempts belong to. */
   date: string;
   used: number;
   /** Best-scoring attempt of the day; medals are best-of-day on this SCORE. */
   best: DailyBestResult | null;
-  /** Lowercased callsign of the signed-in account owning this day's local counter. */
-  owner?: string;
+}
+
+const accountTime = (v: unknown): number | undefined =>
+  typeof v === "number" && Number.isFinite(v) && v > 0 ? v : undefined;
+
+/** The owner fields of a stored record, left out when missing or malformed. */
+function storedOwner(v: DailyOwner | undefined): DailyOwner {
+  const owner = typeof v?.owner === "string" && v.owner.length > 0 ? v.owner : undefined;
+  return { owner, ownerSince: owner ? accountTime(v?.ownerSince) : undefined };
+}
+
+/** Same account? Creation times decide when both are known, else the callsigns (records from older bundles). */
+export function sameDailyOwner(a: DailyOwner, b: DailyOwner): boolean {
+  if (a.ownerSince !== undefined && b.ownerSince !== undefined) return a.ownerSince === b.ownerSince;
+  return a.owner === b.owner;
 }
 
 /** Same Pacific day boundary as the Daily Patrol seed in main.ts. */
@@ -259,11 +280,10 @@ export function utcDateString(date = new Date()): string {
 
 const DAILY_HISTORY_MAX_DAYS = 120;
 
-/** One patrol day's local Daily Patrol record, archived once that day is over. */
-export interface DailyDayLog {
+/** One patrol day's local Daily Patrol record, archived once that day is over.
+ * Only the newest one keeps its owner fields, to check a pending rank. */
+export interface DailyDayLog extends DailyOwner {
   date: string;
-  /** Only the newest archived day needs its local owner to check a pending rank. */
-  owner?: string;
   /** Attempts spent that day, whether or not any of them finished. */
   attemptsUsed: number;
   /** Best completed result that day, if any run actually finished. */
@@ -298,10 +318,13 @@ export function loadDailyHistory(): DailyDayLog[] {
  * the log capped to the most recent DAILY_HISTORY_MAX_DAYS entries. */
 function archiveDailyDay(entry: DailyAttempts): void {
   const list = loadDailyHistoryRaw().filter((d) => d.date !== entry.date);
-  list.push({ date: entry.date, attemptsUsed: entry.used, best: entry.best, owner: entry.owner });
+  list.push({ date: entry.date, attemptsUsed: entry.used, best: entry.best, ...storedOwner(entry) });
   list.sort((a, b) => (a.date < b.date ? 1 : -1));
-  // Never accumulate a history of callsigns on shared devices.
-  for (let i = 1; i < list.length; i++) delete list[i].owner;
+  // Never accumulate a history of owners on shared devices.
+  for (let i = 1; i < list.length; i++) {
+    delete list[i].owner;
+    delete list[i].ownerSince;
+  }
   localStorage.setItem(DAILY_HISTORY_KEY, JSON.stringify(list.slice(0, DAILY_HISTORY_MAX_DAYS)));
 }
 
@@ -319,7 +342,7 @@ export function loadDailyAttempts(): DailyAttempts {
           date: parsed.date,
           used: Math.max(0, Math.floor(parsed.used)),
           best: parsed.best ?? null,
-          owner: typeof parsed.owner === "string" && parsed.owner.length > 0 ? parsed.owner : undefined,
+          ...storedOwner(parsed),
         });
       }
       return fresh;
@@ -328,7 +351,7 @@ export function loadDailyAttempts(): DailyAttempts {
       date: fresh.date,
       used: Math.max(0, Math.floor(parsed.used)),
       best: parsed.best ?? null,
-      owner: typeof parsed.owner === "string" && parsed.owner.length > 0 ? parsed.owner : undefined,
+      ...storedOwner(parsed),
     };
   } catch {
     return fresh;
@@ -343,7 +366,7 @@ export function loadDailyDay(date: string): DailyAttempts {
   const today = loadDailyAttempts(); // also archives a day that just ended
   if (today.date === date) return today;
   const past = loadDailyHistoryRaw().find((d) => d.date === date);
-  return { date, used: past?.attemptsUsed ?? 0, best: past?.best ?? null, owner: past?.owner };
+  return { date, used: past?.attemptsUsed ?? 0, best: past?.best ?? null, ...storedOwner(past) };
 }
 
 function saveDailyDay(state: DailyAttempts): void {
@@ -375,7 +398,7 @@ export function dailyAttemptsLeft(maxAttempts = DAILY_MAX_ATTEMPTS): number {
  * Fold server-reported today attempts & best (from GET /api/me `dailyToday`)
  * into localStorage so cross-device play (desktop -> phone) never shows stale
  * attempts remaining. Uses Math.max(localUsed, serverUsed) and keeps the
- * higher daily best.
+ * higher daily best. `accountCreatedAt` is `joinedAt` from the same answer.
  */
 export function syncDailyAttemptsFromServer(
   server: {
@@ -384,6 +407,7 @@ export function syncDailyAttemptsFromServer(
     best: number;
   },
   ownerCallsign?: string | null,
+  accountCreatedAt?: number | null,
 ): DailyAttempts {
   const state = loadDailyAttempts();
   if (!server || server.date !== state.date) return state;
@@ -393,11 +417,12 @@ export function syncDailyAttemptsFromServer(
     typeof ownerCallsign === "string" && ownerCallsign.trim().length > 0
       ? ownerCallsign.trim().toLowerCase()
       : undefined;
+  const ownerSince = normOwner ? accountTime(accountCreatedAt) : undefined;
 
   // Switching to a different signed-in account on the same device: overwrite
   // with the new account's server state so Account A's attempts/best never
   // lock out Account B or unlock unranked early.
-  if (state.owner && normOwner && state.owner !== normOwner) {
+  if (state.owner && normOwner && !sameDailyOwner(state, { owner: normOwner, ownerSince })) {
     const next: DailyAttempts = {
       date: state.date,
       used: serverUsed,
@@ -412,6 +437,7 @@ export function syncDailyAttemptsFromServer(
             }
           : null,
       owner: normOwner,
+      ownerSince,
     };
     saveDailyAttempts(next);
     return next;
@@ -420,6 +446,10 @@ export function syncDailyAttemptsFromServer(
   let dirty = false;
   if (normOwner && state.owner !== normOwner) {
     state.owner = normOwner;
+    dirty = true;
+  }
+  if (ownerSince !== undefined && state.ownerSince !== ownerSince) {
+    state.ownerSince = ownerSince;
     dirty = true;
   }
   if (serverUsed > state.used) {

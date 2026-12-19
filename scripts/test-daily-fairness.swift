@@ -22,12 +22,31 @@ struct DailyFairnessTests {
         var date: String
         var gold: Bool
         var used: Int
+        /// Set = an owner case: print the attempts used instead of the offer.
+        var day: Day?
+        struct Day: Decodable {
+            var owner: String?
+            var ownerSince: Double?
+            var callsign: String?
+            var accountSince: Double?
+            var filed: Int
+        }
     }
 
     static func main() throws {
-        // Parity: cases on stdin, one offer per line on stdout.
+        // Parity: cases on stdin, one offer or count per line on stdout.
         let cases = try JSONDecoder().decode([Case].self, from: FileHandle.standardInput.readDataToEndOfFile())
-        for c in cases { print(DailyFairness.offer(c.rows, date: c.date, gold: c.gold, used: c.used).rawValue) }
+        for c in cases {
+            if let d = c.day {
+                print(DailyFairness.used(
+                    local: c.used, owner: d.owner, ownerSince: d.ownerSince,
+                    server: ServerDailyAttempts(date: c.date, used: d.filed),
+                    callsign: d.callsign, accountSince: d.accountSince, date: c.date
+                ))
+            } else {
+                print(DailyFairness.offer(c.rows, date: c.date, gold: c.gold, used: c.used).rawValue)
+            }
+        }
 
         let day = "2026-12-18"
         let overlay = #"{"versions":[{"id":1,"from":"2026-12-01","enabled":true,"params":{"entries":{"p":{"on":true}}}}]}"#
@@ -56,7 +75,9 @@ struct DailyFairnessTests {
                 && DailyFairness.offer(nil, date: day, gold: true, used: 3) == .ranked)
 
         func used(_ local: Int, _ owner: String?, _ server: ServerDailyAttempts?, _ pilot: String?) -> Int {
-            DailyFairness.used(local: local, owner: owner, server: server, callsign: pilot, date: day)
+            DailyFairness.used(
+                local: local, owner: owner, ownerSince: nil, server: server, callsign: pilot, accountSince: nil, date: day
+            )
         }
         let three = ServerDailyAttempts(date: day, used: 3)
         check("restored device: server count wins over an empty phone", used(0, nil, three, "Ace") == 3)
@@ -65,10 +86,12 @@ struct DailyFairnessTests {
         check("yesterday's server count is ignored", used(0, nil, ServerDailyAttempts(date: "2026-12-17", used: 3), "Ace") == 0)
         check("signed out: phone count", used(2, "ace", nil, nil) == 2)
 
-        let web = #"{"date":"2026-12-18","used":2,"best":{"score":9,"time":1.5,"maxMultiplier":2,"rank":null,"attempt":1},"owner":"ace"}"#
+        let web = #"{"date":"2026-12-18","used":2,"best":{"score":9,"time":1.5,"maxMultiplier":2,"rank":null,"attempt":1},"owner":"ace","ownerSince":1766000000001}"#
         let trip = try JSONDecoder().decode(PreferencesStore.DailyAttempts.self, from: Data(web.utf8))
         let back = String(decoding: try JSONEncoder().encode(trip), as: UTF8.self)
-        check("owner survives the native round trip", back.contains(#""owner":"ace""#))
+        check("owner survives the native round trip",
+              back.contains(#""owner":"ace""#) && back.contains(#""ownerSince":1766000000001"#)
+                && !back.contains("1766000000001."))
         let old = try JSONDecoder().decode(PreferencesStore.DailyAttempts.self, from: Data(#"{"date":"2026-12-18","used":1}"#.utf8))
         check("a count saved by an older app still reads", old.used == 1 && old.owner == nil)
 

@@ -90,6 +90,8 @@ final class AppModel: ObservableObject {
     @Published private(set) var fairnessRows: [DailyFairnessRow]?
     /// Today's count for the signed-in pilot, from `/api/me`.
     private var serverDaily: ServerDailyAttempts?
+    /// Account creation time (ms) from the same answer as `serverDaily`.
+    private var serverDailySince: Double?
 
     init() {
         PreferencesStore.resetPreviewTierToCrew()
@@ -149,7 +151,8 @@ final class AppModel: ObservableObject {
         let today = PatrolDate.dateString()
         let local = PreferencesStore.loadAttempts(today: today)
         return DailyFairness.used(
-            local: local.used, owner: local.owner, server: serverDaily, callsign: callsign, date: today
+            local: local.used, owner: local.owner, ownerSince: local.ownerSince,
+            server: serverDaily, callsign: callsign, accountSince: serverDailySince, date: today
         )
     }
 
@@ -203,11 +206,13 @@ final class AppModel: ObservableObject {
             board = try await APIClient.shared.dailyBoard()
             online = true
             lastError = nil
-            if KeychainStore.token != nil {
+            if let session = KeychainStore.token {
                 do {
                     let me = try await APIClient.shared.me()
+                    guard KeychainStore.token == session else { return }
                     callsign = me.user.callsign
                     serverDaily = me.dailyToday
+                    serverDailySince = me.joinedAt
                     syncAttempts()
                     isSignedIn = true
                     pendingFriends = me.pendingFriends ?? 0
@@ -223,6 +228,7 @@ final class AppModel: ObservableObject {
                         joinedAt = Date(timeIntervalSince1970: ms / (ms > 10_000_000_000 ? 1000 : 1))
                     }
                 } catch APIError.unauthorized {
+                    guard KeychainStore.token == session else { return }
                     KeychainStore.token = nil
                     callsign = nil
                     isSignedIn = false
@@ -271,6 +277,7 @@ final class AppModel: ObservableObject {
     }
 
     private func applyLogin(_ r: LoginResponse) {
+        serverDaily = nil
         KeychainStore.token = r.token
         callsign = r.user.callsign
         isSignedIn = true
@@ -347,6 +354,8 @@ final class AppModel: ObservableObject {
         if let token, !token.isEmpty { KeychainStore.token = token }
         if let guestSecret, !guestSecret.isEmpty { KeychainStore.guestSecret = guestSecret }
         PreferencesStore.applyWebAttemptsJSON(dailyAttempts)
+        // The next account can have the same callsign, so `callsign` alone would keep this count.
+        if KeychainStore.token != previous { serverDaily = nil }
         syncAttempts()
         isSignedIn = KeychainStore.token != nil
         if KeychainStore.token != previous {

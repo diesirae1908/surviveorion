@@ -379,6 +379,25 @@ await scenario("late rank after pilot change", async () => {
   check("equal score on another pilot never inherits the late rank", same(today(), other), today());
 });
 
+await scenario("late rank when a callsign moves", async () => {
+  const cases: [string, object, string, number, number | null][] = [
+    ["another account with the same callsign never inherits it", { owner: "pilot", ownerSince: 1 }, "Pilot", 2, null],
+    ["the same account keeps it after a rename", { owner: "pilot", ownerSince: 1 }, "Comet", 1, 2],
+    ["a record from an older bundle keeps it by callsign", { owner: "pilot" }, "Pilot", 1, 2],
+  ];
+  for (const [name, owner, callsign, since, rank] of cases) {
+    seed({ ...SEED, ...owner });
+    const t = boot();
+    launch(t, "daily");
+    die(t, 30, 500);
+    t.call.quitToMenu();
+    save.syncDailyAttemptsFromServer({ date: TODAY, used: 1, best: 500 }, callsign, since);
+    t.pending[0].ok(answer(2));
+    await flush();
+    check(`late rank: ${name}`, today().best.score === 500 && today().best.rank === rank, today());
+  }
+});
+
 await scenario("late daily answers", async () => {
   seed();
   const t = boot();

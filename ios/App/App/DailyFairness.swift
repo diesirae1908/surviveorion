@@ -85,18 +85,23 @@ struct DailyFairness {
 
     /// Attempts used today: the higher of this phone and the server, so a restored or
     /// second device is right before the first launch. A count left by another pilot
-    /// (`owner`) is ignored, like `syncDailyAttemptsFromServer` in src/save.ts.
+    /// is ignored, like `syncDailyAttemptsFromServer` in src/save.ts: account creation times
+    /// decide when both are known (a callsign can change hands), else the callsigns.
     static func used(
         local: Int,
         owner: String?,
+        ownerSince: Double?,
         server: ServerDailyAttempts?,
         callsign: String?,
+        accountSince: Double?,
         date: String
     ) -> Int {
         guard let server, server.date == date else { return local }
         let filed = max(0, server.used ?? 0)
         let pilot = callsign?.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
-        if let owner, let pilot, !pilot.isEmpty, owner != pilot { return filed }
-        return max(local, filed)
+        guard let owner, let pilot, !pilot.isEmpty else { return max(local, filed) }
+        var same = owner == pilot
+        if let ownerSince, let accountSince { same = ownerSince == accountSince }
+        return same ? max(local, filed) : filed
     }
 }

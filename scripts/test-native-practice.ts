@@ -196,6 +196,12 @@ const web = read("ios/App/App/WebPlay.swift");
 check("swift: Home re-reads the offer at the tap", /model\.syncAttempts\(\)\s*guard dailyOffer == shown else/.test(home));
 check("swift: the play page gets the practice request", /if unranked \{ q \+= "&unranked=1" \}/.test(web) && /vc\.unranked = launch\.unranked/.test(web));
 check("swift: a practice result never becomes the native result", /case "gameOver":[^}]*body\["unranked"\] as\? Bool == true \{ return/.test(web));
+const model = read("ios/App/App/AppModel.swift");
+check("swift: Home checks the owner with the creation time of the same answer",
+  /serverDaily = me\.dailyToday\s*serverDailySince = me\.joinedAt/.test(model) &&
+  /ownerSince: local\.ownerSince,\s*server: serverDaily, callsign: callsign, accountSince: serverDailySince/.test(model));
+check("swift: a new session drops the count of the last one before Home recounts",
+  /if KeychainStore\.token != previous \{ serverDaily = nil \}\s*syncAttempts\(\)/.test(model));
 check("swift: DailyFairness.swift is in the app target", (read("ios/App/App.xcodeproj/project.pbxproj").match(/DailyFairness\.swift/g) ?? []).length === 6);
 
 // --- Swift rules = main.ts rules ---
@@ -219,6 +225,23 @@ for (const rows of variants) {
     }
   }
 }
+// --- whose attempts these are: Swift `used` = syncDailyAttemptsFromServer ---
+const days: any[] = [];
+const dayUsed: string[] = [];
+for (const owner of [undefined, "ace", "other"]) {
+  for (const ownerSince of owner ? [undefined, 1, 2] : [undefined]) {
+    for (const callsign of [undefined, "Ace"]) {
+      for (const accountSince of [undefined, 1, 2]) {
+        for (const [local, filed] of [[3, 1], [1, 3]]) {
+          setup([], 0);
+          store.set("orion.dailyAttempts", JSON.stringify({ date: TODAY, used: local, best: null, owner, ownerSince }));
+          days.push({ rows: [], date: TODAY, gold: false, used: local, day: { owner, ownerSince, callsign, accountSince, filed } });
+          dayUsed.push(String(save.syncDailyAttemptsFromServer({ date: TODAY, used: filed, best: 0 }, callsign, accountSince).used));
+        }
+      }
+    }
+  }
+}
 if (spawnSync("swiftc", ["--version"]).status !== 0) {
   console.log("SKIP  swift rules: no swiftc on this machine");
 } else {
@@ -230,10 +253,14 @@ if (spawnSync("swiftc", ["--version"]).status !== 0) {
       ...["DailyFairness", "MutatorCatalog", "PatrolDate", "PreferencesStore"].map((f) => app(`${f}.swift`)),
       path.join(ROOT, "scripts/test-daily-fairness.swift")], { encoding: "utf8" });
     check("swift rules compile", built.status === 0, built.stderr);
-    const run = spawnSync(bin, { input: JSON.stringify(cases), encoding: "utf8" });
+    const run = spawnSync(bin, { input: JSON.stringify([...cases, ...days]), encoding: "utf8" });
     process.stdout.write(run.stderr ?? "");
     check("swift offline checks", run.status === 0, run.status);
-    const got = (run.stdout ?? "").trim().split("\n");
+    const out = (run.stdout ?? "").trim().split("\n");
+    const got = out.slice(0, cases.length);
+    const gotUsed = out.slice(cases.length);
+    const dayDiff = dayUsed.map((e, i) => (e === gotUsed[i] ? null : { ...days[i], web: e, swift: gotUsed[i] })).filter(Boolean);
+    check(`Home and the game agree on all ${days.length} owner states`, gotUsed.length === days.length && dayDiff.length === 0, dayDiff.slice(0, 3));
     const diff = expected.map((e, i) => (e === got[i] ? null : { ...cases[i], web: e, swift: got[i] })).filter(Boolean);
     check(`Home and the game agree on all ${cases.length} switch, tier and attempt states`, got.length === cases.length && diff.length === 0, diff.slice(0, 3));
     check("the matrix covers every offer", new Set(expected).size === 3);
