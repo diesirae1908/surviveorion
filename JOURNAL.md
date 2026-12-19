@@ -4,6 +4,12 @@ Newest first. Every substantive change gets a dated entry here (what changed,
 why, commit hash, follow-ups), committed together with the work. See
 `AGENTS.md` -> "Recording your work".
 
+## 2026-12-19 PT | Keep the guest form when Settings closes without a sign-in
+
+Clearing an already empty session no longer looks like a pilot switch. The original guest can save after cancelling Settings. If a guest reopens successfully but the result closes or the profile fails, the shell still receives that guest's session.
+
+Four checks failed at `dcdcafa` and passed with the change. Simulated Settings cancellation saved one score in each result layout using local SQLite. Real iPhone verification is pending. See git log for the commit.
+
 ## 2026-12-19 PT | Stop a guest save if the pilot changes while the profile loads
 
 In both result layouts at `05faeb7`, the original guest form could file under a second pilot if the switch landed during the profile request. The form now closes on that change. A guest waiting for the score reply keeps the input focus so Enter stays in the form. All resends after sign-in restore the spent attempt before the shell exports it.

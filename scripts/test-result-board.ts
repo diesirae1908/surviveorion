@@ -881,6 +881,32 @@ for (const v2 of [false, true]) {
     });
   }
 
+  await test(`${tag}: cancelling native sign-in leaves the same guest able to save`, async () => {
+    const { call, send, env, posts } = await shellCalendar();
+    await send("pushSession", null, null);
+    Object.assign(env, {
+      state: "gameover", isShellHost: () => true, exportNativeSession: noop,
+      clientFlagsSnapshot: () => ({ result: { resultV2: v2 }, funnel: null }),
+    });
+    call.showGameOverUi();
+    await tap("Already a pilot? Sign in");
+    assert.equal(posts.at(-1).type, "openSettings");
+    await send("pushSession", null, null);
+    g.window.dispatchEvent(new Event("shellSettingsClosed"));
+    input()!.value = "Alpha";
+    await tap("Save score");
+    const signups = reqs.filter((r) => r.url.endsWith("/api/auth/guest"));
+    assert.equal(signups.length, 1);
+    signups[0].ok({ token: "guest", user: ALPHA.user, guestSecret: "s" });
+    await flush();
+    accounts().at(-1)!.ok({ ...ALPHA, guest: true });
+    await flush();
+    assert.equal(scores().length, 1);
+    scores()[0].ok(SAVED);
+    await flush();
+    assert.match(line(), /#3.*Alpha/);
+  });
+
   await test(`${tag}: switching while the guest profile loads cannot hand Save to the next pilot`, async () => {
     const { env, call } = boot({}, v2);
     call.showGameOverUi();
@@ -1098,6 +1124,28 @@ for (const v2 of [false, true]) {
     assert.equal(scores()[1].headers.Authorization, "Bearer g");
     await send("expireSession", "a");
     assert.ok(api.signedIn, "the old token's expiry leaves the new session alone");
+  });
+
+  await test(`${tag}: a reopened guest reaches the shell when the result closes or the profile fails`, async () => {
+    for (const leave of [true, false]) {
+      const { env, send, refuse } = await shellResult(v2, true);
+      store.set("orion.guestSecret", "s");
+      await refuse();
+      await send("expireSession", "a");
+      await tap("Sign back in");
+      const before = env.exports;
+      reqs.at(-1)!.ok({ token: "g", user: ALPHA.user, existing: true });
+      await flush();
+      if (leave) env.finishedRun = null;
+      accounts().at(-1)!.fail();
+      await flush();
+      if (!leave) {
+        accounts().at(-1)!.fail();
+        await flush();
+      }
+      assert.equal(env.exports, before + 1);
+      assert.equal(scores().length, 1);
+    }
   });
 
   await test(`${tag}: a guest name that now needs a login goes to the sign-in screen`, async () => {

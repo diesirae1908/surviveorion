@@ -502,7 +502,8 @@ export class Api {
   }
 
   private clearLocalSession(): void {
-    this.signIn = {};
+    // Closing native Settings without signing in keeps the current guest form valid.
+    if (this.token || this.user) this.signIn = {};
     this.token = null;
     this.user = null;
     this.clipInbox = false;

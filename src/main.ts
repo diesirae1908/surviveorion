@@ -3137,7 +3137,12 @@ function submitRun(finished: FinishedRun): void {
       try {
         await api.guestSignup(pilot.callsign, pilot.country, "reopen");
         if (isShellHost()) shellSignedOutPosted = false;
-        return await afterSignIn();
+        const reopened = api.signIn;
+        await afterSignIn();
+        // The normal resend exports after restoring the attempt. If the result has gone
+        // away or the profile is offline, Swift still needs the new guest session.
+        if (!sent && api.signIn === reopened && api.signedIn && isShellHost()) exportNativeSession();
+        return;
       } catch (e) {
         if (finishedRun !== finished) return;
         if (!(e instanceof ApiError) || e.status !== 409) {
