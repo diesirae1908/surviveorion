@@ -334,7 +334,7 @@ const history: DailyDayLog[] = [
     assert.equal(fresh, "No scores posted yet today. ? Your spot is open. Fly to rank.", `${tag}: nobody flew`);
 
     const guest = paint({ best }, [], v3);
-    assert.match(guest, /^No scores posted yet today\. – You 12,340 Sign in to post it/, `${tag}: guest flew, own score, no rank`);
+    assert.match(guest, /^No scores posted yet today\. – You 12,340 Sign in for future runs/, `${tag}: guest flew, own score, no rank`);
     assert.doesNotMatch(guest, /#?\b1\b|Fly to rank|Be the first/, `${tag}: guest alone gets no place`);
 
     const unposted = paint({ best, callsign: "Nova" }, [], v3);

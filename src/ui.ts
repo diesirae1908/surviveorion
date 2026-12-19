@@ -2640,7 +2640,7 @@ export class Ui {
     const hint = document.createElement("button");
     hint.type = "button";
     hint.className = "lobby-guest-hint";
-    hint.textContent = "Sign in to post it ›";
+    hint.textContent = "Sign in for future runs ›";
     const signIn = (): void => this.cb.onCrewSignIn();
     wrap.addEventListener("click", signIn);
     hint.addEventListener("click", (e) => {
