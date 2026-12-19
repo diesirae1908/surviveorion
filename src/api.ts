@@ -198,6 +198,8 @@ export class ApiError extends Error {
     readonly code?: string,
     /** DAILY_COUNT_CHANGED: how many scores the pilot really has on that patrol. */
     readonly filed?: number,
+    /** DAILY_COUNT_CHANGED: another run holds the place this one asked for, so no copy of it is or will be stored. */
+    readonly unfiled = false,
   ) {
     super(message);
   }
@@ -210,6 +212,12 @@ export class ApiError extends Error {
     return [401, 403, 404, 405, 409, 413, 422, 429].includes(this.status);
   }
 }
+
+/**
+ * A count no patrol reaches. A Daily sent with it is never stored: the server answers with the real
+ * count. Guessing 0 instead could not tell an identical earlier run from a copy of this one.
+ */
+export const COUNT_UNKNOWN = Number.MAX_SAFE_INTEGER;
 
 const TOKEN_KEY = "orion.session";
 /**
@@ -297,6 +305,7 @@ export class Api {
         res.status,
         typeof data.code === "string" ? data.code : undefined,
         typeof data.filed === "number" ? data.filed : undefined,
+        data.unfiled === true,
       );
     }
     return data as T;
@@ -313,16 +322,16 @@ export class Api {
   /** Server-reported today's Daily attempts & best (cross-device sync from GET /api/me). */
   dailyToday: DailyTodayInfo | null = null;
 
-  /** The last stored-score count the server gave, with the sign-in and patrol it belongs to. */
+  /** The last stored-score count the server gave, with its sign-in and patrol. Dropped when a save ends unclear. */
   private filed: { signIn: object; date: string; count: number } | null = null;
 
   private noteFiled(date: string | undefined, count: number | undefined): void {
     if (date && count !== undefined) this.filed = { signIn: this.signIn, date, count };
   }
 
-  /** Scores this pilot is known to have on a patrol, 0 when unknown. A wrong guess costs one refused send. */
+  /** Scores this pilot is known to have on a patrol, or COUNT_UNKNOWN. */
   filedOn(date: string): number {
-    return this.filed?.signIn === this.signIn && this.filed.date === date ? this.filed.count : 0;
+    return this.filed?.signIn === this.signIn && this.filed.date === date ? this.filed.count : COUNT_UNKNOWN;
   }
 
   /** Apply account fields after the caller checks that the sign-in is still current. */
@@ -748,6 +757,7 @@ export class Api {
   /**
    * With `filedBefore` the server files the Daily only if the pilot still has that many scores on
    * its patrol, else 409 DAILY_COUNT_CHANGED with nothing stored (404 from an older server).
+   * COUNT_UNKNOWN only asks for that number.
    */
   submitScore(run: {
     score: number;
@@ -791,6 +801,13 @@ export class Api {
         this.noteFiled(run.dailyDate, r.filed);
       }
       return r;
+    }, (e) => {
+      // For the next launch: a refusal can carry the real count, an unclear end leaves it in doubt.
+      if (viewer === this.signIn && run.dailyDate) {
+        if (e instanceof ApiError && e.refused) this.noteFiled(run.dailyDate, e.filed);
+        else this.filed = null;
+      }
+      throw e;
     });
   }
 

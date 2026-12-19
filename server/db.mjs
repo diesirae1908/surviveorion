@@ -972,6 +972,15 @@ export const countDailyScores = (userId, dailyDate) =>
     .prepare(`SELECT COUNT(*) AS c FROM scores WHERE user_id = ? AND daily_date = ?`)
     .get(userId, dailyDate).c;
 
+/** The run a user filed when they had `before` scores on that date, or undefined. Same rows as countDailyScores. */
+export const getDailyScoreAt = (userId, dailyDate, before) =>
+  db
+    .prepare(
+      `SELECT score, time_survived AS timeSurvived, kills, max_multiplier AS maxMultiplier, mode, game_mode AS gameMode
+       FROM scores WHERE user_id = ? AND daily_date = ? ORDER BY id LIMIT 1 OFFSET ?`,
+    )
+    .get(userId, dailyDate, before);
+
 /** Best daily-run score for one user on a given UTC date (dailies are Classic). */
 export const getUserDailyBest = (userId, mode, dailyDate) =>
   db

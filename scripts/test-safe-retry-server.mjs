@@ -295,6 +295,68 @@ try {
       check(`${tag}: a plain save in between takes the place`, movedTo(passed, 1) && scores(mixed) === 1, passed);
     }
   }
+  // ---- a mismatch says when the run cannot have been stored: another run holds the place it names ----
+  for (const on of [false, true]) {
+    const tag = `unfiled, switch ${on ? "on" : "off"}`;
+    const unfiled = (r, filed, value) => movedTo(r, filed) && r.body.unfiled === value;
+    await safe(on);
+    await at(clock + 61_000);
+    const launch = (p, over) => fly(p, { runToken: undefined, retryKey: retryKey(), ...over });
+    const p = await pilot();
+    const run = await launch(p);
+    const stranger = await pilot();
+    await send(stranger, await launch(stranger));
+    await sendIf(p, await launch(p, { score: 8000 }), 0);
+    await sendIf(p, run, 1);
+    await sendIf(p, await launch(p, { score: 8500 }), 2);
+    await at(clock + 61_000);
+    const kept = [trace(p), receipts(), nonces()].join();
+    const again = { ...run, retryKey: retryKey() }; // no receipt of its own
+    const asked = [];
+    for (const b of [0, 1, 2, 3, Number.MAX_SAFE_INTEGER]) asked.push(await sendIf(p, again, b));
+    check(`${tag}: only the place named counts, not the last one; its own numbers there prove nothing`, unfiled(asked[0], 3, true) && unfiled(asked[1], 3, false) && unfiled(asked[2], 3, true), asked);
+    check(`${tag}: at the cap the real count is refused as the cap, and one no patrol reaches proves nothing`, asked[3].body.code === "DAILY_LIMIT" && unfiled(asked[4], 3, false), asked);
+    await at(clock + 61_000);
+    const facts = [];
+    for (const over of [{ score: 9001 }, { timeSurvived: 28.26 }, { kills: 41 }, { maxMultiplier: 3.6 }, { mode: "touch" }]) facts.push(await sendIf(p, { ...again, ...over }, 1));
+    check(`${tag}: any one number apart is another run`, facts.every((r) => unfiled(r, 3, true)), facts);
+    check(`${tag}: none of it wrote anything`, [trace(p), receipts(), nonces()].join() === kept, [trace(p), kept]);
+
+    // two devices with different runs, every request sent twice, over two processes: each run once
+    const other = await lab.start({ now: clock, secret: SECRET });
+    const results = [];
+    for (let i = 0; i < 10; i++) {
+      const q = await pilot();
+      await other.at(clock);
+      const runs = [8000, 9000].map((score) => ({ ...run, score, deviceId: q.deviceId, retryKey: retryKey() }));
+      const store = async (r, to) => {
+        const first = await Promise.all([sendIf(q, r, 0, to), sendIf(q, r, 0, to === server ? other : server)]);
+        if (first.some((x) => x.status === 200)) return "first";
+        // one refusal that proves it is enough, whatever happened to the other copy
+        if (!first.some((x) => x.body.unfiled)) return "unproven";
+        return (await sendIf(q, r, 1, to)).status === 200 ? "corrected" : "failed";
+      };
+      const how = await Promise.all([store(runs[0], server), store(runs[1], other)]);
+      const rows = sql(`SELECT s.score FROM scores s JOIN users u ON u.id = s.user_id WHERE u.callsign = ? ORDER BY s.score`, q.callsign);
+      results.push([how.sort().join(), rows.map((r) => r.score).join()]);
+    }
+    await other.stop();
+    check(`${tag}: two competing runs, each sent twice, are both stored once`, results.every(([how, rows]) => how === "corrected,first" && rows === "8000,9000"), results);
+  }
+  {
+    // an archived patrol has its own places
+    await safe(false);
+    await at(clock + 61_000);
+    const p = await pilot();
+    sql(`UPDATE users SET premium_until = ? WHERE callsign = ?`, clock + DAY, p.callsign);
+    const past = (over) => fly(p, { runToken: undefined, liveLaunch: undefined, dailyDate: "2026-12-16", ...over });
+    await sendIf(p, await fly(p, { score: 8000 }), 0);
+    const run = await past();
+    const first = await sendIf(p, run, 0);
+    const same = await sendIf(p, run, 0);
+    const differs = await sendIf(p, { ...run, score: 9001 }, 0);
+    check("unfiled: an archived patrol is judged on its own runs", first.body.filed === 1 && movedTo(same, 1) && same.body.unfiled === false && movedTo(differs, 1) && differs.body.unfiled === true && scores(p) === 2, [first, same, differs]);
+  }
   {
     await safe(false);
     await at(clock + 61_000);

@@ -160,7 +160,7 @@ const flags = await import("../src/flags");
 const { patrolDateStr } = await import("../src/patrolDate");
 const { buildShareText, dailyNumber } = await import("../src/share");
 const nickname = await import("../src/nickname");
-const { Api, ApiError } = await import("../src/api");
+const { Api, ApiError, COUNT_UNKNOWN } = await import("../src/api");
 const { Ui, deriveGameOverRank } = await import("../src/ui");
 
 const ROOT = path.resolve(new URL(".", import.meta.url).pathname, "..");
@@ -223,7 +223,7 @@ function boot(over: Env = {}, v2 = false): Tab {
   const api = new Api();
   api.online = true;
   const env: Env = {
-    ...save, ...medals, ...goal, ...challenge, patrolDateStr, dailyNumber, deriveGameOverRank, ApiError,
+    ...save, ...medals, ...goal, ...challenge, patrolDateStr, dailyNumber, deriveGameOverRank, ApiError, COUNT_UNKNOWN,
     sanitizeCallsignForDisplay: nickname.sanitizeCallsignForDisplay, sanitizePinnedRow: nickname.sanitizePinnedRow,
     clientFlagsSnapshot: () => ({ ...flags.clientFlagsSnapshot({}), result: { resultV2: v2 } }), shouldSubmit: flags.shouldSubmit,
     sessionStorage: g.sessionStorage, localStorage: g.localStorage, ui, api,

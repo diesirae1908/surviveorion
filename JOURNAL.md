@@ -4,6 +4,24 @@ Newest first. Every substantive change gets a dated entry here (what changed,
 why, commit hash, follow-ups), committed together with the work. See
 `AGENTS.md` -> "Recording your work".
 
+## 2026-12-19 PT | A count that changed no longer files a Daily twice or loses it
+
+Follow-up to `c58e2b2`. The default 512-case probe passed there, but two harder ones did not. With two earlier scores the page did not know about, 64 runs that were lost or late on the way were never saved. When the network itself delivered a save twice and the page saw only the second answer, 80 runs were filed twice. When another device filed between a lost send and Retry, 64 runs were never saved.
+
+All three came from reading 409 `DAILY_COUNT_CHANGED` as "not stored" before a lost reply and as "maybe stored" after one. The server now looks, under the same write lock, at the score in the one place the request asked for. If a run with other numbers is there, no copy of this one was or ever will be stored, and the answer says `unfiled: true`. The page then corrects its count once and sends again, also after a lost reply. If the same numbers are there, it cannot tell a copy from an identical flight, so it files nothing and says "not confirmed". It never treats matching numbers as a saved score.
+
+A refusal's count is now kept for the next launch. A page with no count used to guess 0. It now asks with a count no patrol reaches, which stores nothing and returns the real one. That covers a missing profile, an archived patrol and the flight after an unclear save, so identical flights still count there.
+
+Checks that changed: after a lost reply, another device's run now leads to one corrected send instead of "not confirmed". A flight after an unclear save asks for the count first. After an unconfirmed third attempt, the fourth is told about the cap in one request instead of two. New cases in `test:result-board` (both layouts) and `test:safe-retry-server` cover repeated delivery, competing devices and processes, a count too high, archived patrols, a replaced session and the cap. All three probe modes end with no excess and no missing score.
+
+Known limits:
+- If another device files a run with exactly the same numbers after this page last learned its count, the next identical flight here is reported as not confirmed and is not filed. The one after it counts.
+- If a second device files again after the one correction, the run is not saved and the result says so.
+- A count that is too high after a lost reply is not corrected, because the first copy could still file later.
+- Asking for the count costs one more of the six submissions allowed per minute, and the score is stored on the second request.
+
+`scores.safeRetry` stays off with no row. Off, submissions read and write no receipt. No schema, storage, cap, scoring, switch or date change. Local SQLite and synthetic pilots only. Phone and browser checks remain pending. Ship the server before a new app bundle. See git log for the commit.
+
 ## 2026-12-19 PT | Retry files a Daily that never arrived, and still never files it twice
 
 Follow-up to `af399a7`, which stopped duplicates by refusing to resend. An independent 512-case probe found 64 runs that were then never saved: 48 whose first send never reached the server and 16 whose first send was late. All had a page or server with `scores.safeRetry` off.

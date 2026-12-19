@@ -36,6 +36,7 @@ g.Date = class extends RealDate {
 };
 const TODAY = "2026-12-18";
 const TOMORROW = "2026-12-19";
+const YESTERDAY = "2026-12-17";
 
 // --- minimal DOM: ids, classes, children, focus ---
 class El {
@@ -175,7 +176,7 @@ const { patrolDateStr } = await import("../src/patrolDate");
 const { dailyNumber } = await import("../src/share");
 const { safeRetryOn, setRemoteFeatures, shouldSubmit } = await import("../src/flags");
 const { sanitizeCallsignForDisplay } = await import("../src/nickname");
-const { Api, ApiError } = await import("../src/api");
+const { Api, ApiError, COUNT_UNKNOWN } = await import("../src/api");
 const { Ui, deriveGameOverRank } = await import("../src/ui");
 const { CommunityUi } = await import("../src/community");
 const { scoreLab } = await import("./fixtures/score-server.mjs");
@@ -206,7 +207,7 @@ function boot(over: Env = {}, v2 = false): { env: Env; call: Record<string, (...
   const ui: any = Object.create(Ui.prototype);
   Object.assign(ui, { root: body, cb: {}, pauseBtn: new El("button"), clear: () => (body.innerHTML = "") });
   const env: Env = {
-    ...save, ...medals, ...goal, patrolDateStr, dailyNumber, shouldSubmit, deriveGameOverRank, sanitizeCallsignForDisplay, ApiError,
+    ...save, ...medals, ...goal, patrolDateStr, dailyNumber, shouldSubmit, deriveGameOverRank, sanitizeCallsignForDisplay, ApiError, COUNT_UNKNOWN,
     ui, api: new Api(),
     DAILY_ONLY: true, IS_NATIVE_PLAY: false, NATIVE_ARCHIVE: false, NATIVE_PATROL_DATE: null, webArchiveDate: null,
     PREVIEW_ACTIVE: false, PREVIEW_REHEARSAL_DATE: null, PREVIEW_FLAGS: {},
@@ -1348,9 +1349,9 @@ async function switchMatrix(): Promise<void> {
     await flush();
   };
   /** The same account files from another device, through the route an older app uses. */
-  const elsewhere = async (r: Req): Promise<void> => {
+  const elsewhere = async (r: Req, score = 400): Promise<void> => {
     const { filedBefore: _, runToken: __, retryKey: ___, ...body } = r.body;
-    assert.equal((await server.call("POST", "/api/scores", { ...body, score: 400 }, r.headers.Authorization.slice(7))).status, 200);
+    assert.equal((await server.call("POST", "/api/scores", { ...body, score }, r.headers.Authorization.slice(7))).status, 200);
   };
   const deliver = (r: Req) => server.call(r.method, r.url, r.body, r.headers.Authorization.slice(7));
   const receipts = (name: string): number =>
@@ -1464,11 +1465,10 @@ async function switchMatrix(): Promise<void> {
         first.fail();
         await flush();
         await flyAgain(t);
-        const answer = await relay(server, scores()[0]);
-        if (arrived) {
-          assert.equal(answer.status, 409);
-          showsRank(await relay(server, scores()[1]));
-        } else showsRank(answer);
+        // the count is in doubt, so it is asked for: the same numbers stored once already are no copy
+        assert.equal((await relay(server, scores()[0])).status, 409);
+        assert.deepEqual(scores().map(sentCount), [COUNT_UNKNOWN, arrived ? 1 : 0]);
+        showsRank(await relay(server, scores()[1]));
         assert.equal((await deliver(first)).status, 409);
         assert.equal(filed(t.name), arrived ? 2 : 1);
       }
@@ -1489,11 +1489,11 @@ async function switchMatrix(): Promise<void> {
         else showsRank(again);
         assert.equal(filed(t.name), 3);
         await flyAgain(t);
-        // saved without this page knowing: the fourth flight first learns the real count
-        if (arrived) assert.equal((await relay(server, scores()[0])).body.filed, 3);
-        assert.equal((await relay(server, scores().at(-1)!)).body.code, "DAILY_LIMIT");
+        // the answer to Retry gave the real count, also when it confirmed nothing
+        assert.equal(sentCount(scores()[0]), 3);
+        assert.equal((await relay(server, scores()[0])).body.code, "DAILY_LIMIT");
         assert.match(line(), /ranked attempts/);
-        assert.ok(!button("Retry") && scores().length === (arrived ? 2 : 1) && filed(t.name) === 3);
+        assert.ok(!button("Retry") && scores().length === 1 && filed(t.name) === 3);
       }
     });
     await morning();
@@ -1526,17 +1526,192 @@ async function switchMatrix(): Promise<void> {
         assert.ok(!button("Retry") && scores().length === 2 && filed(t.name) === 2);
       }
     });
-    await test(`${tag}: after a lost reply the count never changes, whoever filed since`, async () => {
+    await test(`${tag}: after a lost reply, another run in its place proves it was not saved, and it is filed once`, async () => {
       for (const on of [false, true]) {
         const t = await launch(v2, false, on, on);
         scores()[0].fail();
         await flush();
         await elsewhere(scores()[0]);
         await tap("Retry");
-        assert.equal((await relay(server, scores()[1])).status, 409);
-        assert.deepEqual(scores().map(sentCount), [0, 0]);
+        assert.equal((await relay(server, scores()[1])).body.unfiled, true);
+        assert.deepEqual(scores().map(sentCount), [0, 0, 1]);
+        // the corrected one is lost too: the proof was for the old count, so this is open again
+        await relay(server, scores()[2], "lost");
+        assert.match(line(), /Score not confirmed/);
+        await tap("Retry");
+        assert.equal(sentCount(scores()[3]), 1);
+        const again = await relay(server, scores()[3]);
+        if (on) showsRank(again);
+        else assertUnconfirmed(t);
+        await server.at((clock += 61_000));
+        for (const r of scores().slice()) assert.equal((await deliver(r)).status, on ? 200 : 409, "no late copy files");
+        assert.equal(filed(t.name), 2);
+      }
+    });
+    await morning();
+    await test(`${tag}: proven not saved with its correction spent, it says not saved and stops`, async () => {
+      const t = await launch(v2, false, false, false);
+      scores()[0].fail();
+      await flush();
+      for (const at of [0, 1]) {
+        await elsewhere(scores()[0], 400 + at);
+        if (at === 0) await tap("Retry");
+        assert.equal((await relay(server, scores()[1 + at])).body.unfiled, true);
+      }
+      assert.match(line(), /Score not saved. Another score from this account/);
+      assert.ok(!button("Retry") && scores().length === 3 && filed(t.name) === 2);
+    });
+    await test(`${tag}: a save the network repeats is never filed twice, with or without another device's between`, async () => {
+      for (const on of [false, true]) {
+        for (const between of [false, true]) {
+          const t = await launch(v2, false, on, on);
+          await deliver(scores()[0]);
+          if (between) await elsewhere(scores()[0]);
+          const second = await relay(server, scores()[0]); // the page only sees this answer
+          if (on) showsRank(second);
+          else {
+            assert.deepEqual([second.status, second.body.unfiled, second.body.filed], [409, false, between ? 2 : 1]);
+            assertUnconfirmed(t);
+          }
+          assert.ok(scores().length === 1 && filed(t.name) === (between ? 2 : 1));
+          // the next launch, same numbers, goes straight in on the count just learned
+          await flyAgain(t);
+          assert.equal(sentCount(scores()[0]), between ? 2 : 1);
+          showsRank(await relay(server, scores()[0]));
+          assert.ok(scores().length === 1 && filed(t.name) === (between ? 3 : 2));
+        }
+      }
+    });
+    await test(`${tag}: saved, then another device files: Retry confirms nothing and files nothing`, async () => {
+      for (const first of ["arrived", "late"] as const) {
+        const t = await launch(v2, false, false, false);
+        if (first === "arrived") await deliver(scores()[0]);
+        scores()[0].fail();
+        await flush();
+        if (first === "late") await deliver(scores()[0]);
+        await elsewhere(scores()[0]);
+        await tap("Retry");
+        assert.equal((await relay(server, scores()[1])).body.unfiled, false);
         assertUnconfirmed(t);
-        assert.equal(filed(t.name), 1, "only the other device's");
+        assert.equal(filed(t.name), 2);
+      }
+    });
+    await test(`${tag}: another device's run with the same numbers is told from a copy only by a current count`, async () => {
+      for (const known of [true, false]) {
+        const t = await launch(v2, false, false, false);
+        await relay(server, scores()[0]);
+        await elsewhere(scores()[0], 500);
+        if (!known) t.env.api.filed = null; // no profile, or another patrol's count
+        await flyAgain(t);
+        const answer = await relay(server, scores()[0]);
+        assert.equal(answer.status, 409);
+        if (known) {
+          // a believed count that was out of date: nothing can tell, so it is not filed
+          assertUnconfirmed(t);
+          assert.equal(filed(t.name), 2);
+          await flyAgain(t);
+          assert.equal(sentCount(scores()[0]), 2);
+          showsRank(await relay(server, scores()[0]));
+        } else {
+          assert.deepEqual(scores().map(sentCount), [COUNT_UNKNOWN, 2]);
+          showsRank(await relay(server, scores()[1]));
+        }
+        assert.equal(filed(t.name), 3);
+      }
+    });
+    await morning();
+    await test(`${tag}: asking for the count files nothing, so losing that answer leaves the run not saved`, async () => {
+      for (const arrived of [false, true]) {
+        const t = await launch(v2, false, false, false);
+        await relay(server, scores()[0]);
+        t.env.api.filed = null;
+        await flyAgain(t);
+        if (arrived) await deliver(scores()[0]);
+        scores()[0].fail();
+        await flush();
+        assert.match(line(), /Score not saved. Couldn't reach/);
+        await tap("Retry");
+        await relay(server, scores()[1]);
+        assert.deepEqual(scores().map(sentCount), [COUNT_UNKNOWN, COUNT_UNKNOWN, 1]);
+        // asking does not use up the one correction
+        await elsewhere(scores()[0]);
+        assert.equal((await relay(server, scores()[2])).body.unfiled, true);
+        showsRank(await relay(server, scores()[3]));
+        assert.equal((await deliver(scores()[0])).status, 409, "nor does a late copy of the question");
+        assert.equal(filed(t.name), 3);
+      }
+    });
+    await test(`${tag}: a count too high is corrected after a clear refusal, never after a lost reply`, async () => {
+      for (const lost of [false, true]) {
+        const t = await launch(v2, false, false, false);
+        await relay(server, scores()[0]);
+        t.env.api.filed.count = 2;
+        await flyAgain(t);
+        if (lost) {
+          scores()[0].fail();
+          await flush();
+          await tap("Retry");
+        }
+        const answer = await relay(server, scores().at(-1)!);
+        assert.deepEqual([answer.status, answer.body.unfiled, answer.body.filed], [409, false, 1]);
+        if (lost) {
+          // the first copy may still be on its way, and could file once two scores are stored
+          assertUnconfirmed(t);
+          assert.equal(filed(t.name), 1);
+        } else {
+          assert.deepEqual(scores().map(sentCount), [2, 1]);
+          showsRank(await relay(server, scores()[1]));
+          assert.equal(filed(t.name), 2);
+        }
+      }
+    });
+    await test(`${tag}: an archived patrol asks for its own count and files identical flights`, async () => {
+      const t = await launch(v2, false, false, false);
+      await relay(server, scores()[0]);
+      lab.sql("UPDATE users SET premium_until = ? WHERE callsign = ?", clock + 86_400_000, t.name);
+      t.env.webArchiveDate = t.env.runPatrolDate = YESTERDAY;
+      for (const before of [0, 1]) {
+        if (before) t.env.api.filed = null; // as after a reload
+        await flyAgain(t);
+        assert.equal((await relay(server, scores()[0])).body.filed, before);
+        assert.deepEqual(scores().map((r) => [r.body.dailyDate, sentCount(r)]), [[YESTERDAY, COUNT_UNKNOWN], [YESTERDAY, before]]);
+        await relay(server, scores()[1]);
+      }
+      assert.equal(filed(t.name), 3);
+    });
+    await test(`${tag}: the proof reaches a session already replaced: only the pilot who flew can file`, async () => {
+      const t = await launch(v2, false, false, false);
+      scores()[0].fail();
+      await flush();
+      await elsewhere(scores()[0]);
+      await tap("Retry");
+      store.set("orion.session", "b");
+      const adopted = t.env.api.adoptStoredSession();
+      accounts().at(-1)!.ok(BRAVO);
+      await adopted;
+      await relay(server, scores()[1]);
+      assert.equal(scores().length, 2);
+      await tap("Retry");
+      assert.match(line(), /Score not saved.*flew this run and you are signed in as Bravo/);
+      await tap("Switch pilot");
+      await relay(server, reqs.at(-1)!);
+      await relay(server, accounts().at(-1)!);
+      assert.equal(sentCount(scores()[2]), 1);
+      showsRank(await relay(server, scores()[2]));
+      assert.equal(filed(t.name), 2);
+    });
+    await test(`${tag}: Retry, its late first copy and another device all at once file two runs`, async () => {
+      for (let i = 0; i < 6; i++) {
+        const t = await launch(v2, i % 2 === 1, false, false);
+        const [first] = scores();
+        first.fail();
+        await flush();
+        await tap("Retry");
+        const sends = [() => deliver(first), () => elsewhere(first), () => relay(server, scores()[1])];
+        await Promise.all([0, 1, 2].map((k) => sends[(k + i) % 3]()));
+        if (scores()[2]) showsRank(await relay(server, scores()[2]));
+        const rows = lab.sql("SELECT s.score FROM scores s JOIN users u ON u.id = s.user_id WHERE u.callsign = ? ORDER BY s.score", t.name);
+        assert.deepEqual(rows.map((r: any) => Number(r.score)), [400, 500]);
       }
     });
     await test(`${tag}: signing back in with a fresh count does not change a lost flight's`, async () => {

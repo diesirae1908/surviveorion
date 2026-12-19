@@ -4,7 +4,7 @@ import "./styles/pilot.css"; // pilot dossier (lobby v3 PILOT tab)
 import "./styles/lobby.css"; // lobby v3 + tab bar (ui.lobby)
 import "./styles/briefing.css"; // mission briefing (ui.lobby.briefing)
 import "./styles/orders.css"; // orders panel, result block, ladder, board chips (orders)
-import { Api, ApiError, type BoardMode, type DailyCombinedResponse, type DailyHistoryEntry, type PaywallSource, type PaywallStep, type SubmitResult } from "./api";
+import { Api, ApiError, COUNT_UNKNOWN, type BoardMode, type DailyCombinedResponse, type DailyHistoryEntry, type PaywallSource, type PaywallStep, type SubmitResult } from "./api";
 import { AudioSystem, PATROL_COMPLETE_TRACK, PATROL_COMPLETE_VOLUME } from "./audio";
 import { badgeInfo } from "./badges";
 import { CommunityUi } from "./community";
@@ -965,7 +965,8 @@ let activeFlight: {
   pilot?: RunPilot | null;
   /**
    * Daily: the scores this pilot had on the patrol before this run. The server files it only while
-   * that holds, so a resend and a delayed first send can never both count. Set by the first send.
+   * that holds, so a resend and a delayed first send can never both count. Set by the first send,
+   * COUNT_UNKNOWN to ask for it first.
    */
   filedBefore?: number;
   /** `filedBefore` was out of date and has had its one correction. */
@@ -976,7 +977,7 @@ let activeFlight: {
   plain?: boolean;
   /** The request in flight, or the one that filed it. */
   pending?: Promise<SubmitResult>;
-  /** A send ended without a clear answer, so the score may be saved. `filedBefore` can't change any more. */
+  /** The score may be saved. `filedBefore` can't change until the server proves it is not (`ApiError.unfiled`). */
   unsure?: boolean;
   /** Nothing may be sent again. */
   closed?: boolean;
@@ -3118,15 +3119,24 @@ function submitRun(finished: FinishedRun): void {
     } catch (e) {
       const refusal = e instanceof ApiError && e.refused ? e : null;
       const moved = refusal?.code === "DAILY_COUNT_CHANGED";
-      if (!refusal) flight.unsure = true;
-      // Until a reply is lost, a refusal proves this run is not stored. It can then go out again
-      // with the right count, or without one to a server that has no such route: once each.
+      // sent only to learn the count: the server stores nothing under it, whatever was lost
+      const asking = conditional && flight.filedBefore === COUNT_UNKNOWN;
+      if (!refusal && !asking) flight.unsure = true;
+      if (moved && !asking) {
+        // Another run in this one's place proves no copy was saved, even after a lost reply. Its own
+        // numbers there may be a copy the network sent twice, so even a first refusal proves nothing.
+        if (refusal.unfiled) flight.unsure = false;
+        else if (!(refusal.filed! < flight.filedBefore!)) flight.unsure = true;
+      }
+      // A run known not to be stored can go out again with the right count, or without one to a
+      // server that has no such route: once each.
       let again = false;
       if (conditional && !flight.unsure) {
         if (refusal?.status === 404) again = flight.plain = true;
-        else if (moved && !flight.recounted && refusal?.filed !== undefined) {
+        else if (moved && !flight.recounted && refusal.filed !== undefined) {
           flight.filedBefore = refusal.filed;
-          again = flight.recounted = true;
+          flight.recounted = !asking;
+          again = true;
         }
       }
       if (again && session === api.signIn) return send();

@@ -40,7 +40,7 @@ const { patrolDateStr } = await import("../src/patrolDate");
 const { buildShareText, dailyNumber } = await import("../src/share");
 const { shouldRecordLocalBest, shouldSubmit } = await import("../src/flags");
 const { deriveGameOverRank } = await import("../src/ui");
-const { ApiError } = await import("../src/api");
+const { ApiError, COUNT_UNKNOWN } = await import("../src/api");
 const { hashString } = await import("../src/math");
 const { getMutatorsForDateStr } = await import("../src/mutators");
 
@@ -86,7 +86,7 @@ function boot(over: Env = {}): { env: Env; pending: Pending[]; ui: Record<string
   });
   const env: Env = {
     ...save, ...medals, ...goal, patrolDateStr, dailyNumber, shouldRecordLocalBest, shouldSubmit, deriveGameOverRank,
-    ApiError, hashString, getMutatorsForDateStr, dailyLateFinishOn: () => env.lateOn, lateOn: false, PREVIEW_MUTATORS: [], PREVIEW_DAY: null,
+    ApiError, COUNT_UNKNOWN, hashString, getMutatorsForDateStr, dailyLateFinishOn: () => env.lateOn, lateOn: false, PREVIEW_MUTATORS: [], PREVIEW_DAY: null,
     runPatrolDate: patrolDateStr(), seeds: [] as any[], flown: [] as any[], mints: [] as any[], started: [] as any[],
     // run mode: the website's daily-only page
     DAILY_ONLY: true, IS_NATIVE_PLAY: false, NATIVE_ARCHIVE: false, NATIVE_PATROL_DATE: null,

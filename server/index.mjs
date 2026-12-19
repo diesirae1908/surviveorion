@@ -441,14 +441,14 @@ function scoreRetryKey(body) {
   return typeof body.retryKey === "string" && RETRY_KEY_RE.test(body.retryKey) ? `flight:${body.retryKey}` : null;
 }
 
+/** The numbers a run is stored with. They never change after the flight ends, so every copy of a send has the same. */
+const sameRun = (stored, run) =>
+  ["score", "timeSurvived", "kills", "maxMultiplier", "mode", "gameMode"].every((k) => stored[k] === run[k]);
+
 /** Same account and same stored run. A client that names no date left it to the first submit. */
 function receiptMatches(receipt, user, run, body) {
   const named = typeof body.dailyDate === "string" && isValidUtcDateStr(body.dailyDate) ? body.dailyDate : null;
-  return (
-    receipt.userId === user.id &&
-    (named === null || named === receipt.dailyDate) &&
-    ["score", "timeSurvived", "kills", "maxMultiplier", "mode", "gameMode"].every((k) => receipt[k] === run[k])
-  );
+  return receipt.userId === user.id && (named === null || named === receipt.dailyDate) && sameRun(receipt, run);
 }
 
 /** Where a pilot stands now on a patrol's board (rank, next target, next wingmate, scores filed). */
@@ -1488,9 +1488,14 @@ const routes = {
         // Compared under the write lock with the stored scores, never the ledger: that one follows
         // the callsign and expires. Nothing is written on a mismatch.
         if (conditional && filedScores !== body.filedBefore) {
+          // A copy of this send could only be stored in the one place it names. If another run is
+          // there, no copy was stored or ever will be, so the client may send again with the real
+          // count. The same numbers prove nothing either way, and neither does an empty place.
+          const holder = store.getDailyScoreAt(user.id, dailyDate, body.filedBefore);
+          const unfiled = !!holder && !sameRun(holder, run);
           return {
             errorStatus: 409,
-            errorBody: { error: "another score was filed on this patrol", code: "DAILY_COUNT_CHANGED", filed: filedScores },
+            errorBody: { error: "another score was filed on this patrol", code: "DAILY_COUNT_CHANGED", filed: filedScores, unfiled },
           };
         }
         const ledgerCount = store.getDailyAttemptLedgerCount(user.callsign, dailyDate, now);
