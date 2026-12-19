@@ -4,6 +4,20 @@ Newest first. Every substantive change gets a dated entry here (what changed,
 why, commit hash, follow-ups), committed together with the work. See
 `AGENTS.md` -> "Recording your work".
 
+## 2026-12-19 PT | A challenge link belongs to the pilot who minted it
+
+When two pilots used the same browser tab on one patrol, the second pilot could share the link of the first. The link stayed there after sign out and the second pilot never got a link of their own. The cached link, the open mint request and the one lobby try were kept by date only.
+
+All three now belong to one pilot and one patrol in `src/main.ts` and `src/challenge.ts`. A signed-out visitor or a pilot without a link shares the plain site address. A late answer for one pilot never replaces the link of another. Links cached by an older bundle have no owner, so they are ignored and the link is requested again. The owner is the callsign that the local attempt record already uses, and it stays in session storage.
+
+A short network failure while opening, minting or counting a challenge link also marked the server offline, and the next Daily launch was refused even when the server was back. These three calls in `src/api.ts` now use the same optional request as the result board. Other failed requests still mark the server offline.
+
+There is no new switch. The existing `ui.challenge` switch still turns the whole feature off. The server, sign in, game rules, scores and tracking are unchanged.
+
+The new `npm run test:challenge-pilots` is part of `npm test` and runs the real client functions offline with two pilots.
+
+One gap stays open. The incoming challenge is not checked again when the account changes, so a pilot who opens their own link signed out and then signs in can still see themselves as the rival until the page reloads. See `git log` for the commit.
+
 ## 2026-12-19 PT | The Slice 4 board test no longer depends on the time of day
 
 The last live board check in `scripts/test-slice4-funnel.ts` needs at least one bot on the board. Bots arrive during the patrol, and on December 19, 2026 the first one arrives 36 minutes after the patrol opens. The test used the real clock, so it failed in that window on code that had no fault.

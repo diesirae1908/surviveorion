@@ -96,15 +96,18 @@ check("parse root", parseChallengePath("/") === null);
   check("storage that throws never throws out", loadChallengeContext(throwing) === null);
 }
 
-// --- mint cache per patrol date ---
+// --- mint cache per patrol date and pilot ---
 {
   const s = memStore();
-  check("mint cache empty", loadMintedUrl(s, "2026-11-12") === null);
-  saveMintedUrl(s, "2026-11-12", "https://surviveorion.com/c/9P4RTVW");
-  check("mint cache hit", loadMintedUrl(s, "2026-11-12") === "https://surviveorion.com/c/9P4RTVW");
-  check("mint cache is per date", loadMintedUrl(s, "2026-11-13") === null);
-  s.setItem("orion.challenge.mint.2026-11-14", "javascript:alert(1)");
-  check("mint cache rejects a non-link value", loadMintedUrl(s, "2026-11-14") === null);
+  check("mint cache empty", loadMintedUrl(s, "2026-11-12", "glint") === null);
+  saveMintedUrl(s, "2026-11-12", "glint", "https://surviveorion.com/c/9P4RTVW");
+  check("mint cache hit", loadMintedUrl(s, "2026-11-12", "glint") === "https://surviveorion.com/c/9P4RTVW");
+  check("mint cache is per date", loadMintedUrl(s, "2026-11-13", "glint") === null);
+  check("mint cache is per pilot", loadMintedUrl(s, "2026-11-12", "nova") === null && loadMintedUrl(s, "2026-11-12", null) === null);
+  saveMintedUrl(s, "2026-11-14", "glint", "javascript:alert(1)");
+  check("mint cache rejects a non-link value", loadMintedUrl(s, "2026-11-14", "glint") === null);
+  s.setItem("orion.challenge.mint.2026-11-15", "https://surviveorion.com/c/9P4RTVW");
+  check("mint cache ignores an entry without an owner", loadMintedUrl(s, "2026-11-15", "glint") === null && loadMintedUrl(s, "2026-11-15", null) === null);
 }
 
 // --- event dedupe ---

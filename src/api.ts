@@ -247,7 +247,7 @@ export class Api {
     return this.premiumActive || this.tier === "premium" || this.tier === "admin";
   }
 
-  /** `optional`: a background read whose failure must not mark the server offline (that gates score submission). */
+  /** `optional`: a background request whose failure must not mark the server offline (that gates launch and score submission). */
   private async request<T>(method: string, path: string, body?: unknown, optional = false): Promise<T> {
     const headers: Record<string, string> = {};
     if (body !== undefined) headers["Content-Type"] = "application/json";
@@ -867,18 +867,18 @@ export class Api {
 
   /** Challenge links. Resolve a friend's code (anonymous read; 404 means unknown or no score). */
   resolveChallenge(code: string): Promise<ChallengeResolveResponse> {
-    return this.request("GET", `/api/challenge/${encodeURIComponent(code)}`);
+    return this.request("GET", `/api/challenge/${encodeURIComponent(code)}`, undefined, true);
   }
 
   /** Mint (or fetch) the signed-in pilot's link for today. 409 when no daily score yet. */
   mintChallenge(): Promise<ChallengeMintResponse> {
-    return this.request("POST", "/api/challenge", {});
+    return this.request("POST", "/api/challenge", {}, true);
   }
 
   /** Challenge funnel counter. Fire-and-forget; never throws, never blocks the UI. */
   challengeEvent(code: string, step: ChallengeStep): void {
     try {
-      void this.request("POST", `/api/challenge/${encodeURIComponent(code)}/event`, { step }).catch(() => {});
+      void this.request("POST", `/api/challenge/${encodeURIComponent(code)}/event`, { step }, true).catch(() => {});
     } catch {
       /* vanity counter */
     }

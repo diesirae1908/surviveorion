@@ -145,16 +145,22 @@ export function loadChallengeContext(store: KV, now = Date.now()): string | null
 
 const MINT_KEY_PREFIX = "orion.challenge.mint.";
 
-/** Cached own link URL for a patrol date (prefetched so share never waits). */
-export function loadMintedUrl(store: KV, patrolDate: string): string | null {
+/**
+ * Cached own link URL for a patrol date (prefetched so share never waits). One slot per date,
+ * readable only by the pilot it was minted for. A value without an owner (older bundles) is ignored.
+ */
+export function loadMintedUrl(store: KV, patrolDate: string, pilot: string | null): string | null {
   return safe(() => {
-    const v = store.getItem(MINT_KEY_PREFIX + patrolDate);
-    return v && /^https:\/\/[^\s]+\/c\/[0-9A-Za-z]{7}$/.test(v) ? v : null;
+    const raw = pilot && store.getItem(MINT_KEY_PREFIX + patrolDate);
+    if (!raw) return null;
+    const v = JSON.parse(raw) as { pilot?: unknown; url?: unknown };
+    if (v.pilot !== pilot || typeof v.url !== "string") return null;
+    return /^https:\/\/[^\s]+\/c\/[0-9A-Za-z]{7}$/.test(v.url) ? v.url : null;
   }, null);
 }
 
-export function saveMintedUrl(store: KV, patrolDate: string, url: string): void {
-  safe(() => store.setItem(MINT_KEY_PREFIX + patrolDate, url), undefined);
+export function saveMintedUrl(store: KV, patrolDate: string, pilot: string, url: string): void {
+  safe(() => store.setItem(MINT_KEY_PREFIX + patrolDate, JSON.stringify({ pilot, url })), undefined);
 }
 
 // --- event dedupe ---

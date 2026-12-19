@@ -471,8 +471,9 @@ function isArchiveRun(): boolean {
 
 /** The resolved link the pilot arrived on (null: none, off, self or dropped). */
 let challengeTarget: ChallengeTarget | null = null;
-let mintInFlight: Promise<void> | null = null;
-let mintTriedDate = "";
+/** Both are keyed by patrol date and pilot, so one pilot's mint never answers for or blocks another's. */
+let mintInFlight: { key: string; done: Promise<void> } | null = null;
+let mintTriedKey = "";
 /** How long the result-screen send-back button waits for the mint before falling back to the plain share. */
 const MINT_HOLD_MAX_MS = 3000;
 
@@ -554,39 +555,49 @@ function challengeResultFor(runScore: number, unnamed: boolean): ChallengeResult
   });
 }
 
+/** The signed-in pilot that owns a minted link (same form as the local day owner), or null. */
+function challengePilot(): string | null {
+  return (api.signedIn && api.user?.callsign.trim().toLowerCase()) || null;
+}
+
 /**
  * Own link for today, minted in the background so a share never waits on the network.
- * Returns the in-flight (or new) request, which never rejects; `force` (after a score submit)
- * ignores the one-try-per-day guard so a failed lobby mint does not block the retry.
+ * Returns this pilot's in-flight (or new) request, which never rejects; `force` (after a score
+ * submit) ignores the one-try-per-day guard so a failed lobby mint does not block the retry.
  */
 function prefetchChallengeMint(force = false): Promise<void> {
-  if (mintInFlight) return mintInFlight;
   const today = patrolDateStr();
+  const pilot = challengePilot();
+  const key = `${today} ${pilot}`;
+  if (mintInFlight?.key === key) return mintInFlight.done;
   if (
+    !pilot ||
     !shouldMint({
       allowed: challengeAllowed(),
       signedIn: api.signedIn,
       params: challengeParams(),
       today,
-      triedDate: mintTriedDate,
-      cachedUrl: loadMintedUrl(sessionStorage, today),
+      triedDate: mintTriedKey === key ? today : "",
+      cachedUrl: loadMintedUrl(sessionStorage, today, pilot),
       hasDayBest: !!loadDailyAttempts().best,
       force,
     })
   ) {
     return Promise.resolve();
   }
-  mintTriedDate = today;
+  mintTriedKey = key;
   const p: Promise<void> = api
     .mintChallenge()
     .then((r) => {
-      if (r.active && r.url && r.patrolDate === today) saveMintedUrl(sessionStorage, today, r.url);
+      // a late answer never replaces the link of another pilot who signed in meanwhile
+      if (loadMintedUrl(sessionStorage, today, challengePilot())) return;
+      if (r.active && r.url && r.patrolDate === today) saveMintedUrl(sessionStorage, today, pilot, r.url);
     })
     .catch(() => {})
     .finally(() => {
-      if (mintInFlight === p) mintInFlight = null;
+      if (mintInFlight?.done === p) mintInFlight = null;
     });
-  mintInFlight = p;
+  mintInFlight = { key, done: p };
   return p;
 }
 
@@ -594,7 +605,7 @@ function prefetchChallengeMint(force = false): Promise<void> {
 function challengeShareExtras(runScore: number | null): { challengeUrl?: string; versus?: ShareStats["versus"] } {
   if (!challengeAllowed()) return {};
   const params = challengeParams();
-  const url = loadMintedUrl(sessionStorage, patrolDateStr());
+  const url = loadMintedUrl(sessionStorage, patrolDateStr(), challengePilot());
   if (!url || params?.mint !== true) return {};
   const t = activeChallengeTarget();
   const v =
