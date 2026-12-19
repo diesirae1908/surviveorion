@@ -428,6 +428,15 @@ db.exec(`
     PRIMARY KEY (callsign_hash, daily_date)
   );
   CREATE INDEX IF NOT EXISTS idx_daily_attempt_ledger_expires ON daily_attempt_ledger(expires_at);
+
+  -- scores.safeRetry: which flight a stored Daily score came from, so a retry after a
+  -- lost reply finds it. Goes with its score, and expires with the run-token nonces.
+  CREATE TABLE IF NOT EXISTS score_receipts (
+    retry_key TEXT PRIMARY KEY,
+    score_id INTEGER NOT NULL UNIQUE REFERENCES scores(id) ON DELETE CASCADE,
+    expires_at INTEGER NOT NULL
+  );
+  CREATE INDEX IF NOT EXISTS idx_score_receipts_expires ON score_receipts(expires_at);
 `);
 
 // --- transactions & cache coherence ---
@@ -852,6 +861,29 @@ export function consumeRunTokenNonce(nonce, expiresAt = Date.now() + TWO_DAYS_MS
 export const purgeExpiredRunTokenNonces = (now = Date.now()) =>
   db.prepare(`DELETE FROM run_token_nonces WHERE expires_at <= ?`).run(now);
 
+// --- score receipts (scores.safeRetry) ---
+
+/** The stored Daily score a flight already filed, or undefined (none, deleted with its account, or expired). */
+export const getScoreReceipt = (retryKey, now = Date.now()) =>
+  db
+    .prepare(
+      `SELECT s.user_id AS userId, s.score, s.time_survived AS timeSurvived, s.kills,
+              s.max_multiplier AS maxMultiplier, s.mode, s.game_mode AS gameMode, s.daily_date AS dailyDate
+       FROM score_receipts r JOIN scores s ON s.id = r.score_id
+       WHERE r.retry_key = ? AND r.expires_at > ?`,
+    )
+    .get(retryKey, now);
+
+/** Call in the transaction that inserted the score. REPLACE only ever meets an expired row not yet swept. */
+export const insertScoreReceipt = (retryKey, scoreId, expiresAt) =>
+  db
+    .prepare(`INSERT OR REPLACE INTO score_receipts (retry_key, score_id, expires_at) VALUES (?, ?, ?)`)
+    .run(retryKey, scoreId, expiresAt);
+
+/** Drop expired score receipts. The scores stay. */
+export const purgeExpiredScoreReceipts = (now = Date.now()) =>
+  db.prepare(`DELETE FROM score_receipts WHERE expires_at <= ?`).run(now);
+
 /** Irreversible SHA-256 hash of callsign_lower for the short-lived attempt ledger. */
 export function hashCallsignForLedger(callsign) {
   return crypto
@@ -892,6 +924,7 @@ export const purgeExpiredDailyAttemptLedger = (now = Date.now()) =>
 
 // --- scores ---
 
+/** Returns the new row's id. */
 export function insertScore(
   userId,
   {
@@ -907,7 +940,7 @@ export function insertScore(
     verified = null,
   },
 ) {
-  db.prepare(
+  const r = db.prepare(
     `INSERT INTO scores (user_id, score, time_survived, kills, max_multiplier, mode, game_mode, daily_date, ruleset, mutator, verified, created_at)
      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
   ).run(
@@ -925,6 +958,7 @@ export function insertScore(
     Date.now(),
   );
   scoresWriteGen++;
+  return Number(r.lastInsertRowid);
 }
 
 export const getUserBest = (userId, mode = "desktop", gameMode = "classic") =>

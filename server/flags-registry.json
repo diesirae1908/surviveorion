@@ -314,6 +314,16 @@
         "submitGraceSeconds": [0, 600]
       }
     },
+    "scores.safeRetry": {
+      "kind": "client",
+      "area": "ops",
+      "description": "A Retry after a lost reply returns the Daily score already saved instead of counting the run twice or refusing it. Keeps a receipt (signed run token nonce, or a random id for that flight) next to the score for 3 days (swept once a day); it goes with the score when the account is deleted. Never changes a score, the ranked cap or a token check. Off: no receipt is written or read and the client sends nothing new. Same-day toggleable, off works at once, never enters the ruleset. WARNING: update the privacy page before turning this on for players.",
+      "default": {
+        "enabled": false,
+        "params": {}
+      },
+      "bounds": {}
+    },
     "medals.v2": {
       "kind": "gameplay",
       "area": "gameplay",

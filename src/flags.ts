@@ -642,6 +642,11 @@ export function dailyLateFinishOn(): boolean {
     anticheatParams()?.runToken === true;
 }
 
+/** `scores.safeRetry` as the server last sent it. */
+export function safeRetryOn(): boolean {
+  return effectiveFlag("scores.safeRetry", patrolToday(), undefined)?.flag.enabled === true;
+}
+
 /** `anticheat` params for today (same-day ops/client switch), or null when off. */
 export function anticheatParams(previewFlags?: Record<string, boolean>): AnticheatParams | null {
   const pf = previewFlags && Object.keys(previewFlags).length > 0 ? previewFlags : undefined;

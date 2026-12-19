@@ -413,6 +413,66 @@ function verifyRunTokenSignature(token, secret) {
   }
 }
 
+// --- score receipts (scores.safeRetry) ---
+
+const RETRY_KEY_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/;
+/** One answer for every flight that cannot be filed again, so it says nothing about who filed it. */
+const RUN_ALREADY_FILED = { error: "this run was already filed", code: "RUN_ALREADY_FILED" };
+
+/** `scores.safeRetry` (an ops switch, read for today so off works at once). */
+function safeRetryOn() {
+  try {
+    return flags.resolveFlag("scores.safeRetry", patrolToday(), flags.rowsForKey("scores.safeRetry"))?.enabled === true;
+  } catch {
+    return false;
+  }
+}
+
+/**
+ * The flight a Daily submit belongs to, or null when nothing names one. A signed run token
+ * already carries a random nonce; an unsigned or edited one is ignored here. Without a token
+ * the client sends a random id made for that flight. It only finds a stored score: the token,
+ * cap and date checks on a new one are unchanged.
+ */
+function scoreRetryKey(body) {
+  const secret = process.env.ORION_RUN_SECRET || "";
+  const token = secret ? verifyRunTokenSignature(body.runToken, secret) : null;
+  if (token) return `token:${token.n}`;
+  return typeof body.retryKey === "string" && RETRY_KEY_RE.test(body.retryKey) ? `flight:${body.retryKey}` : null;
+}
+
+/** Same account and same stored run. A client that names no date left it to the first submit. */
+function receiptMatches(receipt, user, run, body) {
+  const named = typeof body.dailyDate === "string" && isValidUtcDateStr(body.dailyDate) ? body.dailyDate : null;
+  return (
+    receipt.userId === user.id &&
+    (named === null || named === receipt.dailyDate) &&
+    ["score", "timeSurvived", "kills", "maxMultiplier", "mode", "gameMode"].every((k) => receipt[k] === run[k])
+  );
+}
+
+/** Where a pilot stands now on a patrol's board (rank, next target, next wingmate). */
+function dailyStanding(user, dailyDate, now) {
+  const info = dailyRankCombinedWithBots(user.id, dailyDate, now);
+  return {
+    dailyRank: info?.rank ?? null,
+    nextAbove: sanitizeEntry(nextAboveCombinedDailyWithBots(user.id, dailyDate, now, info?.best ?? null)),
+    nextWingmate: sanitizeEntry(store.nextWingmateAboveCombinedDaily(user.id, dailyDate, info?.best ?? null)),
+  };
+}
+
+/** Answer a retry of a filed run: today's standing, nothing written, nothing celebrated twice. */
+function replyFromReceipt(res, receipt, user, run, body) {
+  if (!receiptMatches(receipt, user, run, body)) return json(res, 422, RUN_ALREADY_FILED);
+  json(res, 200, {
+    best: store.getUserBest(user.id, run.mode, run.gameMode),
+    worldRank: null,
+    countryRank: null,
+    ...dailyStanding(user, receipt.dailyDate, Date.now()),
+    newBadges: [],
+  });
+}
+
 // --- auth primitives ---
 
 // scrypt work scales with input size: cap passwords so a huge one can't
@@ -1305,6 +1365,12 @@ const routes = {
       mode: boardMode(body),
       gameMode,
     };
+    // A Daily already filed is answered before any filing rule: the patrol may have closed,
+    // the cap filled or the token aged since. Null with the switch off, so nothing is read or kept.
+    const retryKey = body.daily === true && safeRetryOn() ? scoreRetryKey(body) : null;
+    const receipt = retryKey ? store.getScoreReceipt(retryKey) : undefined;
+    if (receipt) return replyFromReceipt(res, receipt, user, run, body);
+
     // Graze and kill-rate ceilings follow the Daily's actual mutators.
     // Date permissions are enforced right after; this only scales ceilings.
     run.mutatorNames = body.daily === true ? scheduledMutatorNames(body.dailyDate) : null;
@@ -1399,6 +1465,10 @@ const routes = {
     const fairnessCap = fairness ? dailyFairnessLimit(fairness) : DAILY_MAX_ATTEMPTS;
 
     const txResult = store.withTransaction(() => {
+      // Read again under the write lock: another process may have filed it meanwhile.
+      const raced = retryKey ? store.getScoreReceipt(retryKey) : undefined;
+      if (raced) return { receipt: raced };
+
       // Server-enforced ranked Daily budget. Count max of filed scores and
       // daily_attempt_ledger so DELETE /api/me + recreate same callsign cannot
       // reset attempts on the same day. When daily.fairness is ON on the run's
@@ -1441,11 +1511,12 @@ const routes = {
 
       if (tokenNonce) {
         if (!store.consumeRunTokenNonce(tokenNonce, now + RUN_TOKEN_NONCE_TTL_MS)) {
-          return { errorStatus: 422, errorBody: { error: "run token already used" } };
+          return { errorStatus: 422, errorBody: retryKey ? RUN_ALREADY_FILED : { error: "run token already used" } };
         }
       }
 
-      store.insertScore(user.id, { ...run, dailyDate, ruleset, mutator, verified });
+      const scoreId = store.insertScore(user.id, { ...run, dailyDate, ruleset, mutator, verified });
+      if (retryKey) store.insertScoreReceipt(retryKey, scoreId, now + RUN_TOKEN_NONCE_TTL_MS);
       if (dailyDate) store.bumpDailyAttemptLedger(user.callsign, dailyDate, now);
 
       // Daily Orders: today's daily only (never archive, Classic, or anonymous),
@@ -1487,6 +1558,7 @@ const routes = {
       return { errorStatus: 0, unrankedLegacy: false, worldRank, newBadges, ordersResult, best };
     });
 
+    if (txResult.receipt) return replyFromReceipt(res, txResult.receipt, user, run, body);
     if (txResult.errorStatus) return json(res, txResult.errorStatus, txResult.errorBody);
     if (txResult.unrankedLegacy) {
       return json(res, 200, {
@@ -1501,7 +1573,6 @@ const routes = {
 
     if (dailyDate) invalidateDailyBoard(dailyDate);
     const { worldRank, newBadges, ordersResult, best } = txResult;
-    const dailyRankInfo = dailyDate ? dailyRankCombinedWithBots(user.id, dailyDate, now) : null;
 
     // Daily Patrol returns combined daily rank and skips all-time worldRank /
     // countryRank scans; non-daily Classic and Iron Rain keep all-time ranks.
@@ -1512,17 +1583,13 @@ const routes = {
         !dailyDate && user.country
           ? store.rankOf(user.id, { country: user.country, mode: run.mode, gameMode })
           : null,
-      dailyRank: dailyRankInfo?.rank ?? null,
-      nextAbove: sanitizeEntry(
-        dailyDate
-          ? nextAboveCombinedDailyWithBots(user.id, dailyDate, now, dailyRankInfo?.best ?? null)
-          : store.nextAbove(user.id, run.mode, gameMode),
-      ),
-      nextWingmate: sanitizeEntry(
-        dailyDate
-          ? store.nextWingmateAboveCombinedDaily(user.id, dailyDate, dailyRankInfo?.best ?? null)
-          : store.nextWingmateAbove(user.id, run.mode, gameMode),
-      ),
+      ...(dailyDate
+        ? dailyStanding(user, dailyDate, now)
+        : {
+            dailyRank: null,
+            nextAbove: sanitizeEntry(store.nextAbove(user.id, run.mode, gameMode)),
+            nextWingmate: sanitizeEntry(store.nextWingmateAbove(user.id, run.mode, gameMode)),
+          }),
       newBadges,
       ...(ordersResult ? { orders: ordersResult } : {}),
     });
@@ -2201,11 +2268,12 @@ const server = http.createServer(async (req, res) => {
   }
 });
 
-// Expired sessions, run-token nonces, and daily attempt ledger rows are swept
-// on boot and once a day (Apple deletion privacy compliance + table hygiene).
+// Expired sessions, run-token nonces, score receipts, and daily attempt ledger rows are
+// swept on boot and once a day (Apple deletion privacy compliance + table hygiene).
 function runDailyPurge() {
   store.purgeExpiredSessions();
   store.purgeExpiredRunTokenNonces();
+  store.purgeExpiredScoreReceipts();
   store.purgeExpiredDailyAttemptLedger();
 }
 runDailyPurge();

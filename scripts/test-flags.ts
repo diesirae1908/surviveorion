@@ -17,6 +17,7 @@ import {
   botsV2ParamsFor,
   dailyFairnessParamsFor,
   dailyLateFinishOn,
+  safeRetryOn,
   funnelParams,
   medalsV2ParamsFor,
   ordersParamsFor,
@@ -324,6 +325,7 @@ check("expected switch keys, all default off", (() => {
     "anticheat",
     "daily.fairness",
     "daily.lateFinish",
+    "scores.safeRetry",
     "medals.v2",
     "bots.v2",
     "board.realOnly",
@@ -448,6 +450,12 @@ check("new growth switches all default null/off", (() => {
     snap.funnel === null
   );
 })());
+for (const enabled of [null, false, true]) {
+  resetFlagsForTest();
+  const versions = enabled === null ? [] : [row(1, "2026-01-01", enabled, {}, "safe0001")];
+  setRemoteFeatures({ schema: 1, today: "2026-12-18", flags: { "scores.safeRetry": { kind: "client", versions } } });
+  check(`scores.safeRetry, row ${enabled}: on only when a row says so`, safeRetryOn() === (enabled === true));
+}
 for (const [enabled, runToken] of [[false, true], [true, false], [true, true]]) {
   resetFlagsForTest();
   setRemoteFeatures({

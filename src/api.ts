@@ -249,8 +249,11 @@ export class Api {
     return this.premiumActive || this.tier === "premium" || this.tier === "admin";
   }
 
-  /** `optional`: a background request whose failure must not mark the server offline (that gates launch and score submission). */
-  private async request<T>(method: string, path: string, body?: unknown, optional = false): Promise<T> {
+  /**
+   * `optional`: a background request whose failure must not mark the server offline (that gates launch and score submission).
+   * `whole`: a success whose body was cut off counts as a lost reply. Only for a request that is safe to repeat.
+   */
+  private async request<T>(method: string, path: string, body?: unknown, optional = false, whole = false): Promise<T> {
     const viewer = this.signIn;
     const headers: Record<string, string> = {};
     if (body !== undefined) headers["Content-Type"] = "application/json";
@@ -269,7 +272,10 @@ export class Api {
       throw new ApiError("can't reach the community server", 0);
     }
 
-    const data = await res.json().catch(() => ({}));
+    const data = await res.json().catch(() => {
+      if (whole && res.ok) throw new ApiError("the reply was cut off", 0);
+      return {};
+    });
     if (res.status === 401 && this.token && viewer === this.signIn) this.onSessionRejected?.();
     if (!res.ok) {
       throw new ApiError(
@@ -736,7 +742,9 @@ export class Api {
     orderStats?: { grazes: number };
     /** Server-signed run token requested asynchronously on run launch. */
     runToken?: string;
-  }): Promise<SubmitResult> {
+    /** scores.safeRetry: random id of this flight, only when it has no run token. */
+    retryKey?: string;
+  }, safeRetry = false): Promise<SubmitResult> {
     const viewer = this.signIn;
     return this.request<SubmitResult>("POST", "/api/scores", {
       ...run,
@@ -744,7 +752,7 @@ export class Api {
       deviceId: loadDeviceId(),
       // 0-based index of the run just finished. onGameOver bumps the count first.
       runIndex: Math.max(0, loadRunCount() - 1),
-    }).then((r) => {
+    }, false, safeRetry).then((r) => {
       if (viewer === this.signIn) this.applyOrdersResult(r.orders, run.dailyDate);
       return r;
     });

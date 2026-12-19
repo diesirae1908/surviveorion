@@ -99,7 +99,7 @@ function boot(over: Env = {}): { env: Env; pending: Pending[]; ui: Record<string
     runIsFirstFlight: false, runIsUnranked: false, runRefunded: false, runGameMode: "classic", runMode: "desktop",
     bestScore: 0, bestTime: 0, prevBestScore: 0, prevBestTime: 0, lastRunWasBest: false, lastRunWasBestTime: false,
     recordBeaten: false, reviewCandidate: null, lastRunShare: null, finishedRun: null, latestDailyResult: null,
-    activeRunToken: null, activeRunTokenSeq: 0, activeRecording: null, sessionRecording: null, lastClipBlob: null,
+    activeRunToken: null, activeRunTokenSeq: 0, activeFlight: {}, safeRetryOn: () => false, activeRecording: null, sessionRecording: null, lastClipBlob: null,
     lastClipReady: null, lastClipCapped: false, lastClipSidecar: null, lastClipBasename: null, clipPowerLog: [],
     currentViewScale: 1, runChallengeTarget: null, lastFirstFlightHint: "", SHARE_TRACE_BOX: { w: 1, h: 1 },
     // entitlements and switches (defaults: free cap of 3, fairness off)
@@ -211,6 +211,60 @@ for (const time of [14.99, 15]) {
     check(`archive ${time}s: free wipeout flag as before`, last(t, "showGameOver").refunded === time < 15);
   });
 }
+
+await scenario("scores.safeRetry: one id per launch", async () => {
+  seed({ ...SEED, used: 0 });
+  const t = boot({ safeRetryOn: () => true });
+  const id = (i: number): string => JSON.stringify([t.pending[i].run.runToken, t.pending[i].run.retryKey]);
+  launch(t, "daily");
+  await flush();
+  die(t, 60, 800);
+  t.pending[0].fail();
+  await flush();
+  t.env.activeRunToken = "late"; // the token answer lands after the first submit
+  last(t, "showGameOverSubmitError")();
+  t.call.showGameOverUi();
+  check("Retry and a redraw keep the id of the first submit", /^[0-9a-f-]{36}$/.test(t.pending[0].run.retryKey) && id(1) === id(0) && id(2) === id(0), t.pending.map((p) => p.run));
+  t.pending[1].ok(answer(7));
+  t.pending[2].ok(answer(7));
+  await flush();
+  launch(t, "daily");
+  await flush();
+  die(t, 60, 800);
+  check("the next launch, with the same numbers, gets its own", /^[0-9a-f-]{36}$/.test(t.pending[3].run.retryKey) && id(3) !== id(0), t.pending[3].run);
+  t.env.token = "tok";
+  launch(t, "daily");
+  await flush();
+  die(t, 60, 800);
+  check("a launch with a run token sends that and no id", t.pending[4].run.runToken === "tok" && !t.pending[4].run.retryKey, t.pending[4].run);
+  launch(t, "daily");
+  await flush();
+  die(t, 10, 80);
+  check("a refunded run is not a Daily and sends no id", !("retryKey" in t.pending[5].run) && !t.pending[5].run.daily, t.pending[5].run);
+
+  // a guest save still open when the next flight launches must not lend it its name
+  seed({ ...SEED, used: 0 });
+  const g = boot({ safeRetryOn: () => true });
+  g.env.api.signedIn = false;
+  g.env.api.user = null;
+  let signup: () => void = noop;
+  g.env.api.guestSignup = () => new Promise<boolean>((ok) => (signup = () => {
+    g.env.api.signedIn = true;
+    g.env.api.user = { callsign: "Pilot", country: "CA" };
+    ok(false);
+  }));
+  g.env.guessCountry = () => "CA";
+  launch(g, "daily");
+  await flush();
+  die(g, 60, 800);
+  void last(g, "showGameOverGuestPrompt").onSave("Pilot");
+  launch(g, "daily");
+  signup();
+  await flush();
+  die(g, 60, 900);
+  const [older, newer] = g.pending.map((p) => p.run);
+  check("a save that outlives its result keeps its own id", older.score === 800 && newer.score === 900 && !!older.retryKey && !!newer.retryKey && older.retryKey !== newer.retryKey, [older, newer]);
+});
 
 await scenario("archive result", async () => {
   seed({ ...SEED, used: 3, best: { ...SEED.best, score: 2000 } });

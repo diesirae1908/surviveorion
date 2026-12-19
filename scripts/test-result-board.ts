@@ -5,7 +5,8 @@
  *
  * Offline. Lifts the real result functions out of main.ts (it boots the game on import, see
  * test-archive-isolation.ts) and runs them over the real Ui, Api and save.ts. Only fetch,
- * the DOM and what surrounds the result are stand-ins.
+ * the DOM and what surrounds the result are stand-ins. The `scores.safeRetry` cases pass the
+ * client's requests to the real server, on this machine with a temporary SQLite file.
  * Run: npx tsx scripts/test-result-board.ts
  */
 import assert from "node:assert/strict";
@@ -143,18 +144,22 @@ g.cancelAnimationFrame = () => {};
 // --- fetch: every request waits until the test answers it ---
 interface Req {
   url: string;
+  method: string;
   headers: Record<string, string>;
   body: any;
   ok: (data: unknown, status?: number) => void;
   fail: () => void;
+  /** A 200 whose body never finished. */
+  cut: () => void;
 }
 let reqs: Req[] = [];
 g.fetch = (url: string, init: any) =>
   new Promise((res, rej) =>
     reqs.push({
-      url, headers: init.headers, body: init.body ? JSON.parse(init.body) : undefined,
+      url, method: init.method, headers: init.headers, body: init.body ? JSON.parse(init.body) : undefined,
       ok: (data, status = 200) => res({ ok: status < 400, status, json: async () => data }),
       fail: () => rej(new TypeError("offline")),
+      cut: () => res({ ok: true, status: 200, json: async () => { throw new SyntaxError("Unexpected end of JSON input"); } }),
     }),
   );
 const boards = (): Req[] => reqs.filter((r) => r.url.includes("/api/leaderboard/daily"));
@@ -168,11 +173,12 @@ const medals = await import("../src/medals");
 const goal = await import("../src/gameOverGoal");
 const { patrolDateStr } = await import("../src/patrolDate");
 const { dailyNumber } = await import("../src/share");
-const { shouldSubmit } = await import("../src/flags");
+const { safeRetryOn, setRemoteFeatures, shouldSubmit } = await import("../src/flags");
 const { sanitizeCallsignForDisplay } = await import("../src/nickname");
 const { Api, ApiError } = await import("../src/api");
 const { Ui, deriveGameOverRank } = await import("../src/ui");
 const { CommunityUi } = await import("../src/community");
+const { scoreLab } = await import("./fixtures/score-server.mjs");
 const { parseSessionEvent, parseTierEvent, shellForceRequested } = await import("../src/appShell");
 
 const ROOT = path.resolve(new URL(".", import.meta.url).pathname, "..");
@@ -213,7 +219,7 @@ function boot(over: Env = {}, v2 = false): { env: Env; call: Record<string, (...
     utcDateStr: (y: number, m: number, d: number) => new Date(Date.UTC(y, m, d)).toISOString().slice(0, 10),
     runIsTraining: false, runIsFirstFlight: false, runIsDaily: true, runIsUnranked: false, runRefunded: false,
     runGameMode: "classic", runMode: "desktop", activeRunToken: null, runPatrolDate: TODAY,
-    PATROL_CLOSED_CODES: new Set(), dailyLateFinishOn: () => true,
+    PATROL_CLOSED_CODES: new Set(), dailyLateFinishOn: () => true, activeFlight: {}, safeRetryOn: () => false,
     bestScore: 500, prevBestScore: 0, prevBestTime: 0, lastRunWasBest: false, lastRunWasBestTime: false,
     lastClipBlob: null, sessionRecording: null, lastClipCapped: false, runChallengeTarget: null, SHARE_TRACE_BOX: { w: 1, h: 1 },
     settings: {}, orders: { runStats: () => null },
@@ -1248,6 +1254,138 @@ await test("a full board (100 rows) never claims a total or a place below it", a
   await flush();
   assert.equal(goalText(), "Beat your best today: 500");
 });
+
+// --- scores.safeRetry: the real client against the real server, with the reply lost on the way ---
+
+const LAYOUTS = [
+  { name: "no run secret", secret: "", strict: false, signed: false },
+  { name: "token not checked", secret: "s".repeat(32), strict: false, signed: true },
+  { name: "fairness + anticheat, token", secret: "s".repeat(32), strict: true, signed: true },
+  { name: "fairness + anticheat, no token", secret: "s".repeat(32), strict: true, signed: false },
+];
+const lab = scoreLab();
+let pilots = 0;
+let hour = NOON - 8 * 3600_000; // each flight gets its own ten minutes, so no rate limit is shared
+const relay = async (server: any, r: Req, reply: "ok" | "lost" | "cut" = "ok"): Promise<any> => {
+  const answer = await server.call(r.method, r.url, r.body, r.headers.Authorization?.slice(7));
+  if (reply === "lost") r.fail();
+  else if (reply === "cut") r.cut();
+  else r.ok(answer.body, answer.status);
+  await flush();
+  return answer;
+};
+const filed = (name: string): number =>
+  Number(lab.sql("SELECT COUNT(*) AS c FROM scores s JOIN users u ON u.id = s.user_id WHERE u.callsign = ?", name)[0].c);
+/** A guest flies a minute, dies, saves a name; the score request is out and unanswered. */
+async function savedByGuest(server: any, v2: boolean, signed: boolean) {
+  const t = boot({ safeRetryOn }, v2);
+  const { env, call } = t;
+  clock = hour += 600_000;
+  await server.at(clock);
+  const minted = env.api.requestRunToken(undefined, TODAY);
+  await relay(server, reqs.at(-1)!);
+  const token = await minted;
+  if (signed) env.activeRunToken = token;
+  await server.at((clock += 60_000));
+  call.showGameOverUi();
+  const name = `Pilot${++pilots}`;
+  input()!.value = name;
+  await tap("Save score");
+  await relay(server, reqs.at(-1)!);
+  await relay(server, accounts().at(-1)!);
+  assert.equal(scores().length, 1);
+  return { env, call, name, token };
+}
+const named = (r: Req): string => JSON.stringify([r.body.runToken, r.body.retryKey]);
+
+try {
+  for (const { name, secret, strict, signed } of LAYOUTS) {
+    const server = await lab.start({ now: hour, secret });
+    await server.setFlag("anticheat", strict, TODAY);
+    await server.setFlag("daily.fairness", strict, TODAY);
+    for (const on of [false, true]) {
+      await server.setFlag("scores.safeRetry", on, TODAY);
+      setRemoteFeatures((await server.call("GET", "/api/config")).body.features);
+      for (const v2 of [false, true]) {
+        const tag = `${v2 ? "result v2" : "old layout"}, ${name}`;
+        if (!on) {
+          await test(`${tag}: switch off, nothing new is sent and a lost reply ends as before`, async () => {
+            const t = await savedByGuest(server, v2, signed);
+            assert.ok(!("retryKey" in scores()[0].body));
+            await relay(server, scores()[0], "lost");
+            await tap("Retry");
+            const again = await relay(server, scores()[1]);
+            if (strict && signed) {
+              assert.equal(again.status, 422);
+              assert.ok(button("Retry"), "refused for good, still offering Retry");
+            }
+            assert.equal(filed(t.name), strict && signed ? 1 : 2);
+            const cut = await savedByGuest(server, v2, signed);
+            await relay(server, scores()[0], "cut");
+            assert.ok(!button("Retry") && filed(cut.name) === 1, "a cut reply still counts as saved");
+          });
+          continue;
+        }
+        for (const reply of ["lost", "cut"] as const) {
+          await test(`${tag}: reply ${reply}, Retry shows the rank of the one saved score`, async () => {
+            const t = await savedByGuest(server, v2, signed);
+            const first = scores()[0];
+            assert.ok(signed ? first.body.runToken === t.token && !("retryKey" in first.body) : /^[0-9a-f-]{36}$/.test(first.body.retryKey));
+            assert.ok(reqs.filter((r) => r.url.endsWith("/api/runs")).every((r) => !("retryKey" in r.body)), "no id in telemetry");
+            const landed = await relay(server, first, reply);
+            assert.equal(landed.status, 200);
+            t.env.activeRunToken = t.token; // a token that lands late never renames the flight
+            await tap("Retry");
+            await relay(server, scores()[1], reply);
+            await tap("Retry");
+            const again = await relay(server, scores()[2]);
+            assert.equal(again.status, 200);
+            assert.match(line(), new RegExp(`#${again.body.dailyRank}\\b`));
+            assert.ok(!button("Retry") && again.body.newBadges.length === 0);
+            // back from PILOT LOGIN the result is drawn, and sent, once more
+            t.call.showGameOverUi();
+            await relay(server, scores()[3]);
+            assert.deepEqual([...new Set(scores().map(named))], [named(first)]);
+            assert.ok(![...store.values()].some((v) => first.body.retryKey && v.includes(first.body.retryKey)), "never stored on the device");
+            assert.equal(filed(t.name), 1);
+          });
+        }
+        await test(`${tag}: a run that can never be saved again says so, without Retry`, async () => {
+          const t = await savedByGuest(server, v2, signed);
+          await relay(server, scores()[0], "lost");
+          lab.sql("UPDATE scores SET score = score + 1 WHERE id = (SELECT MAX(id) FROM scores)");
+          await tap("Retry");
+          const refused = await relay(server, scores()[1]);
+          assert.equal(refused.status, 422);
+          assert.match(line(), /This run was already filed/);
+          assert.ok(!button("Retry") && filed(t.name) === 1);
+        });
+      }
+    }
+    await server.stop();
+  }
+  for (const v2 of [false, true]) {
+    for (const signed of [false, true]) {
+      await test(`${v2 ? "result v2" : "old layout"}: lost before midnight, retried after (${signed ? "token" : "random id"})`, async () => {
+        hour = NOON + 12 * 3600_000 - 720_000; // midnight Pacific comes two minutes after the launch
+        const server = await lab.start({ now: hour, secret: "s".repeat(32) });
+        const t = await savedByGuest(server, v2, signed);
+        await relay(server, scores()[0], "lost");
+        clock += 120_000;
+        await server.at(clock);
+        assert.equal(patrolDateStr(), TOMORROW);
+        await tap("Retry");
+        const again = await relay(server, scores()[1]);
+        await server.stop();
+        assert.equal(again.status, 200);
+        assert.match(line(), new RegExp(`#${again.body.dailyRank}\\b`));
+        assert.equal(filed(t.name), 1);
+      });
+    }
+  }
+} finally {
+  await lab.close();
+}
 
 await test("Enter and Space activate focused controls and never fly from PILOT LOGIN", async () => {
   const { isTypingTarget } = await import("../src/input");

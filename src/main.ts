@@ -36,6 +36,7 @@ import {
   overlayEntryOn,
   parsePreviewFlags,
   resolveRunRules,
+  safeRetryOn,
   shouldSubmit,
   shouldRecordLocalBest,
   rulesetStamp,
@@ -955,6 +956,12 @@ let runRefunded = false;
 /** Server-signed run token requested asynchronously on run launch (never blocks start). */
 let activeRunToken: string | null = null;
 let activeRunTokenSeq = 0;
+/**
+ * scores.safeRetry: what names this flight to the server, fixed by its first Daily submit so
+ * a guest save, a sign-in, a redraw and every Retry name the same one. In memory only; each
+ * launch gets a new object, so an older run still saving keeps its own.
+ */
+let activeFlight: { id?: { runToken?: string; retryKey?: string } } = {};
 /** Opt-in local recording of the run in progress (see recorder.ts), if any. */
 let activeRecording: RecordingHandle | null = null;
 /** CREW recording mode: tab capture that keeps running through menus / game over. */
@@ -2242,6 +2249,7 @@ function startRun(): void {
   // counts); preview and unranked practice runs never spend attempts
   if (DAILY_ONLY && runIsDaily && !PREVIEW_ACTIVE && !isArchiveRun() && !runIsUnranked) useDailyAttempt(runPatrolDate);
   runRefunded = false;
+  activeFlight = {};
   activeRunToken = null;
   const tokenSeq = ++activeRunTokenSeq;
   if (!runIsTraining && !runIsFirstFlight && !runIsUnranked && !PREVIEW_ACTIVE && api.online) {
@@ -3075,6 +3083,13 @@ function submitRun(finished: FinishedRun): void {
   // From here the run belongs to this pilot: no other account may file it.
   let saved = false;
   let sent = false; // in flight or filed; only a failure opens it again
+  const flight = activeFlight;
+  /** Off, or not a Daily: the run as it always was. */
+  const send = (): Promise<SubmitResult> => {
+    if (!run.daily || !safeRetryOn()) return api.submitScore(run);
+    flight.id ??= run.runToken ? { runToken: run.runToken } : { runToken: undefined, retryKey: crypto.randomUUID() };
+    return api.submitScore({ ...run, ...flight.id }, true);
+  };
   // retry bypasses the api.online gate: a transient failure marks us offline
   const trySubmit = async (): Promise<void> => {
     if (sent) return;
@@ -3087,12 +3102,16 @@ function submitRun(finished: FinishedRun): void {
     const session = api.signIn;
     let result: SubmitResult;
     try {
-      result = await api.submitScore(run);
+      result = await send();
     } catch (e) {
       sent = false;
       if (finishedRun !== finished || handlePatrolRefusal(e)) return;
       if (e instanceof ApiError && e.status === 429 && e.code === "DAILY_LIMIT") {
         ui.showGameOverSignIn("All ranked attempts used for this patrol. Check the board for your best.", null);
+        return;
+      }
+      if (e instanceof ApiError && e.code === "RUN_ALREADY_FILED") {
+        ui.showGameOverSignIn("This run was already filed. It can't be saved again.", null);
         return;
       }
       if (!(e instanceof ApiError) || e.status !== 401) ui.showGameOverSubmitError(trySubmit);

@@ -75,6 +75,7 @@ const EXPECTED_KEYS = [
   "anticheat",
   "daily.fairness",
   "daily.lateFinish",
+  "scores.safeRetry",
   "medals.v2",
   "bots.v2",
   "board.realOnly",

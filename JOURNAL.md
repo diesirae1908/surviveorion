@@ -4,6 +4,20 @@ Newest first. Every substantive change gets a dated entry here (what changed,
 why, commit hash, follow-ups), committed together with the work. See
 `AGENTS.md` -> "Recording your work".
 
+## 2026-12-19 PT | A retry after a lost reply can return the saved score (prototype, off)
+
+Reproduced on `05faeb7` in both result layouts. When the server saves a Daily but its reply is lost, Retry sends the run again. Without a checked run token the flight counts twice and uses a second attempt. With `anticheat` on, the signed token is already spent, so every Retry gets 422 and the result offers Retry forever.
+
+New switch `scores.safeRetry` (client, ops), off with no row. On, the server keeps a receipt for each filed Daily in `score_receipts`: one key, one score id, one expiry. The key is the random nonce of a signature-checked run token, also when `anticheat` is off. A flight without a token uses a random id made at its first submit. That choice holds through the guest save, a sign-in, a redraw and every Retry. It lives in memory and goes at the next launch. The same account with the same stored run and date gets its current rank and best, with no new score, run row, attempt, order or badge. Anything else under that key gets one generic refusal, shown without Retry. A 200 cut off in transit offers Retry instead of passing as saved.
+
+The receipt is written in the score's transaction, deleted with the score or account, and swept with the nonces. Spent nonces are untouched, so a deleted run's token stays spent. Scoring, caps and the checks on a new score are unchanged. Off: no receipt is read or written, and the client sends nothing new. The empty table is created at boot either way.
+
+`test:safe-retry-server` runs real server processes on temporary SQLite files: four rule sets, restart, third attempt, two processes at once, changed pilot or data, deletion, midnight, expiry and the off behaviour. `test:result-board` runs the real client against that server in both layouts. Synthetic pilots only.
+
+Known limits: a retry that crosses a switch change follows the state at that moment, so turning it off between the save and the Retry brings the old result back. A page that loaded its config before the switch went on sends no random id until it reads the config again. The receipt lasts 3 days, then the normal rules answer. Not checked on an iPhone or in a browser.
+
+Not approved for players: no row exists, and activation, retention and the privacy text need Lucas. Proposed wording for the data list in `public/privacy.html`, not applied: "**Score receipts.** When you file a Daily Patrol score, we keep a random code for that flight next to the score for up to four days. It lets us recognise the same run if your connection drops and the game sends it again, so it counts once. The code is different for every flight, is not used to track you, and is deleted with your account." See git log for the commit.
+
 ## 2026-12-19 PT | Keep the guest form when Settings closes without a sign-in
 
 Clearing an already empty session no longer looks like a pilot switch. The original guest can save after cancelling Settings. If a guest reopens successfully but the result closes or the profile fails, the shell still receives that guest's session.
