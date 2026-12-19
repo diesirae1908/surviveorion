@@ -4602,7 +4602,11 @@ export class Ui {
     if (!line) return;
     line.innerHTML = "";
 
-    if (handlers.awaitingRank) line.appendChild(this.el("div", "rank-provisional", ""));
+    if (handlers.awaitingRank) {
+      const slot = this.el("div", "rank-provisional", "");
+      slot.setAttribute("aria-live", "polite");
+      line.appendChild(slot);
+    }
 
     line.appendChild(
       this.el("div", "guest-save-title", "Enter a name to save your score to the leaderboard"),
@@ -4622,6 +4626,7 @@ export class Ui {
     line.appendChild(signIn);
 
     const submit = async (): Promise<void> => {
+      if (save.disabled) return; // Enter in the field also invokes this handler.
       const value = name.value.trim();
       if (!/^[A-Za-z0-9_\- ]{3,20}$/.test(value)) {
         error.textContent = "3-20 characters: letters, digits, spaces, - or _";

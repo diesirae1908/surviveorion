@@ -4,15 +4,19 @@ Newest first. Every substantive change gets a dated entry here (what changed,
 why, commit hash, follow-ups), committed together with the work. See
 `AGENTS.md` -> "Recording your work".
 
-## 2026-12-19 PT: Guest save form no longer waits for the board; result reads today's rivals fresh
+## 2026-12-19 PT | Guest saving and rival refresh
+
+- Review of `c86a85b`. The pace display uses an optional read too. After an unrelated mid-flight network failure an eligible Daily still offers the guest form or attempts the signed-in submission with Retry on failure. An outage can still block the next launch.
+- A click followed by Enter during a pending save sent two guest requests. One submission now runs at a time. An incomplete board cannot replace a goal or produce a projected rank. Below the top 100 the nearest rival may be missing, so show the personal goal. Added tests and a polite screen reader announcement for the projected rank.
 
 - Why: on the result screen the guest form (Save score, Sign in) was built only after the board request settled, so a slow or hanging read hid it. The board was also fetched only when none was cached for the day: with an empty lobby board, a guest scoring 500 after others posted 900 and 800 got no projected rank and no rival until the lobby refreshed.
 - What (`src/main.ts`): the form opens at once. `refreshResultBoard` then makes one background read per result, shared by the goal line and the guest rank, and only when one of them can use it. Its answer is dropped if it fails, the result is gone, the pilot changed (signup included) or the patrol day turned. No read for archive, closed (launched before midnight), preview, unranked or refunded runs. The cached board still feeds the first goal line; the projected rank only ever comes from the fresh read. An older board answer never replaces a newer one in the cache.
 - What (`src/ui.ts`, `src/style.css`): the projected rank has a reserved line in the form, filled in place. The field keeps its text and focus, nothing moves, and a saved rank is never overwritten.
 - What (`src/api.ts`): a failed optional board read no longer marks the server offline, which used to block the next score submission.
 - What (`src/gameOverGoal.ts`): the server returns at most 100 rows. On a full board the line is "Would be #N today" without a total, and there is no line for a score below every row.
-- Unchanged: server, scoring, gameplay, pricing, data collected, what is submitted and when. No switch: this is a bug fix, not a rule.
+- Server eligibility, scoring, gameplay, pricing and data fields are unchanged. No new switch.
 - Tests: new `npm run test:result-board` (in `npm test`) runs the real result functions, `Ui` (both layouts) and `Api` offline; `test-gameover-goal.ts` covers the 100-row limit; `test-archive-isolation.ts` uses the real board functions. Commit: see `git log`.
+
 ## 2026-12-19 PT | Challenge test uses its patrol date
 
 - The admin default day had already changed to December 19 in Vancouver while challenges were still on December 18 in Los Angeles. Reproduced the failure on the previous staging source. Query the fixture patrol explicitly and check that turning challenges off preserves every counter. No change to the report or player data.

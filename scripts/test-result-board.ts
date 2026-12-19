@@ -337,12 +337,49 @@ await test("failed read: form, online flag and submission unaffected", async () 
 });
 
 await test("server error or a malformed answer is ignored", async () => {
-  for (const [data, status] of [[{ error: "x" }, 500], [{}, 200]] as const) {
+  for (const [data, status] of [[{ error: "x" }, 500], [{}, 200], [board([{ callsign: "Ace" }]), 200],
+    [board([{ best: 900 }]), 200], [board([{ callsign: "Ace", best: null }]), 200]] as const) {
     const t = boot();
     t.call.showGameOverUi();
     boards()[0].ok(data, status);
     await flush();
     assert.ok(input() && rankText() === "" && t.env.cachedCombinedDaily === null);
+  }
+});
+
+await test("Enter during save cannot create a second signup and failure permits retry", async () => {
+  const t = boot();
+  t.call.showGameOverUi();
+  input()!.value = "Nova";
+  const signups = () => reqs.filter((r) => r.url.endsWith("/api/auth/guest"));
+  button("Save score")!.on.click[0]({});
+  input()!.on.keydown[0]({ key: "Enter" });
+  await flush();
+  assert.equal(signups().length, 1);
+  signups()[0].fail();
+  await flush();
+  input()!.on.keydown[0]({ key: "Enter" });
+  assert.equal(signups().length, 2);
+});
+
+await test("a failed pace lookup cannot hide guest saving or block a ranked score", async () => {
+  const callback = main.code.match(/fetchBoard: (\(\) => api\.dailyLeaderboardCombined\(.*?\)\.then\(toPaceRows\))/);
+  assert.ok(callback);
+  for (const signed of [false, true]) {
+    const t = boot();
+    if (signed) signIn(t);
+    const read = new Function("api", "toPaceRows", "BOARD_MAX_ROWS", "return " + callback[1])(t.env.api, noop, goal.BOARD_MAX_ROWS)();
+    boards()[0].fail();
+    await assert.rejects(read);
+    assert.equal(t.env.api.online, true);
+    t.env.api.online = false; // even if a separate request failed during this run
+    t.call.showGameOverUi();
+    if (signed) {
+      assert.equal(scores().length, 1);
+      scores()[0].fail();
+      await flush();
+      assert.ok(button("Retry"));
+    } else assert.ok(input());
   }
 });
 
@@ -446,7 +483,14 @@ await test("a full board (100 rows) never claims a total or a place below it", a
     boards()[0].ok(full);
     await flush();
     assert.equal(rankText(), line);
+    if (score === 500) assert.equal(goalText(), "Beat your best today: 500");
   }
+  const signed = boot();
+  signIn(signed, "P0");
+  signed.call.showGameOverUi();
+  boards()[0].ok(full);
+  await flush();
+  assert.equal(goalText(), "Beat your best today: 500");
 });
 
 if (!process.exitCode) console.log("\nAll result-board checks passed.");

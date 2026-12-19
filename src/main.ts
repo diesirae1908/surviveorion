@@ -75,7 +75,7 @@ import { sanitizeCallsignForDisplay, sanitizePinnedRow } from "./nickname";
 import { patrolDateStr } from "./patrolDate";
 import { clamp01, hashString, setRunSeed } from "./math";
 import { medalForScore, medalThresholdsFor, nextMedalHint } from "./medals";
-import { goalLine, goalRivals, goalUsesBoard, guestRankLine, type DatedGoalBoard, type GoalBoardEntry } from "./gameOverGoal";
+import { BOARD_MAX_ROWS, goalLine, goalRivals, goalUsesBoard, guestRankLine, type DatedGoalBoard, type GoalBoardEntry } from "./gameOverGoal";
 import {
   buildClipSidecar,
   clipSidecarBasename,
@@ -2193,7 +2193,7 @@ function startRun(): void {
     archive: isArchiveRun(),
     preview: PREVIEW_ACTIVE || world.rules.preview || runIsUnranked,
     online: api.online,
-    fetchBoard: () => api.dailyLeaderboardCombined(100).then(toPaceRows),
+    fetchBoard: () => api.dailyLeaderboardCombined(BOARD_MAX_ROWS, true).then(toPaceRows),
     ...(paceTarget ? { target: paceTarget, firstFlight: runIsFirstFlight } : {}),
   });
   if (runTarget && runTarget.status === "live") fireChallengeEvent(runTarget.code, "flew");
@@ -2268,11 +2268,20 @@ function completeFirstFlight(): void {
 }
 
 function datedBoard(d: DailyCombinedResponse): DatedGoalBoard {
+  // An incomplete row makes both the rank and the nearest opponent uncertain.
+  if (typeof d.date !== "string" || !Array.isArray(d.entries) ||
+      d.entries.some((e) => !Number.isFinite(e?.best) || typeof e.callsign !== "string" || !e.callsign.trim())) {
+    throw new Error("Incomplete daily board");
+  }
   return { date: d.date, entries: d.entries.map((e) => ({ callsign: e.callsign, score: e.best })) };
 }
 
 /** Pilots to chase on a patrol date, from the cached board (own row and other dates left out). */
-function rivalsOn(patrolDate: string): GoalBoardEntry[] {
+function rivalsOn(patrolDate: string, score: number): GoalBoardEntry[] {
+  // Check before removing the pilot's own row. A truncated board cannot
+  // identify the nearest rival when the run is below every visible score.
+  const rows = cachedCombinedDaily?.entries;
+  if (rows && rows.length >= BOARD_MAX_ROWS && rows.every((e) => e.score > score)) return [];
   const own = api.user?.callsign;
   return goalRivals(cachedCombinedDaily, patrolDate, own ? sanitizeCallsignForDisplay(own) : null);
 }
@@ -2280,7 +2289,7 @@ function rivalsOn(patrolDate: string): GoalBoardEntry[] {
 /** Read today's combined board and cache it for `rivalsOn`. `optional`: see `Api.request`. */
 async function readCombinedDaily(optional = false): Promise<DailyCombinedResponse> {
   const seq = ++boardReadSeq;
-  const d = await api.dailyLeaderboardCombined(200, optional);
+  const d = await api.dailyLeaderboardCombined(BOARD_MAX_ROWS, optional);
   const board = datedBoard(d);
   if (seq > cachedBoardSeq) {
     cachedBoardSeq = seq;
@@ -2316,7 +2325,7 @@ async function refreshResultBoard(
   }
   if (finishedRun !== run || !api.signedIn !== guest || api.user?.callsign !== pilot) return;
   if (cachedCombinedDaily?.date !== run.day || patrolDateStr() !== run.day) return;
-  const board = rivalsOn(run.day);
+  const board = rivalsOn(run.day, run.score);
   if (goal) ui.setGameOverGoalLine(goalLine(run.score, goal.thresholds, board, goal.bestToday));
   if (guest) ui.setGameOverGuestRank(guestRankLine({ score: run.score, board, signedIn: false, refunded: false }));
 }
@@ -2613,7 +2622,7 @@ function showGameOverUi(): void {
         // an archive or closed patrol has no board to chase here and no "today" to beat
         hint: archive || closed
           ? nextMedalHint(bestScoreToday, thresholds)
-          : goalLine(scoreNow, thresholds, rivalsOn(runPatrolDate), bestScoreToday),
+          : goalLine(scoreNow, thresholds, rivalsOn(runPatrolDate, scoreNow), bestScoreToday),
       };
       if (!medalTier && goalUsesBoard(scoreNow, thresholds)) boardGoal = { thresholds, bestToday: bestScoreToday };
     }
@@ -2824,7 +2833,9 @@ function submitRun(finished: FinishedRun): void {
   // A switch preview (rules.preview) never submits in any mode.
   if (!shouldSubmit(world.rules)) return;
   if (runIsDaily && PREVIEW_ACTIVE) return;
-  if (!api.online) return;
+  // A mid-flight request can fail even when the score endpoint is reachable.
+  // An eligible Daily still gets its guest form or a real submit and Retry.
+  if (!api.online && !finished.countsToday) return;
   const run = {
     score: Math.floor(world.score),
     timeSurvived: world.time,
@@ -2858,7 +2869,7 @@ function submitRun(finished: FinishedRun): void {
     return true;
   };
   if (!api.signedIn) {
-    void api.logRun(run).catch(() => {}); // analytics only, fire-and-forget
+    if (api.online) void api.logRun(run).catch(() => {}); // analytics only, fire-and-forget
     // past midnight a guest can only be filed with launch proof and the switch on: without
     // them, do not ask for a name the score cannot use
     const closed = run.liveLaunch === true && finished.day !== patrolDateStr();
