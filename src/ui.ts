@@ -2344,6 +2344,8 @@ export class Ui {
       if (me) return `#${me.rank} today`;
     }
     if (!info.callsign && this.dailyBoardFull) {
+      // nobody to rank against yet: "Would be #1" would mislead
+      if (this.dailyBoardFull.length === 0) return "Your best today";
       const { rank } = provisionalRank(
         best.score,
         this.dailyBoardFull.map((r) => ({ callsign: r.callsign, score: r.score })),

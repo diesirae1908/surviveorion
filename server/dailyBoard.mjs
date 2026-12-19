@@ -16,9 +16,19 @@ const BOARD_CACHE_TTL_MS = 5_000;
 const BOARD_CACHE_MAX = 14;
 const boardCache = new Map();
 
-function botsV2ForDate(dailyDate, override) {
-  if (override !== undefined) return override;
-  return resolveFlag("bots.v2", dailyDate, rowsForKey("bots.v2"));
+/**
+ * The one place that decides which virtual rows a patrol date shows. Board,
+ * rank and nearest target all read it, so they can never disagree. With
+ * `board.realOnly` ON for the date there are none, whatever `bots.v2` says.
+ * `tag` is the board cache key part: a switch change shows on the next read.
+ */
+function virtualRowsPolicy(dailyDate, botsV2Override) {
+  if (resolveFlag("board.realOnly", dailyDate, rowsForKey("board.realOnly"))?.enabled === true) {
+    return { tag: "realOnly", visible: () => [] };
+  }
+  const botsV2 =
+    botsV2Override !== undefined ? botsV2Override : resolveFlag("bots.v2", dailyDate, rowsForKey("bots.v2"));
+  return { tag: botsV2CacheTag(botsV2), visible: (nowMs) => visibleDailyBots(dailyDate, nowMs, botsV2) };
 }
 
 /** Drop cached merged board for one patrol date (or all dates if omitted). */
@@ -65,27 +75,25 @@ export function dailyLeaderboardCombinedWithBots({
   const fetchLimit = Math.max(limit, 100);
   const writeGen = getScoresWriteGen();
   const dataVersion = getDbDataVersion();
-  const resolvedBots = botsV2ForDate(dailyDate, botsV2);
-  const botsTag = botsV2CacheTag(resolvedBots);
+  const policy = virtualRowsPolicy(dailyDate, botsV2);
   const cached = boardCache.get(dailyDate);
   if (
     cached &&
     cached.writeGen === writeGen &&
     cached.dataVersion === dataVersion &&
-    cached.botsTag === botsTag &&
+    cached.policyTag === policy.tag &&
     cached.fetchLimit >= fetchLimit &&
     Math.abs(nowMs - cached.nowMs) < BOARD_CACHE_TTL_MS
   ) {
     return cached.entries.slice(0, limit);
   }
   const real = dailyLeaderboardCombined({ dailyDate, limit: fetchLimit });
-  const bots = visibleDailyBots(dailyDate, nowMs, resolvedBots);
-  const entries = mergeDailyEntries(real, bots);
+  const entries = mergeDailyEntries(real, policy.visible(nowMs));
   if (boardCache.size >= BOARD_CACHE_MAX && !boardCache.has(dailyDate)) {
     const oldest = boardCache.keys().next().value;
     boardCache.delete(oldest);
   }
-  boardCache.set(dailyDate, { nowMs, fetchLimit, writeGen, dataVersion, botsTag, entries });
+  boardCache.set(dailyDate, { nowMs, fetchLimit, writeGen, dataVersion, policyTag: policy.tag, entries });
   return entries.slice(0, limit);
 }
 
@@ -97,10 +105,8 @@ export function dailyLeaderboardCombinedWithBots({
 export function dailyRankCombinedWithBots(userId, dailyDate, nowMs = Date.now(), botsV2 = undefined) {
   const me = dailyRankCombined(userId, dailyDate);
   if (!me) return null;
-  const resolvedBots = botsV2ForDate(dailyDate, botsV2);
-  const bots = visibleDailyBots(dailyDate, nowMs, resolvedBots);
   let botsAhead = 0;
-  for (const b of bots) {
+  for (const b of virtualRowsPolicy(dailyDate, botsV2).visible(nowMs)) {
     if (b.best > me.best) botsAhead++;
   }
   return { rank: me.rank + botsAhead, best: me.best, mode: me.mode };
@@ -121,10 +127,8 @@ export function nextAboveCombinedDailyWithBots(
   const myBest = knownBest ?? getUserCombinedDailyBest(userId, dailyDate);
   if (!myBest) return null;
   const realAbove = nextAboveCombinedDaily(userId, dailyDate, myBest);
-  const resolvedBots = botsV2ForDate(dailyDate, botsV2);
-  const bots = visibleDailyBots(dailyDate, nowMs, resolvedBots);
   let botAbove = null;
-  for (const b of bots) {
+  for (const b of virtualRowsPolicy(dailyDate, botsV2).visible(nowMs)) {
     if (b.best <= myBest) continue;
     if (!botAbove || b.best < botAbove.best) botAbove = b;
   }

@@ -4,7 +4,7 @@ import "./styles/pilot.css"; // pilot dossier (lobby v3 PILOT tab)
 import "./styles/lobby.css"; // lobby v3 + tab bar (ui.lobby)
 import "./styles/briefing.css"; // mission briefing (ui.lobby.briefing)
 import "./styles/orders.css"; // orders panel, result block, ladder, board chips (orders)
-import { Api, ApiError, type BoardMode, type DailyHistoryEntry, type PaywallSource, type PaywallStep, type SubmitResult } from "./api";
+import { Api, ApiError, type BoardMode, type DailyCombinedResponse, type DailyHistoryEntry, type PaywallSource, type PaywallStep, type SubmitResult } from "./api";
 import { AudioSystem, PATROL_COMPLETE_TRACK, PATROL_COMPLETE_VOLUME } from "./audio";
 import { badgeInfo } from "./badges";
 import { CommunityUi } from "./community";
@@ -70,11 +70,11 @@ import * as orders from "./orders";
 import * as pace from "./pace";
 import * as briefing from "./lobby/briefing";
 import { Input, isTypingTarget } from "./input";
-import { sanitizePinnedRow } from "./nickname";
+import { sanitizeCallsignForDisplay, sanitizePinnedRow } from "./nickname";
 import { patrolDateStr } from "./patrolDate";
 import { clamp01, hashString, setRunSeed } from "./math";
 import { medalForScore, medalThresholdsFor } from "./medals";
-import { goalLine, guestRankLine } from "./gameOverGoal";
+import { goalLine, goalRivals, guestRankLine, type DatedGoalBoard, type GoalBoardEntry } from "./gameOverGoal";
 import {
   buildClipSidecar,
   clipSidecarBasename,
@@ -860,8 +860,8 @@ let runIsTraining = false;
 let pendingFirstFlight = false;
 let runIsFirstFlight = false;
 let lastFirstFlightHint = "";
-/** Combined daily board (bots included), cached from the lobby fetch. */
-let cachedCombinedDaily: { callsign: string; score: number }[] | null = null;
+/** Combined daily board as the server sent it, cached from the lobby fetch. Read through `rivalsOn`. */
+let cachedCombinedDaily: DatedGoalBoard | null = null;
 /** Daily death inside the free-death window: the attempt was returned. */
 let runRefunded = false;
 /** Server-signed run token requested asynchronously on run launch (never blocks start). */
@@ -1507,7 +1507,7 @@ function fillDailyBoard(): void {
   void api
     .dailyLeaderboardCombined(200)
     .then((d) => {
-      cachedCombinedDaily = d.entries.map((e) => ({ callsign: e.callsign, score: e.best }));
+      cachedCombinedDaily = datedBoard(d);
       const myCallsign = api.user?.callsign;
       const entries = d.entries.map((e, i) => ({
         rank: i + 1,
@@ -2223,15 +2223,27 @@ function completeFirstFlight(): void {
   });
 }
 
-async function loadCombinedDailyBoard(): Promise<{ callsign: string; score: number }[]> {
-  if (cachedCombinedDaily) return cachedCombinedDaily;
-  try {
-    const d = await api.dailyLeaderboardCombined(200);
-    cachedCombinedDaily = d.entries.map((e) => ({ callsign: e.callsign, score: e.best }));
-    return cachedCombinedDaily;
-  } catch {
-    return [];
+function datedBoard(d: DailyCombinedResponse): DatedGoalBoard {
+  return { date: d.date, entries: d.entries.map((e) => ({ callsign: e.callsign, score: e.best })) };
+}
+
+/** Pilots to chase on a patrol date, from the cached board (own row and other dates left out). */
+function rivalsOn(patrolDate: string): GoalBoardEntry[] {
+  const own = api.user?.callsign;
+  return goalRivals(cachedCombinedDaily, patrolDate, own ? sanitizeCallsignForDisplay(own) : null);
+}
+
+/** Same, fetching first when the cached board is missing or from another day (tab open over midnight). */
+async function loadRivalsOn(patrolDate: string): Promise<GoalBoardEntry[]> {
+  // the server only serves today's board: an archive or rehearsal date has none to fetch
+  if (cachedCombinedDaily?.date !== patrolDate && patrolDate === patrolDateStr()) {
+    try {
+      cachedCombinedDaily = datedBoard(await api.dailyLeaderboardCombined(200));
+    } catch {
+      return [];
+    }
   }
+  return rivalsOn(patrolDate);
 }
 
 function startTutorial(): void {
@@ -2510,10 +2522,10 @@ function showGameOverUi(): void {
       const medalTier = medalForScore(bestScoreToday, thresholds);
       dailyMedal = {
         tier: medalTier,
-        hint: goalLine(scoreNow, thresholds, cachedCombinedDaily ?? [], bestScoreToday),
+        hint: goalLine(scoreNow, thresholds, rivalsOn(runPatrolDate), bestScoreToday),
       };
       if (!medalTier) {
-        void loadCombinedDailyBoard().then((board) => {
+        void loadRivalsOn(runPatrolDate).then((board) => {
           ui.setGameOverGoalLine(goalLine(scoreNow, thresholds, board, bestScoreToday));
         });
       }
@@ -2738,7 +2750,7 @@ function submitRun(): void {
       provisionalRankLine: null as string | null,
     };
     if (runIsDaily && !runRefunded) {
-      void loadCombinedDailyBoard()
+      void loadRivalsOn(currentPatrolDateStr())
         .then((board) => {
           guestHandlers.provisionalRankLine = guestRankLine({
             score: Math.floor(world.score),

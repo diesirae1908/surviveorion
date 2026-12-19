@@ -182,6 +182,7 @@ try {
     "daily.fairness",
     "medals.v2",
     "bots.v2",
+    "board.realOnly",
     "ui.audio",
     "ui.funnel",
   ];

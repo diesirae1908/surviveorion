@@ -3,7 +3,7 @@
  * Run: npx tsx scripts/test-gameover-goal.ts
  */
 import assert from "node:assert/strict";
-import { goalLine, guestRankLine, provisionalRank } from "../src/gameOverGoal.ts";
+import { goalLine, goalRivals, guestRankLine, provisionalRank } from "../src/gameOverGoal.ts";
 import type { MedalThresholds } from "../src/medals.ts";
 
 const copper45k: MedalThresholds = { copper: 45_000, silver: 100_000, gold: 200_000 };
@@ -42,8 +42,41 @@ assert.equal(
 );
 assert.equal(
   guestRankLine({ score: 10, board: [], signedIn: false, refunded: false }),
-  "Would be #1 of 1 today",
+  null,
+  "no opponent: no solo rank, the medal or personal-best goal line stands alone",
 );
+assert.equal(
+  guestRankLine({ score: 10, board: [{ callsign: "Ace", score: 10 }], signedIn: false, refunded: false }),
+  "Would be #2 of 2 today",
+  "one opponent: rank shown, a tie ranks below",
+);
+
+// --- goalRivals: right day only, never yourself ---
+{
+  const board = {
+    date: "2026-12-20",
+    entries: [
+      { callsign: "Me", score: 900 },
+      { callsign: "Chiara", score: 12_340 },
+    ],
+  };
+  const D = board.date;
+  assert.deepEqual(goalRivals(null, D, null), [], "no board yet");
+  assert.deepEqual(goalRivals(board, "2026-12-21", null), [], "yesterday's board gives no goal after midnight");
+  assert.deepEqual(goalRivals(board, "2026-12-19", null), [], "an archive run never chases today's board");
+  assert.equal(goalRivals(board, D, null).length, 2, "a guest sees every row");
+  assert.equal(
+    goalLine(653, copper45k, goalRivals(board, D, "Me"), 900),
+    "Next up: Chiara, 12,340",
+    "own better run is skipped for the next pilot",
+  );
+  const solo = { date: D, entries: [{ callsign: "Me", score: 900 }] };
+  assert.equal(
+    goalLine(653, copper45k, goalRivals(solo, D, "Me"), 900),
+    "Beat your best today: 900",
+    "alone on the board: personal best, not yourself as a rival",
+  );
+}
 
 {
   const board = [{ callsign: "Chiara", score: 12_340 }];

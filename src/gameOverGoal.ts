@@ -1,6 +1,6 @@
 /**
  * Game-over goal line and guest provisional rank. Pure, DOM-free.
- * Bots count toward M: same combined board TODAY'S BOARD already shows.
+ * M counts the same rows TODAY'S BOARD shows (bots too, unless `board.realOnly` is on).
  */
 
 import { nextMedalHint, type MedalThresholds } from "./medals";
@@ -27,14 +27,37 @@ export function provisionalRank(
   return { rank: betterOrTied + 1, total: boardEntries.length + 1 };
 }
 
-/** Unsigned, non-refunded daily: "Would be #N of M today". Else null. */
+/** Combined board as fetched, with the patrol date the server says it is for. */
+export interface DatedGoalBoard {
+  date: string;
+  entries: GoalBoardEntry[];
+}
+
+/**
+ * Rows to chase on `patrolDate`: none when the board is for another date (kept
+ * over midnight, or an archive run), and never the pilot's own row.
+ */
+export function goalRivals(
+  board: DatedGoalBoard | null,
+  patrolDate: string,
+  ownCallsign: string | null,
+): GoalBoardEntry[] {
+  if (!board || board.date !== patrolDate) return [];
+  return ownCallsign === null ? board.entries : board.entries.filter((e) => e.callsign !== ownCallsign);
+}
+
+/**
+ * Unsigned, non-refunded daily: "Would be #N of M today". Else null. Also null
+ * with nobody else on the board: "#1 of 1" says nothing, and the medal or
+ * personal-best goal line is already on the screen.
+ */
 export function guestRankLine(opts: {
   score: number;
   board: GoalBoardEntry[];
   signedIn: boolean;
   refunded: boolean;
 }): string | null {
-  if (opts.signedIn || opts.refunded) return null;
+  if (opts.signedIn || opts.refunded || opts.board.length === 0) return null;
   const { rank, total } = provisionalRank(opts.score, opts.board);
   return `Would be #${rank} of ${total} today`;
 }

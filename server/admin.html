@@ -659,7 +659,9 @@ function swEmergency(key) {
   if (note.length < 3) { err.textContent = "Emergency off needs a reason in the note field."; return; }
   const msg = key === "overdrive"
     ? "Turn overdrive OFF starting today? Today's board will mix rules."
-    : "Turn " + key + " OFF starting today? Runs and boards are not affected.";
+    : key === "board.realOnly"
+      ? "Turn board.realOnly OFF starting today? Filler bots come back on today's public board at once: ranks already shown can drop and the next target can be a filler. Saved scores do not change. It can only be turned back on from tomorrow."
+      : "Turn " + key + " OFF starting today? Runs and boards are not affected.";
   if (!confirm(msg)) return;
   swPost("/api/admin/flags", { key: key, effectiveFrom: SW.today, enabled: false, params: {}, note: note }, "sw-err-" + key);
 }

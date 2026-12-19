@@ -336,6 +336,16 @@
         "tiltRatioPct": [0, 50]
       }
     },
+    "board.realOnly": {
+      "kind": "gameplay",
+      "area": "gameplay",
+      "description": "Date-bound real pilots only Daily board: no filler bots in the board, ranks, next target or admin day report for that patrol date. Overrides bots.v2. Off: the board as before. Resolved by patrol date so earlier boards never rewrite. Writes nothing to scores, never enters the ruleset. WARNING: Emergency off today brings the fillers back on today's board at once, so ranks already shown can drop; it can only be turned back on from tomorrow.",
+      "default": {
+        "enabled": false,
+        "params": {}
+      },
+      "bounds": {}
+    },
     "ui.audio": {
       "kind": "client",
       "area": "ui.audio",

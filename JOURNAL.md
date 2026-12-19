@@ -4,6 +4,16 @@ Newest first. Every substantive change gets a dated entry here (what changed,
 why, commit hash, follow-ups), committed together with the work. See
 `AGENTS.md` -> "Recording your work".
 
+## 2026-12-18 PT: `board.realOnly` switch (real pilots only Daily board), honest game-over goals
+
+- Why: step 2 of Lucas's four-week roadmap. The Daily board mixes filler bots with real pilots; this lets a patrol date show real pilots only, with a visible switch.
+- What (`server/flags-registry.json`): new gameplay switch `board.realOnly`, default OFF, no params, date-bound, never in the ruleset. No flag row ships with this change.
+- What (`server/dailyBoard.mjs`): one policy, `virtualRowsPolicy`, decides the virtual rows of a date for the board, the signed-in rank, the nearest target and the admin day report. On = none (overrides `bots.v2`). Its tag is part of the board cache check, so a switch change shows on the next read. Off = legacy and `bots.v2` as before. Scores, seeds, validation and earlier dates untouched.
+- What (`server/admin.html`): the emergency-off confirm for this key says fillers come back on today's live board at once, shown ranks can drop, and it can only be turned back on from tomorrow. The switch card carries the same warning.
+- What (`src/gameOverGoal.ts`, `src/main.ts`, `src/ui.ts`), not behind the switch: the cached board carries its patrol date, so a tab open over midnight or an archive run never shows another day's goal; the pilot's own row is never "Next up"; a guest alone on the board no longer sees "Would be #1 of 1" (game over keeps the medal or personal-best line, the lobby says "Your best today").
+- Tests: new `scripts/test-real-only-board.mjs` (off/on, `bots.v2`, earlier date, ties, empty, solo, rank 130, target, warm cache, emergency off, HTTP public and admin); `test-gameover-goal.ts`; switch key lists.
+- To turn on: `/admin` > Switches, a row at least 2 days ahead in production. Expect short or empty boards early in the day. Commit: see `git log`.
+
 ## 2026-12-18 PT: Admin device retention for past days, result chip label
 
 - Why: `/admin` read "active on day X" from `devices.last_seen`, which only keeps the latest activity. Every later visit erased a device from earlier days, so past D1, D7 and returning counts shrank over time. The result screen also labelled the score multiplier `PEAK CHAIN`, which reads as a kill chain (a zero-kill run can still raise it through grazes).

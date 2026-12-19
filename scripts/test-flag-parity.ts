@@ -76,6 +76,7 @@ const EXPECTED_KEYS = [
   "daily.fairness",
   "medals.v2",
   "bots.v2",
+  "board.realOnly",
   "ui.audio",
   "ui.funnel",
 ];
@@ -145,6 +146,8 @@ check("rulesetIdFor stays identical when new overdrive booleans are false or abs
       f["medals.v2"].area === "gameplay" &&
       f["bots.v2"].kind === "gameplay" &&
       f["bots.v2"].area === "gameplay" &&
+      f["board.realOnly"].kind === "gameplay" &&
+      f["board.realOnly"].area === "gameplay" &&
       f["ui.audio"].kind === "client" &&
       f["ui.audio"].area === "ui.audio" &&
       f["ui.funnel"].kind === "client" &&
