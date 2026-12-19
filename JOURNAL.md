@@ -4,6 +4,14 @@ Newest first. Every substantive change gets a dated entry here (what changed,
 why, commit hash, follow-ups), committed together with the work. See
 `AGENTS.md` -> "Recording your work".
 
+## 2026-12-19 PT | The Slice 4 board test no longer depends on the time of day
+
+The last live board check in `scripts/test-slice4-funnel.ts` needs at least one bot on the board. Bots arrive during the patrol, and on December 19, 2026 the first one arrives 36 minutes after the patrol opens. The test used the real clock, so it failed in that window on code that had no fault.
+
+The test still starts the real local server over HTTP, but the clock of that server now stands on the December 19, 2026 patrol and only the test moves it. It expects no bot one millisecond before the first arrival, the same cached board just under five seconds later, the first bot when the cache ends, and all 25 bots at the end of the patrol. Every bot must still have a realistic time and a ladder tier from 1 to 4.
+
+Only the test changed. The server, the bots and the game rules are the same. See `git log` for the commit.
+
 ## 2026-12-19 PT | STARFALL copy says the first shield is there at the start
 
 - The old subline and short rule said the shield was late. The run opens with one shield orb at second 0 (`PICKUPS.spawnOnStart`). Only the waits after it are 40% longer than on a usual Daily.

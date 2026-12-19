@@ -24,7 +24,6 @@ import { parseChallengePath } from "../src/challenge";
 import { buildNavigatorShareData, SHARE_URL } from "../src/share";
 import { fullHistoryStreak } from "../src/lobbyState";
 import { patrolCalendarBoundsFor, type ServerDayEntry } from "../src/dailyHistory";
-import { patrolDateStr } from "../src/patrolDate";
 import type { FunnelParams } from "../src/flags";
 import type { DailyDayLog } from "../src/save";
 
@@ -346,9 +345,29 @@ const FUNNEL_ON: FunnelParams = {
       s.on("error", reject);
     });
 
+  // The server flies one known patrol, whatever day or time zone runs this test.
+  // Bots arrive over the day and the first one of this patrol is 36 minutes in,
+  // so a wall clock would leave the board without bots for part of some days.
+  const today = "2026-12-19";
+  const patrolOpen = Date.parse("2026-12-19T08:00:00.000Z"); // midnight in Los Angeles (PST)
+  const firstBotAt = Date.parse("2026-12-19T08:36:05.640Z");
+  const patrolLastMs = Date.parse("2026-12-20T07:59:59.999Z");
+  const botsOnPatrol = 25;
+  const BOARD_CACHE_MS = 5_000;
+
+  // Preloaded in the server process only: its Date stands still until `setServerClock` moves it.
+  const clockModule = `const Real = Date; let now = ${patrolOpen + 10 * 60_000};
+globalThis.Date = class extends Real { constructor(...a) { super(...(a.length ? a : [now])); } static now() { return now; } };
+process.on("message", (m) => { now = m.now; process.send({ now }); });
+process.channel?.unref();`;
+
   const port = await getFreePort();
   const ADMIN_KEY = "slice4-test-admin-key";
-  const child = spawn(process.execPath, [path.join(ROOT, "server/index.mjs")], {
+  const child = spawn(process.execPath, [
+    "--import",
+    `data:text/javascript,${encodeURIComponent(clockModule)}`,
+    path.join(ROOT, "server/index.mjs"),
+  ], {
     env: {
       ...process.env,
       PORT: String(port),
@@ -360,8 +379,21 @@ const FUNNEL_ON: FunnelParams = {
       STRIPE_PRICE_MONTHLY: "price_monthly_slice4",
       STRIPE_PRICE_YEARLY: "price_yearly_slice4",
     },
-    stdio: ["ignore", "pipe", "pipe"],
+    stdio: ["ignore", "pipe", "pipe", "ipc"],
   });
+  /** Moves the server clock and waits until the server confirms it. */
+  const setServerClock = (ms: number): Promise<void> =>
+    new Promise((resolve, reject) => {
+      const onExit = (code: number | null) => reject(new Error(`server exited ${code} while setting its clock`));
+      child.once("exit", onExit);
+      child.once("message", (m) => {
+        child.off("exit", onExit);
+        const got = (m as { now?: number }).now;
+        if (got === ms) resolve();
+        else reject(new Error(`server clock is ${got}, expected ${ms}`));
+      });
+      child.send({ now: ms }, (err) => err && reject(err));
+    });
 
   try {
     await new Promise<void>((resolve, reject) => {
@@ -395,8 +427,6 @@ const FUNNEL_ON: FunnelParams = {
       });
       return { status: res.status, body: await res.json().catch(() => ({})) };
     };
-
-    const today = patrolDateStr();
 
     // Create passwordless guest account
     const guestRes = await call("POST", "/api/auth/guest", { body: { callsign: "GuestPilotS4", country: "CA" } });
@@ -451,13 +481,44 @@ const FUNNEL_ON: FunnelParams = {
     );
 
     // Live daily board with bots.v2 + orders ON: realistic times + cosmetic ladder tiers on virtual rows
-    const dailyBoard = await call("GET", "/api/leaderboard/daily?mode=all&limit=50");
-    const virtualRows = (dailyBoard.body.entries ?? []).filter((e: any) => e.virtual === true);
+    const boardAt = async (ms: number) => {
+      await setServerClock(ms);
+      const res = await call("GET", "/api/leaderboard/daily?mode=all&limit=50");
+      const entries: any[] = res.body.entries ?? [];
+      const bots = entries.filter((e) => e.virtual === true);
+      return {
+        bots,
+        // The guest's own run is on every read, so an empty bot list is never an empty or failed board.
+        ok: res.status === 200 && res.body.date === today && entries.length === bots.length + 1 &&
+          entries.some((e) => e.callsign === "GuestPilotS4" && !e.virtual && e.best === 48000),
+      };
+    };
+    const realisticWithLadder = (bots: any[]) =>
+      bots.every((b) => b.bestTime >= 35 && b.bestTime <= 170) &&
+      bots.every((b) => b.ladder && b.ladder.tier >= 1 && b.ladder.tier <= 4);
+
+    const beforeFirst = await boardAt(firstBotAt - 1);
+    check(
+      "live daily board shows the guest and no bot 1 ms before the first bot arrives",
+      beforeFirst.ok && beforeFirst.bots.length === 0,
+      `bots=${beforeFirst.bots.length}`,
+    );
+    const cached = await boardAt(firstBotAt - 1 + BOARD_CACHE_MS - 1);
+    check(
+      "live daily board is still the cached one just under 5 s later",
+      cached.ok && cached.bots.length === 0,
+      `bots=${cached.bots.length}`,
+    );
+    const afterFirst = await boardAt(firstBotAt - 1 + BOARD_CACHE_MS);
+    check(
+      "live daily board shows the first bot once the 5 s cache ends",
+      afterFirst.ok && afterFirst.bots.length === 1 && realisticWithLadder(afterFirst.bots),
+      `bots=${afterFirst.bots.length} sample=${JSON.stringify(afterFirst.bots[0])}`,
+    );
+    const { ok: fullBoardOk, bots: virtualRows } = await boardAt(patrolLastMs);
     check(
       "live daily board with bots.v2 + orders ON gives realistic times and ladder tiers (1..4) on bots",
-      virtualRows.length >= 1 &&
-        virtualRows.every((b: any) => b.bestTime >= 35 && b.bestTime <= 170) &&
-        virtualRows.every((b: any) => b.ladder && b.ladder.tier >= 1 && b.ladder.tier <= 4),
+      fullBoardOk && virtualRows.length === botsOnPatrol && realisticWithLadder(virtualRows),
       `bots=${virtualRows.length} sample=${JSON.stringify(virtualRows[0])}`,
     );
 
