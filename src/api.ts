@@ -196,9 +196,9 @@ export class ApiError extends Error {
     message: string,
     readonly status: number,
     readonly code?: string,
-    /** DAILY_COUNT_CHANGED: how many scores the pilot really has on that patrol. */
+    /** A conditional save refused for its count or a closed patrol: how many scores the pilot really has there. */
     readonly filed?: number,
-    /** DAILY_COUNT_CHANGED: another run holds the place this one asked for, so no copy of it is or will be stored. */
+    /** With `filed`: the server checked the place this run asked for, and no copy of it was stored. */
     readonly unfiled = false,
   ) {
     super(message);
@@ -206,10 +206,11 @@ export class ApiError extends Error {
 
   /**
    * A score submit the server refused without storing anything. No reply, a 5xx and a 400 prove
-   * nothing: the server also answers 400 when it fails after the score is stored.
+   * nothing: the server also answers 400 when it fails after the score is stored. Nor does a 404 to
+   * a conditional save: the network can repeat it, and a newer server may have stored the first copy.
    */
-  get refused(): boolean {
-    return [401, 403, 404, 405, 409, 413, 422, 429].includes(this.status);
+  refused(conditional: boolean): boolean {
+    return [401, 403, 405, 409, 413, 422, 429].includes(this.status) || (this.status === 404 && !conditional);
   }
 }
 
@@ -756,8 +757,9 @@ export class Api {
 
   /**
    * With `filedBefore` the server files the Daily only if the pilot still has that many scores on
-   * its patrol, else 409 DAILY_COUNT_CHANGED with nothing stored (404 from an older server).
-   * COUNT_UNKNOWN only asks for that number.
+   * its patrol, else 409 DAILY_COUNT_CHANGED with nothing stored. COUNT_UNKNOWN
+   * only asks for that number. An older server answers 404: never send a Daily without
+   * `filedBefore` instead, it could count twice.
    */
   submitScore(run: {
     score: number;
@@ -804,7 +806,7 @@ export class Api {
     }, (e) => {
       // For the next launch: a refusal can carry the real count, an unclear end leaves it in doubt.
       if (viewer === this.signIn && run.dailyDate) {
-        if (e instanceof ApiError && e.refused) this.noteFiled(run.dailyDate, e.filed);
+        if (e instanceof ApiError && e.refused(filedBefore !== undefined)) this.noteFiled(run.dailyDate, e.filed);
         else this.filed = null;
       }
       throw e;

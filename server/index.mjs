@@ -445,6 +445,20 @@ function scoreRetryKey(body) {
 const sameRun = (stored, run) =>
   ["score", "timeSurvived", "kills", "maxMultiplier", "mode", "gameMode"].every((k) => stored[k] === run[k]);
 
+/**
+ * What a refused conditional save may conclude. A copy of it could only be stored in the one place
+ * its count names. Another run there proves none was, now or later, so the client may send again with
+ * the real count. The same numbers prove nothing either way. An empty place proves it only once the
+ * patrol is `closed` to this pilot: before that, a copy may still be on its way.
+ */
+function conditionalPlace(user, run, body, closed = false) {
+  const holder = store.getDailyScoreAt(user.id, body.dailyDate, body.filedBefore);
+  return {
+    filed: store.countDailyScores(user.id, body.dailyDate),
+    unfiled: holder ? !sameRun(holder, run) : closed,
+  };
+}
+
 /** Same account and same stored run. A client that names no date left it to the first submit. */
 function receiptMatches(receipt, user, run, body) {
   const named = typeof body.dailyDate === "string" && isValidUtcDateStr(body.dailyDate) ? body.dailyDate : null;
@@ -1353,7 +1367,8 @@ const routes = {
 
   // A Daily filed only while the pilot still has `filedBefore` scores on that patrol, so of all
   // the copies of one send at most one is stored, with scores.safeRetry on or off.
-  // Its own path, so a server that predates the check answers 404 instead of filing without it.
+  // Its own path, so a server that predates the check answers 404 instead of filing without it. The
+  // page then offers Retry with the same request and never uses the route below for a Daily.
   "POST /api/scores/conditional": (req, res, user, url) => routes["POST /api/scores"](req, res, user, url, true),
 
   "POST /api/scores": async (req, res, user, _url, conditional = false) => {
@@ -1388,6 +1403,10 @@ const routes = {
     if (err) return json(res, 422, { error: err });
 
     const today = patrolToday();
+    // The network may deliver a save before the reset and repeat it after: a closed patrol alone
+    // does not say whether the first copy was stored, so a conditional save is told.
+    const patrolClosed = (status, error) =>
+      json(res, status, conditional ? { ...error, ...conditionalPlace(user, run, body, true) } : error);
     const ac = anticheatState();
     const now = Date.now();
     const maxSec = typeof ac.params?.maxRankedSeconds === "number" ? ac.params.maxRankedSeconds : 1200;
@@ -1411,7 +1430,7 @@ const routes = {
         if (!parsed) return json(res, 422, { error: "invalid run token" });
         const yesterday = shiftYmd(today, -1);
         if (parsed.d !== today && parsed.d !== yesterday) {
-          return json(res, 422, { error: "run token expired", code: "RUN_TOKEN_EXPIRED" });
+          return patrolClosed(422, { error: "run token expired", code: "RUN_TOKEN_EXPIRED" });
         }
         const reqDeviceHash = extractDeviceHash(body);
         if (parsed.dh && parsed.dh !== reqDeviceHash) {
@@ -1455,7 +1474,7 @@ const routes = {
         submitGraceSeconds: lateParams.submitGraceSeconds ?? 0,
       });
     const dated = resolveDailySubmit(body, user, today, { lateFinish });
-    if (dated.error) return json(res, dated.error.status, dated.error);
+    if (dated.error) return patrolClosed(dated.error.status, dated.error);
     const dailyDate = dated.dailyDate;
     // The day whose ranked cap applies: a live launch keeps its own patrol's cap after
     // the reset, Gold included. Only an explicit archive flight is uncapped.
@@ -1488,14 +1507,9 @@ const routes = {
         // Compared under the write lock with the stored scores, never the ledger: that one follows
         // the callsign and expires. Nothing is written on a mismatch.
         if (conditional && filedScores !== body.filedBefore) {
-          // A copy of this send could only be stored in the one place it names. If another run is
-          // there, no copy was stored or ever will be, so the client may send again with the real
-          // count. The same numbers prove nothing either way, and neither does an empty place.
-          const holder = store.getDailyScoreAt(user.id, dailyDate, body.filedBefore);
-          const unfiled = !!holder && !sameRun(holder, run);
           return {
             errorStatus: 409,
-            errorBody: { error: "another score was filed on this patrol", code: "DAILY_COUNT_CHANGED", filed: filedScores, unfiled },
+            errorBody: { error: "another score was filed on this patrol", code: "DAILY_COUNT_CHANGED", ...conditionalPlace(user, run, body) },
           };
         }
         const ledgerCount = store.getDailyAttemptLedgerCount(user.callsign, dailyDate, now);

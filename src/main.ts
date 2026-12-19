@@ -973,8 +973,6 @@ let activeFlight: {
   recounted?: boolean;
   /** scores.safeRetry: what names the flight to the server, fixed by its first send while on. */
   id?: { runToken?: string; retryKey?: string };
-  /** The server is too old for a conditional save. */
-  plain?: boolean;
   /** The request in flight, or the one that filed it. */
   pending?: Promise<SubmitResult>;
   /** The score may be saved. `filedBefore` can't change until the server proves it is not (`ApiError.unfiled`). */
@@ -3107,7 +3105,8 @@ function submitRun(finished: FinishedRun): void {
   /** One send per flight at a time. It notes how it ended before any result reads it. */
   const send = async (): Promise<SubmitResult> => {
     const session = api.signIn;
-    const conditional = !!run.daily && !flight.plain;
+    // a Daily never goes out without its count, whatever the server answers
+    const conditional = !!run.daily;
     flight.pilot ??= pilot;
     if (conditional) {
       flight.filedBefore ??= api.filedOn(finished.day);
@@ -3117,32 +3116,27 @@ function submitRun(finished: FinishedRun): void {
       if (!conditional) return await api.submitScore(run);
       return await api.submitScore(flight.id ? { ...run, ...flight.id } : run, flight.filedBefore);
     } catch (e) {
-      const refusal = e instanceof ApiError && e.refused ? e : null;
+      const refusal = e instanceof ApiError && e.refused(conditional) ? e : null;
       const moved = refusal?.code === "DAILY_COUNT_CHANGED";
+      const patrolClosed = PATROL_CLOSED_CODES.has(refusal?.code ?? "");
       // sent only to learn the count: the server stores nothing under it, whatever was lost
       const asking = conditional && flight.filedBefore === COUNT_UNKNOWN;
       if (!refusal && !asking) flight.unsure = true;
-      if (moved && !asking) {
-        // Another run in this one's place proves no copy was saved, even after a lost reply. Its own
-        // numbers there may be a copy the network sent twice, so even a first refusal proves nothing.
-        if (refusal.unfiled) flight.unsure = false;
-        else if (!(refusal.filed! < flight.filedBefore!)) flight.unsure = true;
+      // The network can send a save twice and show only the second answer, so even a first refusal
+      // proves nothing by itself. Only the server's word that no copy was stored does, also after a
+      // lost reply. A count above the server's (a restored database) never gets that word: filing
+      // under the lower one would leave the first copy free to file later.
+      if (conditional && !asking && (moved || patrolClosed)) flight.unsure = !refusal?.unfiled;
+      // a run known not to be stored goes out again once with the right count
+      const again = moved && !flight.unsure && !flight.recounted && refusal?.filed !== undefined;
+      if (again) {
+        flight.filedBefore = refusal.filed;
+        flight.recounted = !asking;
+        if (session === api.signIn) return send();
       }
-      // A run known not to be stored can go out again with the right count, or without one to a
-      // server that has no such route: once each.
-      let again = false;
-      if (conditional && !flight.unsure) {
-        if (refusal?.status === 404) again = flight.plain = true;
-        else if (moved && !flight.recounted && refusal.filed !== undefined) {
-          flight.filedBefore = refusal.filed;
-          flight.recounted = !asking;
-          again = true;
-        }
-      }
-      if (again && session === api.signIn) return send();
       // the place is taken, or no later answer could tell whether the lost one was saved
       if (moved && !again) flight.closed = true;
-      if (flight.unsure && (!conditional || PATROL_CLOSED_CODES.has(refusal?.code ?? ""))) flight.closed = true;
+      if (flight.unsure && (!conditional || patrolClosed)) flight.closed = true;
       flight.pending = undefined;
       throw e;
     }

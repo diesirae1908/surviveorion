@@ -428,7 +428,32 @@ try {
       const dates = sql(`SELECT daily_date AS d FROM scores s JOIN users u ON u.id = s.user_id WHERE u.callsign = ?`, p.callsign).map((r) => r.d);
       check(`conditional, lateFinish ${late ? "on" : "off"}, ${arrived ? "saved" : "never arrived"} before midnight: at most one score, on its own patrol`,
         before === (arrived ? 1 : 0) && dates.join() === (arrived || late ? D : "") && after.every((r, i) => (late ? (i || arrived ? movedTo(r, 1) : r.status === 200) : r.status === 403)), [before, dates, after]);
+      if (late) continue;
+      // closed: the pilot's own stored runs say whether a copy got in
+      check(`conditional, refused at midnight, ${arrived ? "saved" : "never arrived"} before: ${arrived ? "its numbers are there, so it proves nothing" : "proven not stored"}`,
+        after.every((r) => r.body.code === "PATROL_EXPIRED" && r.body.filed === before && r.body.unfiled === !arrived), after);
+      const other = await sendIf(p, { ...run, score: 9001 }, 0);
+      const plain = await send(p, run);
+      check("conditional, refused at midnight: another run's copy is told apart, and the plain route answers as before",
+        other.body.unfiled === true && plain.status === 403 && Object.keys(plain.body).sort().join() === "code,error,status" && scores(p) === before, [other, plain]);
     }
+  }
+  {
+    // a token older than the last two patrols is refused before the date is looked at
+    clock = EVENING;
+    await at(clock);
+    await safe(false);
+    const launched = [];
+    for (const arrived of [false, true]) {
+      const p = await pilot();
+      const run = await fly(p);
+      if (arrived) await sendIf(p, run, 0);
+      launched.push([p, run]);
+    }
+    await at(MIDNIGHT + 2 * DAY);
+    const answers = [];
+    for (const [p, run] of launched) answers.push(await sendIf(p, run, 0));
+    check("conditional, launch token expired: says whether a copy was stored", answers.every((r, i) => r.status === 422 && r.body.code === "RUN_TOKEN_EXPIRED" && r.body.unfiled === !i), answers);
   }
   await at(EVENING); // the switch can only be set from the day it is
   await safe(true);

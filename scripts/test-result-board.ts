@@ -1223,7 +1223,7 @@ await test("a patrol that closed before the sign-in says so instead of asking ag
   await send("expireSession", "a");
   await tap("Sign back in");
   await settings("b", ALPHA);
-  scores()[1].ok({ error: "closed", code: "PATROL_EXPIRED" }, 403);
+  scores()[1].ok({ error: "closed", code: "PATROL_EXPIRED", filed: 0, unfiled: true }, 403);
   await flush();
   assert.match(line(), /patrol has closed/);
   assert.ok(!button("Retry") && !button("Sign back in"));
@@ -1641,7 +1641,7 @@ async function switchMatrix(): Promise<void> {
         assert.equal(filed(t.name), 3);
       }
     });
-    await test(`${tag}: a count too high is corrected after a clear refusal, never after a lost reply`, async () => {
+    await test(`${tag}: a count above the server's, as after a restored database, is never corrected down`, async () => {
       for (const lost of [false, true]) {
         const t = await launch(v2, false, false, false);
         await relay(server, scores()[0]);
@@ -1654,15 +1654,17 @@ async function switchMatrix(): Promise<void> {
         }
         const answer = await relay(server, scores().at(-1)!);
         assert.deepEqual([answer.status, answer.body.unfiled, answer.body.filed], [409, false, 1]);
-        if (lost) {
-          // the first copy may still be on its way, and could file once two scores are stored
-          assertUnconfirmed(t);
-          assert.equal(filed(t.name), 1);
-        } else {
-          assert.deepEqual(scores().map(sentCount), [2, 1]);
-          showsRank(await relay(server, scores()[1]));
-          assert.equal(filed(t.name), 2);
-        }
+        // a copy may still be on its way, and could file once two scores are stored
+        assertUnconfirmed(t);
+        const stray = scores()[0];
+        assert.ok(scores().every((r) => sentCount(r) === 2) && filed(t.name) === 1);
+        // the next launch goes out on the count just learned, and the stray adds its own run at most once
+        await flyAgain(t);
+        assert.equal(sentCount(scores()[0]), 1);
+        showsRank(await relay(server, scores()[0]));
+        assert.ok(scores().length === 1 && filed(t.name) === 2);
+        assert.deepEqual([(await deliver(stray)).status, (await deliver(stray)).status], [200, 409]);
+        assert.equal(filed(t.name), 3);
       }
     });
     await test(`${tag}: an archived patrol asks for its own count and files identical flights`, async () => {
@@ -1764,16 +1766,58 @@ async function switchMatrix(): Promise<void> {
       assert.ok(scores().length === 2 && filed(t.name) === 2);
     });
     await morning();
-    await test(`${tag}: an older server without the route files the run once, plain`, async () => {
+    await test(`${tag}: an older server without the route never gets the run plain: Retry files it once the new one is back`, async () => {
       for (const page of [false, true]) {
-        const t = await launch(v2, false, page, page);
-        scores()[0].ok({ error: "not found" }, 404);
-        await flush();
-        assert.ok(scores()[1].url.endsWith("/api/scores") && !("retryKey" in scores()[1].body) && !("filedBefore" in scores()[1].body));
-        await relay(server, scores()[1], "lost");
-        assertUnconfirmed(t);
-        assert.equal(filed(t.name), 1);
+        // `arrived`: the new server stored a copy before the one that reached the old server
+        for (const arrived of [false, true]) {
+          const t = await launch(v2, false, page, page);
+          if (arrived) await deliver(scores()[0]);
+          for (const tries of [1, 2]) {
+            scores().at(-1)!.ok({ error: "not found" }, 404);
+            await flush();
+            assert.match(line(), /Score not confirmed. It may already be saved. Retry to check/);
+            assert.equal(scores().length, tries, "nothing goes out until the player asks");
+            await tap("Retry");
+          }
+          assert.ok(scores().every((r) => r.url.endsWith("/api/scores/conditional")));
+          assert.deepEqual(scores()[2].body, scores()[0].body, "the same frozen request");
+          const again = await relay(server, scores()[2]);
+          if (arrived && !page) assertUnconfirmed(t);
+          else showsRank(again);
+          for (const r of scores().slice()) await deliver(r);
+          assert.equal(filed(t.name), 1);
+          // the next launch, same numbers, still counts
+          await server.at((clock += 61_000));
+          await flyAgain(t);
+          showsRank(await relay(server, scores()[0]));
+          assert.equal(filed(t.name), 2);
+        }
       }
+    });
+    await test(`${tag}: an older server asked for the count stored nothing, and says so`, async () => {
+      const t = await launch(v2, false, false, false);
+      await relay(server, scores()[0]);
+      t.env.api.filed = null;
+      await flyAgain(t);
+      scores()[0].ok({ error: "not found" }, 404);
+      await flush();
+      assert.match(line(), /Score not saved. Couldn't reach/);
+      await tap("Retry");
+      await relay(server, scores()[1]);
+      assert.deepEqual(scores().map(sentCount), [COUNT_UNKNOWN, COUNT_UNKNOWN, 1]);
+      showsRank(await relay(server, scores()[2]));
+      assert.equal(filed(t.name), 2);
+    });
+    await test(`${tag}: a 404 whose copy was stored leaves the next launch's count in doubt, so it asks`, async () => {
+      const t = await launch(v2, false, false, false);
+      await deliver(scores()[0]);
+      scores()[0].ok({ error: "not found" }, 404);
+      await flush();
+      await flyAgain(t);
+      await relay(server, scores()[0]);
+      assert.deepEqual(scores().map(sentCount), [COUNT_UNKNOWN, 1]);
+      showsRank(await relay(server, scores()[1]));
+      assert.equal(filed(t.name), 2);
     });
     await test(`${tag}: after a lost reply a missing route never leads to the plain one`, async () => {
       const t = await launch(v2, false, false, false);
@@ -1845,6 +1889,46 @@ async function switchMatrix(): Promise<void> {
           assert.equal(filed(t.name), 1);
         }
       }
+    });
+    await morning();
+    await test(`${tag}: refused at midnight, it is "not ranked" only if the server holds no copy`, async () => {
+      for (const copy of ["none", "repeated", "lost, then Retry", "another run in its place", "asking"] as const) {
+        const t = await launch(v2, false, false, false);
+        t.env.PATROL_CLOSED_CODES.add("PATROL_EXPIRED");
+        const before = clock;
+        if (copy === "asking") {
+          await relay(server, scores()[0]);
+          t.env.api.filed = null;
+          await flyAgain(t);
+        } else if (copy === "another run in its place") await elsewhere(scores()[0]);
+        else if (copy !== "none") await deliver(scores()[0]);
+        const stored = filed(t.name);
+        if (copy === "lost, then Retry") {
+          scores()[0].fail();
+          await flush();
+          await tap("Retry");
+        }
+        await server.at(Date.parse(`${TODAY}T08:00:00Z`) + 86_400_000 + 1000); // past the next reset
+        const answer = await relay(server, scores().at(-1)!);
+        await server.at((clock = before));
+        assert.equal(answer.body.code, "PATROL_EXPIRED");
+        if (copy === "repeated" || copy === "lost, then Retry") {
+          assert.equal(answer.body.unfiled, false);
+          assertUnconfirmed(t);
+        } else {
+          assert.equal(answer.body.unfiled, true);
+          assert.match(line(), /patrol has closed. This run is not ranked/);
+          assert.ok(!button("Retry"));
+        }
+        assert.equal(filed(t.name), stored);
+      }
+    });
+    await test(`${tag}: a closed patrol from a server that does not say is not called unranked`, async () => {
+      const t = await launch(v2, false, false, false);
+      t.env.PATROL_CLOSED_CODES.add("PATROL_EXPIRED");
+      scores()[0].ok({ error: "closed", code: "PATROL_EXPIRED" }, 403);
+      await flush();
+      assertUnconfirmed(t);
     });
     await test(`${tag}: retried after its receipt and its patrol are gone, still filed once and not called unranked`, async () => {
       const t = await launch(v2, false, true, true);

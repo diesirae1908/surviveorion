@@ -4,6 +4,29 @@ Newest first. Every substantive change gets a dated entry here (what changed,
 why, commit hash, follow-ups), committed together with the work. See
 `AGENTS.md` -> "Recording your work".
 
+## 2026-12-19 PT | A Daily is never filed twice across a server rollout, rollback or restore
+
+Follow-up to `a661f05`. A new probe mode (`--handover`) found six double charges and two wrong messages over both result layouts:
+- A server without the conditional route answered 404 and the page sent the run again on the plain route. A copy was already stored by the newer server, or the network repeated the plain request.
+- After a restored database, the page corrected its count down and filed. The delayed first copy then filed too.
+- The network repeated a saved run after midnight and the page said "not ranked".
+
+The page now sends a Daily only with its count. After a 404 it says the score is not confirmed and keeps Retry, with the same frozen request. A count above the server's is never corrected down: the result says "not confirmed" and stops, and the next launch uses the server's count. When the conditional route refuses a closed patrol, the server now also says whether a copy could be stored (`filed`, `unfiled`), from the pilot's own scores. "Not ranked" needs that proof. No text was added: the existing "not confirmed" lines cover these cases.
+
+Checks that changed:
+- `test:result-board`: an older server no longer gets the run on the plain route, so that test now expects Retry on the conditional one. A count too high after a clear refusal used to be corrected and filed, and now ends "not confirmed". The stubbed closed patrol after a sign-in now carries the server's proof.
+- `test:archive-isolation`: its stubbed refusals carry that proof too.
+- New cases in both layouts and in `test:safe-retry-server` cover 404 then a returning server, the restored count with its delayed copy, midnight with and without a stored copy, and an expired launch token.
+
+`--handover` passes. The default, `--third` and `--repeat` modes (1,280 cases) still end with no excess and no missing score.
+
+Known limits:
+- While an older server is up, an updated page cannot save a Daily. Retry lives in memory, so closing the page loses the run. Ship the server before a new app bundle and do not roll it back behind one.
+- After a restore, a run whose count is above the server's is not filed and has no Retry, even if it never arrived.
+- A run identical to another one in the same place is still "not confirmed" at midnight.
+
+Plain `POST /api/scores`, older clients, runs that are not Dailies, caps, scoring, dates, schema and switches are unchanged. `scores.safeRetry` stays off with no row. Local SQLite and synthetic pilots only. Phone and browser checks remain pending. See git log for the commit.
+
 ## 2026-12-19 PT | A count that changed no longer files a Daily twice or loses it
 
 Follow-up to `c58e2b2`. The default 512-case probe passed there, but two harder ones did not. With two earlier scores the page did not know about, 64 runs that were lost or late on the way were never saved. When the network itself delivered a save twice and the page saw only the second answer, 80 runs were filed twice. When another device filed between a lost send and Retry, 64 runs were never saved.

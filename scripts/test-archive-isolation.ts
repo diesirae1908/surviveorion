@@ -546,7 +546,8 @@ function overMidnight(t: Tab, kind: "daily" | "archive" | "unranked", time: numb
   clock = MIDNIGHT + after * 1000;
   die(t, time, score);
 }
-const closedError = (code: string): unknown => new ApiError("closed", 403, code);
+/** The server found no copy of the run, unless `unfiled` is false. */
+const closedError = (code: string, unfiled = true): unknown => new ApiError("closed", 403, code, 0, unfiled);
 
 for (const gold of [false, true]) {
   const tier = gold ? "gold" : "free";
@@ -634,9 +635,9 @@ await scenario("rollover after a lost reply", async () => {
   await flush();
   check("a lost reply offers the same run again", last(t, "showGameOverSubmitError") && t.ui.showGameOverSubmitError[0][1] === true);
   last(t, "showGameOverSubmitError")();
-  t.pending[1].fail(closedError("PATROL_EXPIRED"));
+  t.pending[1].fail(closedError("PATROL_EXPIRED", false));
   await flush();
-  check("a closed patrol does not prove the lost one was not saved", t.pending[1].run === t.pending[0].run && !t.ui.showGameOverPatrolClosed && /not confirmed/.test(last(t, "showGameOverSignIn")), t.ui);
+  check("a closed patrol alone does not prove the lost one was not saved", t.pending[1].run === t.pending[0].run && !t.ui.showGameOverPatrolClosed && /not confirmed/.test(last(t, "showGameOverSignIn")), t.ui);
   t.call.showGameOverUi();
   check("and nothing sends it again", t.pending.length === 2, t.pending.length);
 });
