@@ -4,6 +4,28 @@ Newest first. Every substantive change gets a dated entry here (what changed,
 why, commit hash, follow-ups), committed together with the work. See
 `AGENTS.md` -> "Recording your work".
 
+## 2026-12-19 PT | A ranked launch checks the attempts first, and a score refused for the cap is claimed nowhere
+
+Follow-up to `ee77d46`. Sam's `--cap` and `--other-device` probes failed in both layouts. A pilot with three filed scores (best 420) could launch while the profile loaded. The server refused the 600, but the lobby and the share kept it as today's best. One failed profile request also left the page without a count or practice until a reload.
+
+- While a session is held but its account is not confirmed, a ranked launch waits. Pressing it asks `/api/me` once (8 seconds at most, repeated presses share the request), then the usual gates decide with the real count: fly, or back to the lobby with practice open. A newer press, another screen, another state or another pilot drops the waiting launch. Known pilots, signed-out guests and unlocked practice launch at once. An expired session launches as a guest.
+- If the startup profile fails, the page asks once more by itself and repaints the lobby.
+- On `DAILY_LIMIT` the run leaves every copy of its own pilot's day: best, attempt, medal, share. The best goes back to the last one not refused. This also happens if the result is already gone or a newer flight is on. Then the account is read again. Other errors change nothing.
+
+No server, cap, scoring, switch, tracking or stored-format change. Two new lines are placeholders and need approval: "Checking your attempts…" and "Couldn't check your attempts. Try again."
+
+Checks: 18 new cases per layout in `test:result-board`, through the real launch gates and server, and three in `test:native-practice`. Expectations that changed:
+- `test:app-shell`: five session exports, not four. The app gets the corrected day after a refusal.
+- `test:challenge-pilots`: its fake `/api/me` now sends `joinedAt`, as the server does. Without it an account counts as unconfirmed.
+- Five test files lift the new functions.
+
+Known limits:
+- If the profile cannot be read, a signed-in pilot cannot fly ranked until it can. Training stays open.
+- The device's all-time best and run count keep a refused run. Only the day is corrected.
+- A run the server never refused stays in the day. That includes one whose count had moved while another pilot was signed in: Retry settles it.
+- On a native play page the result may already have reached Home before the refusal.
+- If the read after a refusal fails, another device's better score shows at the next profile load.
+
 ## 2026-12-19 PT | A Daily launched before the account is known waits for its pilot
 
 Follow-up to `81ce9bb`. Sam's `--between` probe failed 6 of 9 checks there. A fresh page holding a new session showed and could share the previous pilot's best, and charged that pilot for a launch, until `/api/me` answered. A quit attempt came back after another tab signed someone else in and the pilot back. A guest's second launch, counted on its page alone, could refund the first one from the account that had adopted it.

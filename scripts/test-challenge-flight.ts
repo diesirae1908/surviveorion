@@ -172,6 +172,7 @@ const LIFTED = [
   "fireChallengeEvent", "readChallenge", "loadChallengeTarget", "repaintChallenge", "refreshChallengeTarget", "recheckChallengeViewer",
   "currentChallengeBanner", "challengeResultFor", "currentChallengeMint", "prefetchChallengeMint", "challengeShareExtras", "challengeSendBackCode", "noteChallengeShared",
   "knownPilot", "pilotOwner", "fitsPilot", "holdsDay", "pilotDay", "rankedAttemptsLeft", "flightDay", "keepPageDay", "earlyFlights", "catchUpDays",
+  "refreshLobby", "dropCappedRun",
 ];
 const lifted = LIFTED.map((name) => {
   const fn = main.code.match(new RegExp(`^(?:async )?function ${name}\\([\\s\\S]*?^}`, "m"));
@@ -237,7 +238,7 @@ function boot(over: Env = {}, v2 = false): Tab {
     finishedRun: null, latestDailyResult: null, lastRunShare: null, cachedCombinedDaily: null, boardReadSeq: 0, cachedBoardSeq: 0,
     pendingDaily: true, pendingTraining: false, pendingFirstFlight: false, pendingUnranked: false, pendingGameMode: "classic", pendingNativeAuth: null,
     runIsTraining: false, runIsFirstFlight: false, runIsDaily: false, runIsUnranked: false, runRefunded: false, runGameMode: "classic",
-    runMode: "desktop", runPatrolDate: TODAY, activeRunToken: null, activeRunTokenSeq: 0, activeFlight: {}, pageDay: null, safeRetryOn: () => false, shellSignedOutPosted: false,
+    runMode: "desktop", runPatrolDate: TODAY, activeRunToken: null, activeRunTokenSeq: 0, activeFlight: {}, pageDay: null, launchCheck: null, cappedRuns: [], safeRetryOn: () => false, shellSignedOutPosted: false,
     PATROL_CLOSED_CODES: new Set(), dailyLateFinishOn: () => true, bestScore: 0, bestTime: 0, prevBestScore: 0, prevBestTime: 0,
     lastRunWasBest: false, lastRunWasBestTime: false, currentViewScale: 1, lastFirstFlightHint: "", SHARE_TRACE_BOX: { w: 1, h: 1 },
     sessionRecording: null, activeRecording: null, lastClipBlob: null, lastClipReady: null, lastClipCapped: false, lastClipSidecar: null,

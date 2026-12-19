@@ -97,6 +97,9 @@ class El {
   contains(e: El): boolean {
     return this.all().includes(e);
   }
+  get lastElementChild(): El | null {
+    return this.children.at(-1) ?? null;
+  }
   all(): El[] {
     return this.children.flatMap((c) => [c, ...c.all()]);
   }
@@ -192,8 +195,11 @@ const LIFTED = [
   "comparesWithToday", "refreshResultBoard", "showGameOverUi", "currentPilot", "launchPilot", "flightPilot", "ownsDay", "pilotStillOn", "renderRankResult", "submitRun", "fillDailyBoard",
   "startRun", "dailySeed", "onGameOver", "shareCurrent", "dailyLobbyInfo",
   "knownPilot", "pilotOwner", "fitsPilot", "holdsDay", "pilotDay", "rankedAttemptsLeft", "flightDay", "keepPageDay", "earlyFlights", "catchUpDays",
+  "budgetUnchecked", "checkBudget", "refreshLobby", "dropCappedRun",
 ];
-const js = LIFTED.map((name) => {
+/** The launch path and its gates. Only the cases that press the lobby's buttons lift them; the others keep stand-ins. */
+const GATES = ["beginLaunch", "doLaunch", "dailyLaunchBlocked", "unrankedDailyUnlocked", "quitToMenu", "showMenu"];
+const lift = (names: string[]): string => names.map((name) => {
   const fn = main.code.match(new RegExp(`^(?:async )?function ${name}\\([\\s\\S]*?^}`, "m"));
   if (!fn) throw new Error(`main.ts no longer has ${name}()`);
   return fn[0];
@@ -202,7 +208,7 @@ const js = LIFTED.map((name) => {
 const noop = (): void => {};
 type Env = Record<string, any>;
 
-function boot(over: Env = {}, v2 = false): { env: Env; call: Record<string, (...a: any[]) => any> } {
+function boot(over: Env = {}, v2 = false, gates = false): { env: Env; call: Record<string, (...a: any[]) => any> } {
   body.innerHTML = "";
   reqs = [];
   store.clear();
@@ -223,7 +229,7 @@ function boot(over: Env = {}, v2 = false): { env: Env; call: Record<string, (...
     utcDateStr: (y: number, m: number, d: number) => new Date(Date.UTC(y, m, d)).toISOString().slice(0, 10),
     runIsTraining: false, runIsFirstFlight: false, runIsDaily: true, runIsUnranked: false, runRefunded: false,
     runGameMode: "classic", runMode: "desktop", activeRunToken: null, runPatrolDate: TODAY,
-    PATROL_CLOSED_CODES: new Set(), dailyLateFinishOn: () => true, activeFlight: {}, pageDay: null, safeRetryOn: () => false,
+    PATROL_CLOSED_CODES: new Set(), dailyLateFinishOn: () => true, activeFlight: {}, pageDay: null, launchCheck: null, cappedRuns: [], safeRetryOn: () => false,
     bestScore: 500, prevBestScore: 0, prevBestTime: 0, lastRunWasBest: false, lastRunWasBestTime: false,
     lastClipBlob: null, sessionRecording: null, lastClipCapped: false, runChallengeTarget: null, SHARE_TRACE_BOX: { w: 1, h: 1 },
     settings: {}, orders: { runStats: () => null },
@@ -251,7 +257,8 @@ function boot(over: Env = {}, v2 = false): { env: Env; call: Record<string, (...
       return t[k];
     },
   });
-  const call = new Function("scope", `with (scope) { ${js}\nreturn { ${LIFTED.join(", ")} }; }`)(scope);
+  const names = gates ? [...LIFTED, ...GATES] : LIFTED;
+  const call = new Function("scope", `with (scope) { ${lift(names)}\nreturn { ${names.join(", ")} }; }`)(scope);
   return { env, call };
 }
 
@@ -2006,7 +2013,7 @@ async function flightOwners(): Promise<void> {
   });
 
   /** A page with First signed in (or a guest's). Next already has 300 on today's board. */
-  const page = async (v2: boolean, over: Env = {}, guest = false) => {
+  const page = async (v2: boolean, over: Env = {}, guest = false, gates = false) => {
     await tick(600_000);
     const n = ++pilots;
     const [first, next] = [await join(`First${n}`), await join(`Next${n}`)];
@@ -2025,7 +2032,7 @@ async function flightOwners(): Promise<void> {
       ordersParamsFor: () => null, activeChallengeTarget: () => null, paceTargetFor: () => null, challengeParams: () => null,
       challengeShareExtras: () => ({}), challengeSendBackCode: () => null, noteChallengeShared: noop, shellSignedOutPosted: false,
       shared: [] as any[], sharePatrol: async (s: any) => (t.env.shared.push(s), "copied"), ...over,
-    }, v2);
+    }, v2, gates);
     clock = at; // boot() resets it
     const { env, call } = t;
     env.ui.hideAll = () => (body.innerHTML = "");
@@ -2074,7 +2081,7 @@ async function flightOwners(): Promise<void> {
     store.set("orion.session", token);
     body.innerHTML = "";
     const api = new Api();
-    Object.assign(t.env, { api, state: "menu", pageDay: null, activeFlight: {}, finishedRun: null, latestDailyResult: null, lastRunShare: null });
+    Object.assign(t.env, { api, state: "menu", pageDay: null, activeFlight: {}, finishedRun: null, latestDailyResult: null, lastRunShare: null, launchCheck: null, cappedRuns: [] });
     void api.init();
     await serve(hold);
   };
@@ -2833,6 +2840,346 @@ async function flightOwners(): Promise<void> {
         assert.deepEqual([runs(t.first.name), runs(t.next.name)], [[], [[300, TODAY]]], kind);
         assert.equal(store.get("orion.dailyAttempts"), theirs, kind);
         assert.equal(!!button("Switch pilot"), kind !== "practice", kind);
+      }
+    });
+  }
+
+  // --- the ranked budget: launches pressed through the real gates, and a score refused for the cap ---
+
+  /** First, who already filed `before` today, on a page where launches go through the real gates. */
+  const budget = async (v2: boolean, before: number[]) => {
+    const t = await page(v2, {
+      ensureSessionRecording: noop, loadChallengeContext: () => null, sessionStorage: {}, arrivalChallengeCode: null, NATIVE_AUTO: null,
+      shouldSkipFirstFlightForChallenge: () => false, shouldStartFirstFlight: () => false, shouldShowControlModal: () => false,
+      TiltControl: { supported: () => false }, controls: {}, briefingOpen: false, buildBriefingContext: () => ({}), briefing: { shouldShow: () => false },
+      refreshPreviewActive: noop, flagsNeedWait: () => false, tutorial: null, PHONE_LANDING: false, isAppBinary: () => false, shellState: { on: false },
+      challengeRecheck: null, currentChallengeBanner: () => null, prefetchChallengeMint: noop, maybeShowPatrolComplete: noop, maybeAskForReview: noop,
+      exportNativeSession: noop, applyCreatorAccess: noop, medalThresholdsFor: () => ({ copper: 100, silver: 400, gold: 550 }),
+      todayFairness: () => ({ unrankedAfterCap: true, enforceForGold: true }),
+      flights: 0, doLaunchAfterBriefing: () => (t.env.flights++, t.call.startRun()), toasts: [] as string[], painted: null, stats: null,
+    }, false, true);
+    const { env, call } = t;
+    const result = env.ui.showGameOver.bind(env.ui);
+    Object.assign(env.ui, {
+      toast: (s: string) => env.toasts.push(s), hideToast: noop, setChallengeBanner: noop, setDailyBoard: noop, setLobbyWeekServer: noop,
+      showDailyLobby: (info: any) => {
+        body.innerHTML = "";
+        body.appendChild(Object.assign(new El(), { className: "daily-lobby" }));
+        env.painted = info;
+      },
+      showGameOver: (stats: any) => ((env.stats = stats), result(stats)),
+    });
+    const elsewhere = async (points: number): Promise<void> => {
+      await tick(61_000);
+      await post("/api/scores", {
+        score: points, timeSurvived: 30, kills: 0, maxMultiplier: 1, mode: "desktop", gameMode: "classic", platform: "desktop",
+        daily: true, dailyDate: TODAY, liveLaunch: true, fairnessAware: true,
+      }, t.first.token);
+    };
+    for (const points of before) await elsewhere(points);
+    await tick(61_000);
+    /** The same device opens the page again; `startup` is what becomes of its profile request. */
+    const open = async (startup: "answers" | "waits" | "500" | "offline"): Promise<void> => {
+      await reload(t, t.first.token, startup === "answers" ? undefined : profile);
+      if (startup === "500" || startup === "offline") await lose(startup);
+      Object.assign(env, { flights: 0, toasts: [], painted: null });
+      call.showMenu();
+      await serve(profile);
+      reqs = reqs.filter((r) => !served.has(r));
+    };
+    const lose = async (how: "500" | "offline"): Promise<void> => {
+      const me = reqs.filter((r) => profile(r) && !served.has(r));
+      assert.equal(me.length, 1, "one profile request is out");
+      served.add(me[0]);
+      if (how === "500") me[0].ok({ error: "busy" }, 500);
+      else me[0].fail();
+      await flush();
+    };
+    const press = (practice = false): void => call.beginLaunch(true, "classic", false, practice);
+    /** Dies with `points`. The score request and any profile request stay out. */
+    const finish = async (points: number): Promise<void> => {
+      await tick(30_000);
+      t.die(30, points);
+      call.showGameOverUi();
+      await serve((r) => score(r) || profile(r));
+    };
+    /** Attempts used and best score in the stored record, and whose it is. */
+    const mine = (used: number, best: number): void => assert.deepEqual(today(), [t.first.name.toLowerCase(), used, best]);
+    return { ...t, elsewhere, open, lose, press, finish, mine };
+  };
+  type Budget = Awaited<ReturnType<typeof budget>>;
+  const SPENT = [260, 420, 350];
+  const filedScores = (t: Budget): number[] => runs(t.first.name).map(([points]) => points);
+  /** Nothing flown, the real count on the lobby, and practice opens and stays practice. */
+  const spentOpensPractice = async (t: Budget): Promise<void> => {
+    assert.equal(t.env.flights, 0, "no ranked flight");
+    assert.deepEqual([t.env.painted.attemptsLeft, t.env.painted.best.score, t.env.painted.canFlyUnranked], [0, 420, true]);
+    t.press(true);
+    assert.deepEqual([t.env.flights, t.env.runIsUnranked, t.env.state], [1, true, "playing"]);
+    t.mine(3, 420);
+    await t.finish(600);
+    await serve();
+    assert.deepEqual(filedScores(t), SPENT);
+    assert.deepEqual(await t.lobby(), [t.first.name, 0, 420, [t.first.name, 420]]);
+  };
+
+  for (const v2 of [false, true]) {
+    const tag = v2 ? "result v2" : "old layout";
+    await server.stop();
+    server = await lab.start({ now: (clock = at = MORNING) });
+
+    for (const startup of ["waits", "500", "offline"] as const) {
+      await test(`budget, ${tag}: profile ${startup}, 3 spent: the press asks once, flies nothing, then practice opens`, async () => {
+        const t = await budget(v2, SPENT);
+        await t.open(startup);
+        assert.ok(t.call.dailyLaunchBlocked() && !t.call.unrankedDailyUnlocked());
+        assert.deepEqual([t.env.painted.attemptsLeft, t.env.painted.best], [null, null], "the stored record stays hidden");
+        for (let i = 0; i < 3; i++) t.press();
+        await serve(profile);
+        assert.equal(accounts().length, 1, "three presses, one request");
+        assert.deepEqual([t.env.flights, t.env.state, t.env.toasts.at(-1)], [0, "menu", "Checking your attempts…"]);
+        await serve();
+        await spentOpensPractice(t);
+      });
+
+      await test(`budget, ${tag}: profile ${startup}, below the cap: the press flies one ranked run once the count is known`, async () => {
+        const t = await budget(v2, [260]);
+        await t.open(startup);
+        t.press();
+        t.press();
+        await flush();
+        t.call.showMenu(); // a late answer repaints the lobby: that is not leaving it
+        await serve();
+        assert.deepEqual([t.env.flights, t.env.runIsUnranked, t.env.state], [1, false, "playing"]);
+        t.mine(2, 260);
+        await t.finish(600);
+        await serve();
+        assert.deepEqual(filedScores(t), [260, 600]);
+        assert.deepEqual(await t.lobby(), [t.first.name, 1, 600, [t.first.name, 600]]);
+      });
+    }
+
+    await test(`budget, ${tag}: after one failed startup profile the page asks once more by itself, and practice opens without a press`, async () => {
+      const code = main.code.match(/^\s+if \(DAILY_ONLY && api\.accountPending\)[\s\S]*?\n\t\}/m)?.[0];
+      assert.ok(code, "main.ts asks again after startup");
+      const t = await budget(v2, SPENT);
+      await t.open("500");
+      const { env, call } = t;
+      new Function("DAILY_ONLY", "api", "applyCreatorAccess", "refreshLobby", code)(true, env.api, noop, call.refreshLobby);
+      await serve();
+      assert.equal(accounts().length, 1);
+      await spentOpensPractice(t);
+    });
+
+    await test(`budget, ${tag}: a check that fails flies nothing and says so; the next press asks again`, async () => {
+      for (const how of ["500", "offline"] as const) {
+        const t = await budget(v2, [260]);
+        await t.open("500");
+        t.press();
+        await flush();
+        await t.lose(how);
+        assert.deepEqual([t.env.flights, t.env.state], [0, "menu"]);
+        assert.match(t.env.toasts.at(-1), how === "500" ? /^Couldn't check your attempts/ : /^Can't reach patrol command/);
+        t.press();
+        await serve();
+        assert.equal(t.env.flights, 1);
+      }
+    });
+
+    await test(`budget, ${tag}: a profile that never answers stops holding the press, and the next one asks afresh`, async () => {
+      const t = await budget(v2, [260]);
+      await t.open("waits");
+      const real = g.setTimeout;
+      const timers: (() => void)[] = [];
+      g.setTimeout = (f: () => void, ms: number) => (ms === 8000 ? timers.push(f) : real(f, ms));
+      try {
+        t.press();
+        timers[0]();
+        await flush();
+        assert.deepEqual([t.env.flights, t.env.toasts.at(-1)], [0, "Couldn't check your attempts. Try again."]);
+        const stuck = reqs.find((r) => profile(r) && !served.has(r))!;
+        t.press();
+        await serve((r) => r === stuck);
+        assert.equal(t.env.flights, 1, "the fresh request decides");
+        await serve();
+        assert.deepEqual([t.env.flights, t.env.state], [1, "playing"]);
+        t.mine(2, 260);
+      } finally {
+        g.setTimeout = real;
+      }
+    });
+
+    await test(`budget, ${tag}: a press left behind never launches`, async () => {
+      for (const left of ["another screen", "training", "another pilot"]) {
+        const t = await budget(v2, [260]);
+        await t.open("waits");
+        t.press();
+        if (left === "another screen") body.appendChild(new El());
+        else if (left === "training") t.env.state = "playing";
+        else await adopt(t.env.api, t.next.token, profile);
+        await serve();
+        assert.equal(t.env.flights, 0, left);
+        assert.deepEqual(filedScores(t), [260]);
+      }
+    });
+
+    await test(`budget, ${tag}: a known pilot and a guest launch at once; an expired session launches as a guest`, async () => {
+      for (const who of ["known", "guest", "expired"]) {
+        const t = await budget(v2, [260]);
+        if (who === "known") await t.open("answers");
+        else if (who === "guest") await adopt(t.env.api, null);
+        else await reload(t, "expired", profile);
+        t.env.state = "menu";
+        reqs = reqs.filter((r) => !served.has(r));
+        t.press();
+        if (who === "expired") {
+          assert.equal(t.env.flights, 0);
+          await serve();
+          assert.ok(!t.env.api.holdsSession);
+        } else assert.equal(accounts().length, 0, `${who}: nothing to ask`);
+        assert.deepEqual([t.env.flights, t.env.state], [1, "playing"], who);
+        await t.finish(600);
+        assert.equal(!!input(), who !== "known", who);
+      }
+    });
+
+    await test(`budget, ${tag}: Fly again asks too while the account is unknown`, async () => {
+      for (const before of [[260], SPENT]) {
+        const t = await budget(v2, before);
+        await t.open("500");
+        Object.assign(t.env, { state: "gameover", pendingDaily: true });
+        t.call.doLaunch(true);
+        assert.equal(t.env.flights, 0);
+        await serve();
+        assert.equal(t.env.flights, before === SPENT ? 0 : 1);
+        if (before === SPENT) assert.deepEqual([t.env.state, t.env.painted.attemptsLeft], ["menu", 0]);
+      }
+    });
+
+    for (const gone of [false, true]) {
+      await test(`budget, ${tag}: another device uses the last attempt: the refused ${gone ? "run, its result already left," : "run"} is claimed nowhere`, async () => {
+        const t = await budget(v2, [260, 350]);
+        await t.open("answers");
+        assert.deepEqual(await t.lobby(), [t.first.name, 1, 350, [t.first.name, 350]]);
+        t.press();
+        assert.equal(t.env.flights, 1);
+        await t.elsewhere(420);
+        await t.finish(600);
+        t.mine(3, 600);
+        assert.deepEqual([t.env.stats.dailyMedal.tier, t.env.stats.showShare], ["gold", true], "claimed until the server answers");
+        if (gone) t.call.quitToMenu();
+        await serve(profile);
+        // before any fresh profile: back to the best this page could vouch for
+        t.mine(3, 350);
+        assert.deepEqual(filedScores(t), [260, 350, 420]);
+        if (!gone) {
+          for (const redraw of [false, true]) {
+            if (redraw) t.call.showGameOverUi();
+            await serve(profile);
+            assert.match(line(), /All ranked attempts used for this patrol/);
+            const { dailyMedal, showShare, attemptsLeft, canFlyUnranked, challenge } = t.env.stats;
+            assert.deepEqual([dailyMedal, showShare, attemptsLeft, canFlyUnranked, challenge], [undefined, false, 0, true, null]);
+            assert.ok(!button("Retry"));
+          }
+          assert.equal((await t.share())?.score, 350, "the result has no share of its own left");
+          t.mine(3, 350);
+        }
+        assert.deepEqual(await t.lobby(), [t.first.name, 0, 350, [t.first.name, 350]]);
+        await serve();
+        t.mine(3, 420);
+        assert.deepEqual(await t.lobby(), [t.first.name, 0, 420, [t.first.name, 420]]);
+        if (gone) assert.deepEqual([t.env.painted.attemptsLeft, t.env.painted.best.score], [0, 420], "the lobby on show is repainted");
+        const daily = [...store].filter(([k]) => /daily|history/i.test(k)).map(([, v]) => v).join(" ");
+        assert.ok(!/\b600\b/.test(daily), daily);
+        for (const again of ["refresh", "reload"]) {
+          if (again === "reload") await t.open("answers");
+          else {
+            void t.env.api.refreshAccount();
+            await serve();
+          }
+          t.mine(3, 420);
+          assert.deepEqual(await t.lobby(), [t.first.name, 0, 420, [t.first.name, 420]], again);
+        }
+      });
+    }
+
+    await test(`budget, ${tag}: two refused runs, answered in either order, give back the best from before both`, async () => {
+      for (const newestFirst of [false, true]) {
+        const t = await budget(v2, [260]);
+        await t.open("answers");
+        t.press();
+        await t.finish(600);
+        const first = scores().at(-1)!;
+        t.press();
+        await t.finish(700);
+        const second = scores().at(-1)!;
+        assert.ok(first !== second && t.env.flights === 2);
+        t.mine(3, 700);
+        await t.elsewhere(250);
+        await t.elsewhere(240);
+        const order = newestFirst ? [second, first] : [first, second];
+        for (const i of [0, 1]) {
+          await serve((x) => profile(x) || order.slice(i + 1).includes(x));
+          if (i === 0) t.mine(3, newestFirst ? 600 : 700);
+        }
+        t.mine(3, 260);
+        assert.deepEqual(filedScores(t), [260, 250, 240]);
+        await serve();
+        assert.deepEqual(await t.lobby(), [t.first.name, 0, 260, [t.first.name, 260]]);
+      }
+    });
+
+    await test(`budget, ${tag}: a refusal that lands during the next flight leaves that flight and its attempt alone`, async () => {
+      const t = await budget(v2, [260]);
+      await t.open("answers");
+      t.press();
+      await t.finish(600);
+      t.press();
+      const flight = t.env.activeFlight;
+      await t.elsewhere(250);
+      await t.elsewhere(240);
+      await serve(profile);
+      assert.deepEqual([t.env.state, t.env.activeFlight === flight, !!flight.capped, t.env.finishedRun], ["playing", true, false, null]);
+      assert.deepEqual([flight.day.used, flight.day.best.score], [3, 260]);
+      t.mine(3, 260);
+    });
+
+    await test(`budget, ${tag}: a refusal that lands after another pilot signed in changes nothing of theirs`, async () => {
+      const t = await budget(v2, [260, 350]);
+      await t.open("answers");
+      t.press();
+      await t.elsewhere(420);
+      await t.finish(600);
+      served.add(scores().at(-1)!);
+      await relay(server, scores().at(-1)!); // the count has moved, so it goes out again with the new one
+      const sent = scores().at(-1)!;
+      assert.equal(sentCount(sent), 3);
+      await adopt(t.env.api, t.next.token, (r) => r === sent);
+      await serve((r) => r === sent);
+      const theirs = store.get("orion.dailyAttempts");
+      const shown = await t.lobby();
+      assert.deepEqual(shown, [t.next.name, 2, 300, [t.next.name, 300]]);
+      await serve();
+      assert.equal(store.get("orion.dailyAttempts"), theirs);
+      assert.deepEqual(await t.lobby(), shown);
+      await adopt(t.env.api, t.first.token);
+      assert.deepEqual(await t.lobby(), [t.first.name, 0, 420, [t.first.name, 420]]);
+    });
+
+    await test(`budget, ${tag}: an answer that is not the cap leaves the day as it was`, async () => {
+      for (const how of ["429", "500", "offline"]) {
+        const t = await budget(v2, [260]);
+        await t.open("answers");
+        t.press();
+        await t.finish(600);
+        const r = scores().at(-1)!;
+        served.add(r);
+        if (how === "offline") r.fail();
+        else r.ok({ error: "x" }, Number(how));
+        await serve(profile);
+        t.mine(2, 600);
+        assert.ok(button("Retry") && t.env.stats.dailyMedal.tier === "gold" && t.env.stats.showShare, how);
+        assert.equal((await t.share()).score, 600, how);
       }
     });
   }

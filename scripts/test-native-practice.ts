@@ -50,6 +50,7 @@ const LIFTED = [
   "todayFairness", "rankedDailyCap", "unlimitedDailyRuns", "unrankedDailyUnlocked", "dailyLaunchBlocked",
   "isArchiveRun", "archivePatrolDate", "currentPatrolDateStr", "beginLaunch", "doLaunch", "startRun", "emitNativePlayGameOver",
   "currentPilot", "launchPilot", "knownPilot", "flightPilot", "pilotOwner", "fitsPilot", "holdsDay", "pilotDay", "rankedAttemptsLeft", "earlyFlights", "catchUpDays",
+  "budgetUnchecked", "checkBudget", "pilotStillOn",
 ];
 const js = LIFTED.map((name) => {
   const fn = main.code.match(new RegExp(`^(?:async )?function ${name}\\([\\s\\S]*?^}`, "m"));
@@ -73,7 +74,7 @@ function page(over: Env = {}): { env: Env; left: () => number; results: any[]; c
     DAILY_ONLY: true, IS_NATIVE_PLAY: true, NATIVE_AUTO: null, NATIVE_ARCHIVE: false, NATIVE_PATROL_DATE: null,
     PREVIEW_ACTIVE: false, PREVIEW_FLAGS: {}, PREVIEW_REHEARSAL_DATE: null, webArchiveDate: null,
     state: "gate", briefingOpen: false, pendingDaily: false, pendingTraining: false, pendingFirstFlight: false, pendingUnranked: false,
-    runIsDaily: false, runIsUnranked: false, runIsTraining: false, runRefunded: false, lastRunShare: null, pageDay: null,
+    runIsDaily: false, runIsUnranked: false, runIsTraining: false, runRefunded: false, lastRunShare: null, pageDay: null, launchCheck: null,
     lastClipReady: null, lastClipBlob: null, lastClipBasename: null, lastClipSidecar: null, arrivalChallengeCode: null,
     world: { score: 900, time: 60, kills: 4 }, api: { online: true, signedIn: true, user: { callsign: "Ace" }, requestRunToken: async () => null },
     gold: false,
@@ -164,6 +165,21 @@ clock += 86_400_000;
 flags.setRemoteFeatures({ schema: 1, today: TODAY, flags: { "daily.fairness": { kind: "gameplay", versions: [row(1, "2026-12-01", true, ON)] } } });
 p.call.doLaunch(true);
 check("fly again after midnight: back to Home", p.left() === 1 && used() === 0);
+
+// --- the page's account is not confirmed yet ---
+for (const [answer, name] of [[null, "flies nothing while the check is out"], [false, "goes back to Home if the check fails"], [true, "flies once the check confirms it"]] as const) {
+  setup([row(1, "2026-12-01", true, ON)], 1);
+  let asked = 0;
+  const api: any = {
+    online: true, signedIn: true, signIn: {}, joinedAt: 1, user: { callsign: "Ace" }, accountPending: true, requestRunToken: async () => null,
+    confirmAccount: () => (asked++, answer === null ? new Promise(() => {}) : Promise.resolve(answer).then((ok) => ((api.accountPending = !ok), ok))),
+  };
+  p = page({ api });
+  open(p, "?nativePlay=daily");
+  const atOnce = p.env.launched;
+  for (let i = 0; i < 10; i++) await Promise.resolve();
+  check(`a play page whose account is unknown ${name}`, !atOnce && asked === 1 && p.env.launched === (answer === true) && p.left() === (answer === false ? 1 : 0), [atOnce, asked, p.env.launched, p.left()]);
+}
 
 // --- switch off, archive ---
 for (const rows of [[], [row(1, "2026-12-01", true, ON), row(2, "2026-12-18", false, ON)]]) {

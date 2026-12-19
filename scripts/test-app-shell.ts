@@ -200,7 +200,7 @@ check("swift: PremiumContext maps web paywall sources safely with generic fallba
 check("ui: showCustomScreen passes this.lobbyParams into tabBar", /showCustomScreen[\s\S]{0,300}tabBar\(opts\.tab, this\.tabCallbacks\(\), this\.lobbyParams\)/.test(ui));
 check("main: the app never logs a web visit", /if \(!isAppBinary\(\)\) api\.logVisit/.test(main));
 check("main: community sign in / profile route to native Settings in the shell", /community\.nativeAccountRoute = /.test(main) && /type: "openSettings", section/.test(main));
-check("main: session export after runs, guest signup, recovered sign-in and auth change (shell only)", (main.match(/if \(isShellHost\(\)\) exportNativeSession\(\)/g) ?? []).length === 4);
+check("main: session export after runs, a run refused for the cap, guest signup, recovered sign-in and auth change (shell only)", (main.match(/if \(isShellHost\(\)\) exportNativeSession\(\)/g) ?? []).length === 5);
 check("native: chrome{playing} goes to the bridge in the shell", /isShellHost\(\)\) \{[^}]*type: "chrome", playing/.test(native));
 check("native: shell-only messages are no-ops elsewhere", /export function postShell\(msg: ShellMessage\): void \{\s*if \(!isShellHost\(\)\) return;/.test(native));
 {

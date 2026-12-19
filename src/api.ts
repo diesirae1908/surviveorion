@@ -282,6 +282,11 @@ export class Api {
     return !!this.token;
   }
 
+  /** A session is held but /api/me has not confirmed its account, so nothing says how many attempts it has left. */
+  get accountPending(): boolean {
+    return !!this.token && this.joinedAt === null;
+  }
+
   /** Another tab has signed in or out since: the device's session, and the day record all tabs share, are no longer this page's. */
   get sessionReplaced(): boolean {
     return localStorage.getItem(TOKEN_KEY) !== this.token;
@@ -449,7 +454,46 @@ export class Api {
     );
   }
 
-  async init(): Promise<void> {
+  /** The startup load. Null before it begins, and once a check has stopped waiting for it. */
+  private starting: Promise<void> | null = null;
+  private confirming: { signIn: SignIn; done: Promise<boolean> } | null = null;
+
+  init(): Promise<void> {
+    return (this.starting = this.load());
+  }
+
+  /**
+   * Make sure a held session's account is known: wait for the startup load, then ask /api/me once
+   * if that did not confirm it. Calls made meanwhile share the answer. False when the account is
+   * still not confirmed, at the latest after `limitMs`.
+   */
+  confirmAccount(limitMs = 8000): Promise<boolean> {
+    if (!this.accountPending) return Promise.resolve(true);
+    const signIn = this.signIn;
+    if (this.confirming?.signIn === signIn) return this.confirming.done;
+    let late = false;
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    const ask = async (): Promise<void> => {
+      await this.starting;
+      if (!late && signIn === this.signIn && this.accountPending) await this.refreshAccount();
+    };
+    const limit = new Promise<void>((resolve) => {
+      timer = setTimeout(() => {
+        late = true;
+        this.starting = null; // a startup request that hangs must not hold up the next check
+        resolve();
+      }, limitMs);
+    });
+    const done = Promise.race([ask(), limit]).then(() => {
+      clearTimeout(timer);
+      if (this.confirming?.signIn === signIn) this.confirming = null;
+      return !this.accountPending;
+    });
+    this.confirming = { signIn, done };
+    return done;
+  }
+
+  private async load(): Promise<void> {
     try {
       const cfg = await this.request<{
         googleClientId: string;

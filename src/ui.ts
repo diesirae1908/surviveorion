@@ -717,6 +717,16 @@ export class Ui {
     this.pauseBtn.style.display = "none";
   }
 
+  /** What is in front now. Compare it later to tell whether the pilot has moved on. */
+  frontScreen(): Element | null {
+    return this.root.lastElementChild;
+  }
+
+  /** The daily lobby is in front, with no menu, popup or other screen over it. */
+  lobbyInFront(): boolean {
+    return this.frontScreen()?.classList.contains("daily-lobby") === true;
+  }
+
   /** Fade out whatever screen is showing (used by the launch transition). */
   fadeOutScreens(): void {
     this.pauseBtn.style.display = "none";
@@ -1096,12 +1106,16 @@ export class Ui {
     return wrap;
   }
 
+  hideToast(): void {
+    document.getElementById("orion-toast")?.remove();
+  }
+
   /**
    * Transient notice that survives screen changes (lives on <body>, not the
    * screen root). Used for control fallbacks the player must know about.
    */
   toast(message: string, seconds = 7): void {
-    document.getElementById("orion-toast")?.remove();
+    this.hideToast();
     const el = this.el("div", "toast", "");
     el.id = "orion-toast";
     el.textContent = message;

@@ -51,6 +51,7 @@ const LIFTED = [
   "todaysMutators", "dailySeed", "startRun", "quitToMenu", "onGameOver", "showGameOverUi", "currentPilot", "launchPilot", "flightPilot", "ownsDay", "pilotStillOn", "renderRankResult", "submitRun", "shareCurrent",
   "datedBoard", "rivalsOn", "readCombinedDaily", "comparesWithToday", "refreshResultBoard",
   "knownPilot", "pilotOwner", "fitsPilot", "holdsDay", "pilotDay", "rankedAttemptsLeft", "flightDay", "keepPageDay", "earlyFlights", "catchUpDays",
+  "budgetUnchecked", "checkBudget", "refreshLobby", "dropCappedRun",
 ];
 const constant = (name: string): string => {
   const line = main.code.match(new RegExp(`^const ${name} = [\\s\\S]*?;$`, "m"));
@@ -100,7 +101,7 @@ function boot(over: Env = {}): { env: Env; pending: Pending[]; ui: Record<string
     runIsFirstFlight: false, runIsUnranked: false, runRefunded: false, runGameMode: "classic", runMode: "desktop",
     bestScore: 0, bestTime: 0, prevBestScore: 0, prevBestTime: 0, lastRunWasBest: false, lastRunWasBestTime: false,
     recordBeaten: false, reviewCandidate: null, lastRunShare: null, finishedRun: null, latestDailyResult: null,
-    activeRunToken: null, activeRunTokenSeq: 0, activeFlight: {}, pageDay: null, safeRetryOn: () => false, activeRecording: null, sessionRecording: null, lastClipBlob: null,
+    activeRunToken: null, activeRunTokenSeq: 0, activeFlight: {}, pageDay: null, launchCheck: null, cappedRuns: [], safeRetryOn: () => false, activeRecording: null, sessionRecording: null, lastClipBlob: null,
     lastClipReady: null, lastClipCapped: false, lastClipSidecar: null, lastClipBasename: null, clipPowerLog: [],
     currentViewScale: 1, runChallengeTarget: null, lastFirstFlightHint: "", SHARE_TRACE_BOX: { w: 1, h: 1 },
     // entitlements and switches (defaults: free cap of 3, fairness off)

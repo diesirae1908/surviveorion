@@ -621,6 +621,34 @@ export function recordDailyResult(result: DailyResult, date = patrolDayString())
   return state.best;
 }
 
+/** A finished run the server refused because the pilot's ranked attempts were used up. */
+export interface CappedRun {
+  date: string;
+  run: Pick<DailyBestResult, "score" | "time" | "maxMultiplier">;
+  /** The day's best before it. Can itself be a run refused later. */
+  before: DailyBestResult | null;
+}
+
+/**
+ * A day without the newest of `refused`: its attempt was not one of the day's, which are all used
+ * (`cap`), and the best goes back to the last one that was not refused.
+ */
+export function withoutCappedRun<T extends Pick<DailyAttempts, "used" | "best">>(day: T, refused: CappedRun[], cap: number): T {
+  let best = day.best;
+  for (let i = 0; best && i < refused.length; i++) {
+    const { score, time, maxMultiplier } = best;
+    const hit = refused.find(({ run }) => run.score === score && run.time === time && run.maxMultiplier === maxMultiplier);
+    if (!hit) break;
+    best = hit.before;
+  }
+  return { ...day, used: Math.max(cap, day.used - 1), best };
+}
+
+/** Store a day record changed by the caller, who has checked whose it is. */
+export function changeDailyDay(date: string, change: (day: DailyAttempts) => DailyAttempts): void {
+  saveDailyDay(change(loadDailyDay(date)));
+}
+
 /** Best-of-day SCORE so far (medals are computed from this). */
 export function dailyBestScoreToday(): number {
   return loadDailyAttempts().best?.score ?? 0;

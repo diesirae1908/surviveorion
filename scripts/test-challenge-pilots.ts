@@ -76,7 +76,7 @@ g.fetch = (url: string, init: any) =>
     else if (url === "/api/me" && init.method === "PATCH") {
       owners[body.callsign] = pilot;
       ok({ user: { callsign: body.callsign, country: "CA" } });
-    } else if (url === "/api/me") ok({ user: { callsign: callsignOf(pilot), country: "CA" }, dailyToday: { date: patrolDateStr(), used: 1, best: 100 } });
+    } else if (url === "/api/me") ok({ user: { callsign: callsignOf(pilot), country: "CA" }, joinedAt: pilot.length + pilot.charCodeAt(0), dailyToday: { date: patrolDateStr(), used: 1, best: 100 } });
     else if (/^\/api\/challenge\/\w{7}$/.test(url))
       ok({ active: true, status: "live", self: false, callsign: "Ace", score: 900, patrolDate: patrolDateStr(), patrolNumber: 1 });
     else ok({});
@@ -92,7 +92,7 @@ const { Api } = await import("../src/api");
 
 const main = (await transformWithOxc(fs.readFileSync(new URL("../src/main.ts", import.meta.url), "utf8"), "main.ts")).code;
 const fns = (main.match(/^(?:async )?function \w+\([\s\S]*?^}/gm) ?? []).filter((f) =>
-  /^(?:async )?function (?:\w*[cC]hallenge\w*|beginLaunch|pilotStillOn|renderRankResult|currentPilot|knownPilot|pilotOwner|fitsPilot|holdsDay|pilotDay|rankedAttemptsLeft|earlyFlights|catchUpDays)\(/.test(f),
+  /^(?:async )?function (?:\w*[cC]hallenge\w*|beginLaunch|pilotStillOn|renderRankResult|currentPilot|knownPilot|pilotOwner|fitsPilot|holdsDay|pilotDay|rankedAttemptsLeft|earlyFlights|catchUpDays|budgetUnchecked|checkBudget|launchPilot)\(/.test(f),
 );
 const names = fns.map((f) => /function (\w+)/.exec(f)![1]);
 for (const n of ["prefetchChallengeMint", "challengeShareExtras", "loadChallengeTarget", "beginLaunch", "renderRankResult"])
@@ -123,7 +123,7 @@ function load(fresh = true): { env: any; call: Call } {
       funnel: null,
       challenge: { mint: true, lobbyBanner: true, paceTarget: true, resultLine: true, challengeBack: true, ogMeta: true },
     }),
-    state: "menu", finishedRun: null, latestDailyResult: null, pageDay: null, activeFlight: {},
+    state: "menu", finishedRun: null, latestDailyResult: null, pageDay: null, activeFlight: {}, launchCheck: null, unlimitedDailyRuns: () => false,
     ensureSessionRecording: noop, showMenu: noop, launches: 0, toasts: 0,
     doLaunch: () => void env.launches++, ui: { toast: () => void env.toasts++ },
   };
