@@ -2326,7 +2326,8 @@ export class Ui {
       if (html) html += `<span class="dot">·</span>`;
       html += `<span>${escapeHtml(rankText)}</span>`;
     }
-    html += `<span class="dot">·</span><span class="time">${fmtTime(best.time)}</span>`;
+    if (html) html += `<span class="dot">·</span>`;
+    html += `<span class="time">${fmtTime(best.time)}</span>`;
     meta.innerHTML = html;
   }
 
@@ -2344,8 +2345,8 @@ export class Ui {
       if (me) return `#${me.rank} today`;
     }
     if (!info.callsign && this.dailyBoardFull) {
-      // nobody to rank against yet: "Would be #1" would mislead
-      if (this.dailyBoardFull.length === 0) return "Your best today";
+      // nobody to rank against yet: "Would be #1" would mislead, and the block title already says "best"
+      if (this.dailyBoardFull.length === 0) return "";
       const { rank } = provisionalRank(
         best.score,
         this.dailyBoardFull.map((r) => ({ callsign: r.callsign, score: r.score })),
@@ -2505,7 +2506,7 @@ export class Ui {
       return;
     }
     if (this.dailyBoardFull.length === 0) {
-      list.appendChild(this.el("div", "field-hint center", "No patrols flown yet today. Be the first!"));
+      list.appendChild(this.el("div", "field-hint center", "No scores posted yet today."));
       list.appendChild(this.openSpotRow(info));
       return;
     }
@@ -2538,7 +2539,7 @@ export class Ui {
       return;
     }
     if (this.dailyBoardFull.length === 0) {
-      list.appendChild(this.el("div", "field-hint center", "No patrols flown yet today. Be the first!"));
+      list.appendChild(this.el("div", "field-hint center", "No scores posted yet today."));
       list.appendChild(this.openSpotRow(info));
       return;
     }
@@ -2582,7 +2583,8 @@ export class Ui {
       list.appendChild(this.openSpotRow(info));
     } else {
       const foot = this.el("div", "v3-board-foot", "");
-      if (m.yourBest !== null) {
+      // alone on the board: the only row above is already this score
+      if (m.yourBest !== null && rows.length > 1) {
         foot.appendChild(
           this.el("span", "", `Your best today: <b>${Math.floor(m.yourBest).toLocaleString()}</b>`),
         );
@@ -2617,22 +2619,20 @@ export class Ui {
     return null;
   }
 
+  /** Unranked pilot's row. One who already flew today sees their own state, never "Fly to rank". */
   private openSpotRow(info: DailyLobbyInfo): HTMLElement {
-    const row = this.el(
-      "div",
-      "lobby-board-row open",
-      `<span class="rk">?</span><span>Your spot is open. Fly to rank.</span>`,
-    );
-    void info;
-    return row;
+    if (info.best && !info.callsign) return this.guestYouRow(info, null);
+    const text = info.best ? "Your score is not on this board yet." : "Your spot is open. Fly to rank.";
+    return this.el("div", "lobby-board-row open", `<span class="rk">?</span><span>${text}</span>`);
   }
 
-  private guestYouRow(info: DailyLobbyInfo, rank: number): HTMLElement {
+  /** `rank` is null when nobody else is on the board: the score shows without a place. */
+  private guestYouRow(info: DailyLobbyInfo, rank: number | null): HTMLElement {
     const wrap = this.el("div", "lobby-guest-you", "");
     const row = this.el(
       "div",
       "lobby-board-row me",
-      `<span class="rk">${rank}</span>` +
+      `<span class="rk">${rank ?? "–"}</span>` +
         `<span class="flag"></span>` +
         `<span class="nm">You</span>` +
         `<span class="pts">${Math.floor(info.best?.score ?? 0).toLocaleString()}</span>`,
@@ -4679,7 +4679,7 @@ export class Ui {
     const q = normalizeCallsignSearch(this.dailyBoardSearchQuery.trim());
     if (this.dailyBoardFull.length === 0) {
       list.appendChild(
-        this.el("div", "field-hint center", "No patrols flown yet today. Be the first!"),
+        this.el("div", "field-hint center", "No scores posted yet today."),
       );
       return;
     }

@@ -875,7 +875,7 @@ export class CommunityUi {
             );
         this.renderBoard(table, data.entries, data.me, () => this.showWorldArena());
         if (daily && data.entries.length === 0) {
-          table.innerHTML = `<div class="field-hint">No patrols flown yet today. Be the first!</div>`;
+          table.innerHTML = `<div class="field-hint">No scores posted yet today.</div>`;
         }
       });
     };

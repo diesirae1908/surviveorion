@@ -1490,7 +1490,7 @@ function fillDailyHint(): void {
       ui.setMenuDailyHint(
         top
           ? `today's leader: <b>${top.callsign.replace(/[&<>]/g, "")}</b> · ${top.best.toLocaleString()}`
-          : "no patrols flown yet today. Be the first!",
+          : "no scores posted yet today",
       );
     })
     .catch(() => {});

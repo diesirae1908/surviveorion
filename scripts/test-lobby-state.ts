@@ -16,6 +16,7 @@ import {
 import { glyphSvg } from "../src/mutatorGlyphs.ts";
 import type { DailyDayLog } from "../src/save.ts";
 import type { MedalThresholds } from "../src/medals.ts";
+import { Ui } from "../src/ui.ts";
 
 const T: MedalThresholds = { copper: 45_000, silver: 100_000, gold: 230_000 };
 const thresholdsFor = (): MedalThresholds => T;
@@ -274,6 +275,86 @@ const history: DailyDayLog[] = [
   assert.match(unknown, /<svg /);
   assert.match(unknown, />N</, "fallback glyph uses the first letter");
   assert.notEqual(unknown, known);
+}
+
+// ---- Empty and solo boards: what the lobby really paints, on a minimal fake DOM ----
+{
+  class FakeEl {
+    className = "";
+    innerHTML = "";
+    textContent = "";
+    children: FakeEl[] = [];
+    appendChild(c: FakeEl): FakeEl {
+      this.children.push(c);
+      return c;
+    }
+    get childElementCount(): number {
+      return this.children.length;
+    }
+    addEventListener(): void {}
+    closest(): null {
+      return null;
+    }
+    text(): string {
+      const own = `${this.innerHTML} ${this.textContent}`.replace(/<[^>]*>/g, " ");
+      return [own, ...this.children.map((c) => c.text())].join(" ").replace(/\s+/g, " ").trim();
+    }
+  }
+  const g = globalThis as any;
+  const saved = { document: g.document, window: g.window };
+  const list = new FakeEl();
+  g.document = {
+    createElement: () => new FakeEl(),
+    getElementById: (id: string) => (id === "lobby-board-list" ? list : null),
+    querySelector: () => null,
+  };
+  g.window = { innerWidth: 390, innerHeight: 800 };
+
+  const best = { score: 12_340, time: 61, maxMultiplier: 2, rank: null as number | null };
+  const row = (callsign: string, score: number, isMe = false) => ({ rank: 1, callsign, country: "", score, mode: "desktop", isMe });
+  const paint = (info: object, entries: object[], v3: boolean): string => {
+    const ui = Object.create(Ui.prototype) as any;
+    ui.dailyBoardFull = entries;
+    ui.dailyBoardPinned = null;
+    list.innerHTML = "";
+    list.children = [];
+    ui.renderLobbyBoard(info, v3);
+    return list.text();
+  };
+  const block = (info: object, entries: object[]): string => {
+    const ui = Object.create(Ui.prototype) as any;
+    ui.dailyBoardFull = entries;
+    ui.dailyBoardPinned = null;
+    return ui.resultBlock(info, "mid").text();
+  };
+
+  for (const v3 of [false, true]) {
+    const tag = v3 ? "v3" : "v1";
+    const fresh = paint({ best: null }, [], v3);
+    assert.equal(fresh, "No scores posted yet today. ? Your spot is open. Fly to rank.", `${tag}: nobody flew`);
+
+    const guest = paint({ best }, [], v3);
+    assert.match(guest, /^No scores posted yet today\. – You 12,340 Sign in to post it/, `${tag}: guest flew, own score, no rank`);
+    assert.doesNotMatch(guest, /#?\b1\b|Fly to rank|Be the first/, `${tag}: guest alone gets no place`);
+
+    const unposted = paint({ best, callsign: "Nova" }, [], v3);
+    assert.match(unposted, /Your score is not on this board yet\./, `${tag}: signed in, score not posted`);
+    assert.doesNotMatch(unposted, /Fly to rank/, `${tag}: no fly to rank after flying`);
+
+    const solo = paint({ best: { ...best, rank: 1 }, callsign: "Nova" }, [row("Nova", 12_340, true)], v3);
+    assert.match(solo, /\b1\b.*Nova/, `${tag}: a signed-in pilot alone keeps the real rank`);
+    assert.doesNotMatch(solo, /No scores posted|not on this board|spot is open|Your best today/, `${tag}: alone, own score shown once`);
+
+    const ranked = paint({ best }, [row("Ace", 20_000)], v3);
+    assert.match(ranked, /\b2\b.*You.*12,340/, `${tag}: guest behind one pilot keeps the provisional place`);
+  }
+
+  assert.equal(block({ best }, []), "Your best today 12,340 1:01", "guest alone: title once, no rank, no stray dot");
+  assert.match(block({ best }, [row("Ace", 20_000)]), /Would be #2 · 1:01$/);
+  assert.match(block({ best: { ...best, rank: 1 }, callsign: "Nova" }, [row("Nova", 12_340, true)]), /#1 today · 1:01$/);
+
+  g.document = saved.document;
+  g.window = saved.window;
 }
 
 console.log("lobby-state: all pass");
