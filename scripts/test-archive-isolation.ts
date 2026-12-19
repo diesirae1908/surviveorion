@@ -331,6 +331,43 @@ await scenario("late answers with unchanged best", async () => {
   }
 });
 
+await scenario("guest save after syncing a pilot", async () => {
+  for (const best of [0, 900]) {
+    seed({ ...SEED, owner: "previous" });
+    const t = boot({ guessCountry: () => "CA" });
+    t.env.api.signedIn = false;
+    t.env.api.user = null;
+    t.env.api.guestSignup = async (callsign: string) => {
+      Object.assign(t.env.api, { signedIn: true, user: { callsign, country: "CA" }, isGuest: true });
+      save.syncDailyAttemptsFromServer({ date: TODAY, used: best ? 1 : 0, best }, callsign);
+      return best > 0;
+    };
+    launch(t, "daily");
+    die(t, 30, 500);
+    await flush();
+    const saving = last(t, "showGameOverGuestPrompt").onSave("NewPilot");
+    await flush();
+    t.pending[0].ok(answer(4));
+    await saving;
+    const saved = today();
+    check("guest save after sync with best " + best, saved.owner === "newpilot" &&
+      saved.best?.score === Math.max(500, best) && saved.best.rank === 4, saved);
+  }
+});
+
+await scenario("late rank after pilot change", async () => {
+  seed({ ...SEED, owner: "pilot" });
+  const t = boot();
+  launch(t, "daily");
+  die(t, 30, 500);
+  t.call.quitToMenu();
+  save.syncDailyAttemptsFromServer({ date: TODAY, used: 1, best: 500 }, "Other");
+  const other = today();
+  t.pending[0].ok(answer(2));
+  await flush();
+  check("equal score on another pilot never inherits the late rank", same(today(), other), today());
+});
+
 await scenario("late daily answers", async () => {
   seed();
   const t = boot();

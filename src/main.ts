@@ -961,7 +961,8 @@ interface FinishedRun {
   time: number;
   maxMultiplier: number;
   attempt: number;
-  /** Today's best right after this run was recorded. */
+  /** Local pilot and best at submission, after any guest signup sync. */
+  dayOwner: string | undefined;
   dayBest: number;
   share: RunShare | null;
 }
@@ -2597,6 +2598,7 @@ function showGameOverUi(): void {
     time: world.time,
     maxMultiplier: world.maxMultiplier,
     attempt: runAttempt,
+    dayOwner: countsToday ? loadDailyAttempts().owner : undefined,
     dayBest: countsToday ? dailyBestScoreToday() : 0,
     share: runShare,
   };
@@ -2712,7 +2714,9 @@ function renderRankResult(r: SubmitResult, run: FinishedRun): void {
     if (run.share) run.share.rank = r.dailyRank;
     // A late rank is stored only while it still describes today's best: same patrol
     // day, and no better run recorded since.
-    if (run === latestDailyResult && run.day === patrolDateStr() && dailyBestScoreToday() === run.dayBest) {
+    const local = loadDailyAttempts();
+    if (run === latestDailyResult && run.day === local.date && run.dayOwner === local.owner &&
+        (local.best?.score ?? 0) === run.dayBest) {
       recordDailyResult({
         score: run.score,
         time: run.time,
@@ -2801,6 +2805,13 @@ function submitRun(finished: FinishedRun): void {
         if (!api.signedIn) {
           try {
             reusedName = await api.guestSignup(name, guessCountry());
+            // Signup syncs the chosen pilot's own state. Compare the reply against
+            // that snapshot so a successful save can restore this run or rank a higher best.
+            if (finished.countsToday && finished === latestDailyResult && finished.day === patrolDateStr()) {
+              const local = loadDailyAttempts();
+              finished.dayOwner = local.owner;
+              finished.dayBest = local.best?.score ?? 0;
+            }
           } catch (e) {
             // 409 = the name is locked to a registered pilot or another
             // device's guest — the server's message says which
