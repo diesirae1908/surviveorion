@@ -6,10 +6,21 @@
  * Run: npx tsx scripts/test-rehearsal-day.ts
  */
 import { hashString } from "../src/math";
-import { getMutatorsForDate } from "../src/mutators";
+import { getMutatorsForDate, SPELL_DIET_FROM, WAVE2_AVAILABLE_FROM } from "../src/mutators";
 import golden from "./mutator-snapshot.json";
+import goldenDiet from "./mutator-snapshot-spell-diet.json";
+import goldenWave2 from "./mutator-snapshot-wave2.json";
 
 const SNAPSHOT: Record<string, string> = golden as Record<string, string>;
+const SNAPSHOT_WAVE2: Record<string, string> = goldenWave2 as Record<string, string>;
+const SNAPSHOT_DIET: Record<string, string> = goldenDiet as Record<string, string>;
+
+/** Same fixture windows as scripts/test-mutators.ts. */
+function snapshotWant(d: string): string | undefined {
+  if (d < WAVE2_AVAILABLE_FROM) return SNAPSHOT[d];
+  if (d < SPELL_DIET_FROM) return SNAPSHOT_WAVE2[d];
+  return SNAPSHOT_DIET[d];
+}
 
 let failures = 0;
 function check(name: string, ok: boolean, detail = ""): void {
@@ -27,12 +38,17 @@ function mutatorIdsForDate(dateStr: string): string {
     .join("+");
 }
 
-// Sample dates from the frozen snapshot — rehearsing ?day=D must match snapshot ids.
-const sampleDates = ["2026-08-15", "2026-09-01", "2026-10-12", "2026-12-31"];
+// Sample dates from each frozen fixture window (original, wave 2, spell diet):
+// rehearsing ?day=D must match that window's ids. A missing date is a failure.
+const sampleDates = ["2026-08-15", "2026-08-29", "2026-08-30", "2026-09-01", "2026-10-12", "2026-12-31"];
 for (const d of sampleDates) {
-  const want = SNAPSHOT[d];
-  if (want === undefined) continue;
-  check(`?day=${d} mutator pick matches snapshot`, mutatorIdsForDate(d) === want, `got "${mutatorIdsForDate(d)}"`);
+  const want = snapshotWant(d);
+  const got = mutatorIdsForDate(d);
+  check(
+    `?day=${d} mutator pick matches snapshot`,
+    want !== undefined && got === want,
+    want === undefined ? "no fixture entry" : `got "${got}" want "${want}"`,
+  );
 }
 
 /** Mirrors main.ts gate: param wins on this load; off clears; else read storage. */

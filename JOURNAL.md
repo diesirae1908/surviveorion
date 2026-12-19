@@ -4,6 +4,13 @@ Newest first. Every substantive change gets a dated entry here (what changed,
 why, commit hash, follow-ups), committed together with the work. See
 `AGENTS.md` -> "Recording your work".
 
+## 2026-12-18 PT: iOS patrol midnight on clock-change days, rehearsal test fixtures
+
+- Why: `PatrolDate.dayStart` (Swift) used the Pacific offset at noon to place midnight, so the native countdown and the reminder times built on `nextMidnight` were one hour early for Mar 14, 2027 and one hour late for Nov 7, 2027. The web client and the server already refine this.
+- What (`ios/App/App/PatrolDate.swift`): Foundation's Pacific calendar now resolves midnight directly; the unused offset helper is gone. Patrol time stays America/Los_Angeles. Players get it with the next iOS build. No switch: this is a bug fix, not a rule.
+- What (`scripts/test-rehearsal-day.ts`): it compared every date with the original fixture, so 3 dates after wave 2 failed. It now picks the fixture by window like `test-mutators.ts`, covers all three windows, fails on a missing date, and runs in `npm test`. Fixtures, mutators and schedules untouched.
+- Tests: new `npm run test:patrol-date-swift` compiles the real Swift file with the macOS command line tools (no Xcode) and compares it with fixed instants, `src/patrolDate.ts` and `server/patrolDate.mjs` for every date from 2026 to 2030. It is not in `npm test` because CI runs on Linux; run it on a Mac before an iOS build. Commit: see `git log`.
+
 ## 2026-12-18 PT: A past patrol no longer changes today's attempts, best or rank
 
 - Why: a Gold Patrol archive run was treated as today's Daily once it ended. With 2 attempts used and a best of 300 at rank 2, dying at 14.99s in a past patrol gave back an attempt of today (2 to 1), and a 15s run scoring 800 replaced today's best and cleared its rank. The server answer then stored the past board's rank as today's.
