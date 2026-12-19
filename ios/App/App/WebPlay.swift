@@ -421,6 +421,21 @@ final class PlayWebController: UIViewController, WKScriptMessageHandler, WKNavig
         webView?.evaluateJavaScript(js, completionHandler: nil)
     }
 
+    /// Signs the page out of an expired session, only while it still holds that token. A guest
+    /// saved in the page reaches the Keychain later, so a different token there is newer.
+    func expireSession(_ token: String) {
+        let js = """
+        (function(){
+          try {
+            if (localStorage.getItem('orion.session') !== \(Self.jsLiteral(token))) return;
+            localStorage.removeItem('orion.session');
+          } catch (e) { return; }
+          window.dispatchEvent(new CustomEvent('orion-native-session', {detail:{signedIn: false}}));
+        })();
+        """
+        webView?.evaluateJavaScript(js, completionHandler: nil)
+    }
+
     /// Tells the web shell that native Settings closed so cancelled auth callbacks clear cleanly.
     func notifySettingsClosed() {
         webView?.evaluateJavaScript("window.dispatchEvent(new Event('shellSettingsClosed'))", completionHandler: nil)
@@ -689,9 +704,15 @@ struct PlayView: UIViewControllerRepresentable {
 @MainActor
 final class ShellChannel: ObservableObject {
     fileprivate weak var controller: PlayWebController?
+    /// Settings hands over the session when it closes. An earlier event would use up the
+    /// page's pending sign-in step.
+    var settingsOpen = false
 
     func pushTier(_ gold: Bool) { controller?.pushTier(gold) }
     func pushSession() { controller?.pushSession() }
+    func expireSession(_ token: String) {
+        if !settingsOpen { controller?.expireSession(token) }
+    }
     func notifySettingsClosed() { controller?.notifySettingsClosed() }
     func isPresenting() -> Bool { controller?.presentedViewController != nil }
 }

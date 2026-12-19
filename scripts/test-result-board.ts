@@ -169,13 +169,14 @@ const { shouldSubmit } = await import("../src/flags");
 const { sanitizeCallsignForDisplay } = await import("../src/nickname");
 const { Api, ApiError } = await import("../src/api");
 const { Ui, deriveGameOverRank } = await import("../src/ui");
+const { parseSessionEvent, parseTierEvent, shellForceRequested } = await import("../src/appShell");
 
 const ROOT = path.resolve(new URL(".", import.meta.url).pathname, "..");
 const main = await transformWithOxc(fs.readFileSync(path.join(ROOT, "src/main.ts"), "utf8"), "main.ts");
 const LIFTED = [
   "archivePatrolDate", "isArchiveRun", "currentPatrolDateStr", "datedBoard", "rivalsOn", "readCombinedDaily",
   "fillDailyBoard", "fillLobbyWeek",
-  "renderPatrolCalendar", "monthKeyStr",
+  "renderPatrolCalendar", "monthKeyStr", "bootShellHost", "shellRepaint",
   "comparesWithToday", "refreshResultBoard", "showGameOverUi", "renderRankResult", "submitRun", "fillDailyBoard",
 ];
 const js = LIFTED.map((name) => {
@@ -331,6 +332,119 @@ for (const delayed of [false, true]) {
     assert.equal(env.calendarFetchedMonths.size, 0);
   });
 }
+
+/** The script the app really sends to the page, read from WebPlay.swift. */
+function swiftScript(name: string, literals: (string | null)[]): string {
+  const swift = fs.readFileSync(path.join(ROOT, "ios/App/App/WebPlay.swift"), "utf8");
+  const js = swift.split(`func ${name}(`)[1]?.match(/"\""\n([\s\S]*?)"\""/)?.[1];
+  if (!js) throw new Error(`WebPlay.swift no longer has ${name}()`);
+  return js.replace(/\\\(Self\.jsLiteral\([\w.]+\)\)/g, () => JSON.stringify(literals.shift()));
+}
+/** The app shell with Alpha signed in and 12,000 cached for today in an open calendar. */
+async function shellCalendar() {
+  const t = boot();
+  const { env, call } = t;
+  const on: Record<string, (e: Event) => void> = {};
+  const posts: any[] = [];
+  const painted: (number | null)[] = [];
+  g.window.addEventListener = (type: string, f: (e: Event) => void) => (on[type] = f);
+  g.window.dispatchEvent = (e: Event) => on[e.type]?.(e);
+  Object.assign(env, {
+    parseSessionEvent, parseTierEvent, shellForceRequested, location: g.window.location, community: {}, menus: 0,
+    postShell: (m: any) => posts.push(m), flagsReady: async () => {}, decideShell: () => ({ on: true }), SHELL_FLAGS_WAIT_MS: 1,
+    syncLobbyFlags: noop, applyCreatorAccess: noop, setNativeGold: noop, showMenu: () => env.menus++,
+    shellSignedOutPosted: false, pendingNativeAuth: null, shellState: { on: false },
+    buildCalendarMonth: () => env.calendarServerCache.get(TODAY)?.best ?? null,
+  });
+  env.ui.showPatrolCalendar = (best: number | null) => painted.push(best);
+  store.set("orion.session", "a");
+  const adopted = env.api.adoptStoredSession();
+  reqs.at(-1)!.ok({ user: { callsign: "Alpha", country: "CA" } });
+  await adopted;
+  await call.bootShellHost();
+  call.renderPatrolCalendar();
+  reqs.at(-1)!.ok({ entries: [{ date: TODAY, best: 12000 }] });
+  await flush();
+  assert.equal(painted.at(-1), 12000);
+  posts.length = 0;
+  env.menus = 0;
+  const send = async (name: string, ...literals: (string | null)[]) => {
+    (0, eval)(swiftScript(name, literals));
+    await flush();
+  };
+  return { env, call, posts, painted, send, api: env.api };
+}
+
+await test("shell: a confirmed expiry drops the old pilot's calendar, once", async () => {
+  const { env, call, posts, painted, send, api } = await shellCalendar();
+  const refused = [api.refreshAccount(), api.refreshAccount()];
+  const late = api.dailyHistory("2026-12-01", TODAY).catch(noop);
+  const [a, b, history] = reqs.slice(-3);
+  a.ok({}, 401);
+  b.ok({}, 401);
+  await Promise.all(refused);
+  assert.deepEqual(posts, [{ type: "signedOut" }], "two refusals, one report");
+  call.renderPatrolCalendar();
+  assert.equal(painted.at(-1), 12000, "the page waits for the app to confirm");
+
+  await send("expireSession", "a");
+  assert.ok(!api.signedIn && api.user === null && !store.has("orion.session"));
+  assert.equal(env.menus, 1, "one repaint");
+  const asked = reqs.length;
+  history.ok({}, 401);
+  await late;
+  call.renderPatrolCalendar();
+  assert.equal(painted.at(-1), null);
+  await send("expireSession", "a");
+  assert.equal(env.menus, 1);
+  assert.equal(reqs.length, asked, "signed out, so no request follows");
+  assert.equal(posts.length, 1);
+});
+
+await test("shell: losing the connection never reports or ends the session", async () => {
+  const { call, posts, painted, api } = await shellCalendar();
+  const refresh = api.refreshAccount();
+  reqs.at(-1)!.fail();
+  await refresh;
+  call.renderPatrolCalendar();
+  assert.ok(api.signedIn && !api.online && posts.length === 0);
+  assert.equal(painted.at(-1), 12000);
+});
+
+await test("shell: an old expiry leaves a newer sign-in and its requests alone", async () => {
+  const { env, posts, send, api } = await shellCalendar();
+  const old = api.refreshAccount();
+  const refusal = reqs.at(-1)!;
+  const login = api.login("Bravo", "x");
+  reqs.at(-1)!.ok({ token: "b", user: { callsign: "Bravo", country: "CA" } });
+  await flush();
+  reqs.at(-1)!.ok({});
+  await login;
+  const asked = reqs.length;
+  refusal.ok({}, 401);
+  await old;
+  await send("expireSession", "a");
+  assert.equal(api.user.callsign, "Bravo");
+  assert.equal(store.get("orion.session"), "b");
+  assert.deepEqual([posts.length, env.menus, reqs.length], [0, 0, asked]);
+});
+
+await test("shell: a sign-in asked for by the page continues once, when Settings closes", async () => {
+  const { env, send, api } = await shellCalendar();
+  await send("expireSession", "a");
+  let done = 0;
+  env.community.nativeAccountRoute("pilot", () => done++);
+  await send("expireSession", "a");
+  assert.equal(done, 0);
+  await send("pushSession", "b", null);
+  reqs.at(-1)!.ok({ user: { callsign: "Bravo", country: "CA" } });
+  await flush();
+  await send("pushSession", "b", null);
+  reqs.at(-1)!.ok({ user: { callsign: "Bravo", country: "CA" } });
+  await flush();
+  assert.equal(done, 1);
+  assert.equal(api.user.callsign, "Bravo");
+});
 
 await test("late profile, Orders and tier answers do not change the new lobby", async () => {
   const { env } = boot();

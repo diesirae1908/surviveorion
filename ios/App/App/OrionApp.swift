@@ -66,6 +66,7 @@ private struct RootView: View {
                     case "crew": model.pendingScrollCrew = true
                     default: break
                     }
+                    channel.settingsOpen = true
                     showSettings = true
                 },
                 onOpenManageGold: { showManage = true },
@@ -93,6 +94,7 @@ private struct RootView: View {
         .persistentSystemOverlays(playing ? .hidden : .automatic)
         .defersSystemGestures(on: playing ? .all : [])
         .sheet(isPresented: $showSettings, onDismiss: {
+            channel.settingsOpen = false
             channel.pushSession()
             channel.notifySettingsClosed()
         }) {
@@ -111,6 +113,7 @@ private struct RootView: View {
         .sheet(item: $premium) { ctx in
             PremiumSheet(context: ctx) { premium = nil }
         }
+        .onReceive(model.sessionExpired) { channel.expireSession($0) }
         .onChange(of: model.isPremium) { _, gold in
             channel.pushTier(gold)
         }

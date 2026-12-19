@@ -424,6 +424,12 @@ struct CalendarView: View {
                 footnote = ""
             } catch {
                 guard currentRequest() else { return }
+                if case APIError.unauthorized = error {
+                    // Only the account refresh can end the sign-in, and ending it replaces this
+                    // load. Its own task: leaving the month must not cancel it into "offline".
+                    await Task { await model.refresh() }.value
+                    guard currentRequest() else { return }
+                }
                 footnote = "Couldn't reach the server, showing this device's local history."
             }
         } else {

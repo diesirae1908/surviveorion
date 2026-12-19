@@ -1,7 +1,23 @@
-// Offline checks for the iPhone patrol calendar. scripts/test-native-calendar.ts replaces each
+// Offline checks for the iPhone patrol calendar and the shell's session. scripts/test-native-calendar.ts replaces each
 // LIFT line with the real code from the app, then compiles this with the app's plain rule files.
-// Only the network, Keychain, StoreKit and the SwiftUI update step are stand-ins.
+// Only the network, Keychain, StoreKit, the SwiftUI update step and the page's globals are stand-ins.
 import Foundation
+#if os(macOS)
+import Combine
+import JavaScriptCore
+#else
+// Linux Swift has Foundation but lacks the Apple frameworks used by the shell.
+// Keep the calendar and account tests running there with one observer per model.
+@MainActor final class ExpiryObserver {
+    private var receive: ((String) -> Void)?
+    func send(_ token: String) { receive?(token) }
+    func sink(_ callback: @escaping (String) -> Void) -> ExpiryObserver {
+        receive = callback
+        return self
+    }
+    func cancel() { receive = nil }
+}
+#endif
 
 // LIFT api
 // LIFT launch
@@ -29,7 +45,9 @@ enum AccountTier: String { case free, premium, admin }
     var score = 12_000
     var meError: APIError?
     var historyError: APIError?
+    var boardError: APIError?
     private(set) var reads = 0
+    private(set) var profiles = 0
     private var next: (route: String, error: APIError?)?
     private var parked: [CheckedContinuation<Void, Never>] = []
 
@@ -58,12 +76,18 @@ enum AccountTier: String { case free, premium, admin }
         ])
     }
     func me() async throws -> MeResponse {
+        profiles += 1
         let joined = PatrolDate.dayStart(KeychainStore.token == "b" ? "2026-12-10" : "2026-11-01")
         try await answer("me")
+        // The app's client turns a cancelled request into "offline".
+        if Task.isCancelled { throw APIError.offline }
         if let meError { throw meError }
         return MeResponse(user: UserInfo(callsign: "Nova", country: "CA"), joinedAt: joined.timeIntervalSince1970 * 1000)
     }
-    func dailyBoard() async throws -> DailyBoard { DailyBoard(date: "2026-12-19", entries: []) }
+    func dailyBoard() async throws -> DailyBoard {
+        if let boardError { throw boardError }
+        return DailyBoard(date: "2026-12-19", entries: [])
+    }
     func login(callsign: String, password: String) async throws -> LoginResponse {
         LoginResponse(token: "b", user: UserInfo(callsign: callsign, country: "CA"))
     }
@@ -83,10 +107,71 @@ enum AccountTier: String { case free, premium, admin }
     var isAdmin: Bool { serverTier == .admin }
     var pendingQaDayDetail = false, pendingQaDayLaunch = false
     var sessionEpoch = 0
+    #if os(macOS)
+    let sessionExpired = PassthroughSubject<String, Never>()
+    #else
+    let sessionExpired = ExpiryObserver()
+    #endif
     func syncAttempts() {}
     func refreshOverlayLabels() {}
     // LIFT session
 }
+
+#if os(macOS)
+/// The page in the shell. It runs the scripts the app sends over a small storage and event log.
+@MainActor final class Page {
+    private let js = JSContext()!
+    init(_ token: String) {
+        js.evaluateScript("""
+        var items = {'orion.session': '\(token)'}, log = [];
+        var localStorage = {
+          getItem: function(k) { return k in items ? items[k] : null; },
+          setItem: function(k, v) { items[k] = String(v); },
+          removeItem: function(k) { delete items[k]; }
+        };
+        function Event(type) { this.type = type; }
+        function CustomEvent(type, o) { this.type = type; this.detail = o.detail; }
+        var window = { dispatchEvent: function(e) { log.push(e.detail ? e.type + ' ' + e.detail.signedIn : e.type); } };
+        """)
+    }
+    func evaluateJavaScript(_ script: String, completionHandler: Any?) { js.evaluateScript(script) }
+    func save(_ token: String) { js.evaluateScript("localStorage.setItem('orion.session', '\(token)')") }
+    var token: String? { js.evaluateScript("items['orion.session'] || ''").toString().flatMap { $0.isEmpty ? nil : $0 } }
+    var events: [String] { js.evaluateScript("log").toArray() as? [String] ?? [] }
+}
+
+@MainActor final class PlayWebController {
+    var webView: Page?
+    var presentedViewController: AnyObject?
+    // LIFT bridge
+}
+
+@MainActor
+// LIFT channel
+
+/// The shell on screen. The TypeScript half pins the same wiring in RootView.
+@MainActor final class Shell {
+    let model = AppModel(), channel = ShellChannel(), controller = PlayWebController(), page = Page("a")
+    private(set) var expiries = 0
+    private var bag: AnyCancellable?
+
+    init() {
+        KeychainStore.token = "a"
+        controller.webView = page
+        channel.controller = controller
+        bag = model.sessionExpired.sink { [unowned self] token in
+            expiries += 1
+            channel.expireSession(token)
+        }
+    }
+    func closeSettings() {
+        channel.settingsOpen = false
+        channel.pushSession()
+        channel.notifySettingsClosed()
+    }
+}
+
+#endif
 
 @MainActor struct CalendarView {
     let model: AppModel
@@ -126,6 +211,7 @@ enum AccountTier: String { case free, premium, admin }
         api.score = 12_000
         api.meError = nil
         api.historyError = nil
+        api.boardError = nil
         KeychainStore.token = "a"
         let s = Screen()
         await s.model.refresh()
@@ -292,6 +378,143 @@ enum AccountTier: String { case free, premium, admin }
         await old.value
         await s.load.value
         check("a replaced load does not spend the QA day link", !s.model.pendingQaDayDetail && s.view.detail?.date == "2026-12-02")
+
+        // The calendar is the first to hear that the session ended
+        for kind in ["expired", "active", "offline"] {
+            s = await Screen.open()
+            var expired: [String] = []
+            let bag = s.model.sessionExpired.sink { expired.append($0) }
+            let (reads, profiles) = (api.reads, api.profiles)
+            api.historyError = .unauthorized
+            if kind == "expired" { api.meError = .unauthorized }
+            if kind == "offline" { api.boardError = .offline }
+            s.view.shift(-1)
+            await s.settle()
+            await s.settle()
+            let signedOut = kind == "expired"
+            check("a refused calendar asks for the profile once (\(kind))",
+                  api.reads == reads + 1 && api.profiles == profiles + (kind == "offline" ? 0 : 1) && expired == (signedOut ? ["a"] : []))
+            check(signedOut ? "an expired session opens the signed-out calendar" : "a refused calendar keeps the account (\(kind))",
+                  s.model.isSignedIn == !signedOut && KeychainStore.token == (signedOut ? nil : "a")
+                    && s.view.footnote.hasPrefix(signedOut ? "Signed out" : "Couldn't reach")
+                    && s.day("2026-11-05")?.kind == (signedOut ? .untracked : .missed) && s.model.online == (kind != "offline"))
+            bag.cancel()
+        }
+
+        // The profile answers after the pilot left the month
+        s = await Screen.open()
+        api.historyError = .unauthorized
+        api.meError = .unauthorized
+        api.hold("me")
+        s.view.shift(-1)
+        s.update()
+        await api.waitUntilParked()
+        var left = s.load
+        api.historyError = nil
+        s.view.shift(1)
+        await s.settle()
+        api.release()
+        await left.value
+        await s.settle()
+        check("leaving the month does not lose a confirmed expiry",
+              KeychainStore.token == nil && s.model.online && s.best == nil && s.view.footnote.hasPrefix("Signed out"))
+
+        // Another pilot signs in before the old refusal, or before the profile confirms it
+        for route in ["history", "me"] {
+            s = await Screen.open()
+            var expired = 0
+            let bag = s.model.sessionExpired.sink { _ in expired += 1 }
+            if route == "me" { api.historyError = .unauthorized }
+            api.hold(route, .unauthorized)
+            s.view.shift(-1)
+            s.update()
+            await api.waitUntilParked()
+            left = s.load
+            api.historyError = nil
+            api.score = 7_000
+            s.model.applyBridgeSession(token: "b", guestSecret: nil, dailyAttempts: nil)
+            await until("the new profile") { s.model.joinedAt != nil }
+            await s.settle()
+            let profiles = api.profiles
+            api.release()
+            await left.value
+            await s.settle()
+            check("a late \(route) refusal keeps the new pilot", KeychainStore.token == "b" && s.model.isSignedIn && s.best == 7_000
+                && s.view.footnote.isEmpty && expired == 0 && api.profiles == profiles)
+            bag.cancel()
+        }
+
+        #if os(macOS)
+        // The web shell: a refresh from its own report or from the foreground
+        let signedOutEvent = "orion-native-session false"
+        api.historyError = nil
+        var shell = Shell()
+        api.meError = .unauthorized
+        await shell.model.refresh()
+        check("a confirmed expiry signs the page out", shell.page.token == nil && shell.page.events == [signedOutEvent])
+        await shell.model.refresh()
+        check("later refreshes stay silent", shell.page.events.count == 1 && shell.expiries == 1)
+        shell.model.applyBridgeSession(token: "a", guestSecret: nil, dailyAttempts: nil)
+        await until("the second refusal") { shell.expiries == 2 }
+        check("an old token returned by the page ends again without another event", KeychainStore.token == nil && shell.page.events.count == 1)
+
+        shell = Shell()
+        async let first: Void = shell.model.refresh()
+        async let second: Void = shell.model.refresh()
+        _ = await (first, second)
+        check("two refusals at once send one event", shell.page.events == [signedOutEvent] && shell.expiries == 1)
+
+        for kind in ["active", "board offline", "profile offline"] {
+            shell = Shell()
+            api.meError = kind == "profile offline" ? .offline : nil
+            api.boardError = kind == "board offline" ? .offline : nil
+            await shell.model.refresh()
+            check("the page keeps the account (\(kind))", shell.page.token == "a" && KeychainStore.token == "a" && shell.model.isSignedIn
+                && shell.page.events.isEmpty && shell.model.online == (kind == "active"))
+        }
+        api.meError = nil
+        api.boardError = nil
+
+        shell = Shell()
+        shell.page.save("guest")
+        api.meError = .unauthorized
+        await shell.model.refresh()
+        check("a guest saved in the page outlives the old expiry", shell.page.token == "guest" && shell.page.events.isEmpty && shell.expiries == 1)
+        api.meError = nil
+        shell.model.applyBridgeSession(token: "guest", guestSecret: nil, dailyAttempts: nil)
+        await until("the guest profile") { shell.model.joinedAt != nil }
+        check("then the app takes the guest", KeychainStore.token == "guest" && shell.model.isSignedIn)
+
+        shell = Shell()
+        api.hold("me", .unauthorized)
+        let late = Task { await shell.model.refresh() }
+        await api.waitUntilParked()
+        shell.channel.settingsOpen = true
+        try? await shell.model.signIn(callsign: "Nova", password: "")
+        shell.closeSettings()
+        api.release()
+        await late.value
+        check("a late refusal keeps the new pilot in the app and the page", KeychainStore.token == "b" && shell.page.token == "b"
+            && shell.expiries == 0 && shell.page.events == ["orion-native-session true", "shellSettingsClosed"])
+
+        shell = Shell()
+        shell.channel.settingsOpen = true
+        api.meError = .unauthorized
+        await shell.model.refresh()
+        let whileOpen = shell.page.events
+        shell.closeSettings()
+        check("an expiry behind Settings reaches the page once, on close", whileOpen.isEmpty && shell.expiries == 1
+            && shell.page.token == nil && shell.page.events == [signedOutEvent, "shellSettingsClosed"])
+        api.meError = nil
+
+        shell = Shell()
+        await shell.model.signOut()
+        try? await shell.model.signIn(callsign: "Nova", password: "")
+        try? await shell.model.deleteAccount()
+        check("signing in, out or deleting is not an expiry", shell.expiries == 0)
+        #else
+        print("SKIP  Swift shell bridge checks require Combine and JavaScriptCore on macOS")
+        #endif
 
         exit(failures == 0 ? 0 : 1)
     }

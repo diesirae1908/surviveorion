@@ -1,3 +1,4 @@
+import Combine
 import Foundation
 import SwiftUI
 
@@ -81,6 +82,9 @@ final class AppModel: ObservableObject {
     /// Counts session changes so an open screen can drop the last pilot's rows and reload.
     /// Memory only, and never derived from the token.
     @Published private(set) var sessionEpoch = 0
+    /// The token `/api/me` just refused, sent once its account is cleared. A sign-in, a
+    /// sign-out or a failed connection never sends. An event, so the token is not kept.
+    let sessionExpired = PassthroughSubject<String, Never>()
     @Published var clipInbox = false
     @Published var premiumToast = false
     @Published var qaPremium = false
@@ -253,6 +257,7 @@ final class AppModel: ObservableObject {
                     pendingFriends = 0
                     premiumSource = nil
                     appAccountToken = nil
+                    if let session { sessionExpired.send(session) }
                 }
             } else {
                 serverTier = .free

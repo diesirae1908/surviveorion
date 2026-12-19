@@ -4,6 +4,20 @@ Newest first. Every substantive change gets a dated entry here (what changed,
 why, commit hash, follow-ups), committed together with the work. See
 `AGENTS.md` -> "Recording your work".
 
+## 2026-12-19 PT | An expired session signs out the iPhone calendar and the web shell
+
+When a session expired, the native calendar said it could not reach the server and marked past days MISSED until something else refreshed the account. In the web shell the 401 reached Swift, which cleared the Keychain, but the page was never told. It could reopen the old pilot's cached scores.
+
+The calendar now hands a 401 to the account refresh. If `/api/me` refuses the same token, the calendar reloads signed out. If the account is fine or the connection is down, it keeps the account and the message it had, with no second history request.
+
+`AppModel` reports an expiry only after that confirmed refusal, so a return to the foreground counts too. The shell then sends the page the existing `orion-native-session` event. The page is cleared only while it still holds the refused token, because a guest saved there can be newer than the Keychain. While Settings is open the event waits for the usual handover on close, so a pending sign-in still continues once.
+
+`test:native-calendar` runs the real calendar, account and bridge code against held replies and a small JavaScript page. `test:result-board` runs the shell's real session code with the script taken from `WebPlay.swift`. Both are offline. The app still needs an Xcode build and a device check of both routes, the foreground return and Settings. No web source, server, score, purchase or switch change. See `git log` for the commit.
+
+Swift on Linux runs the calendar and account scenarios with a test observer. The Swift shell tests need Combine and JavaScriptCore on macOS. The web bridge tests run under Node on both platforms.
+
+The page's start script is built once. If iOS ends the page's process after an account switch, the reload can write the earlier token over the newer one. Track this separately.
+
 ## 2026-12-19 PT | Only the newest request fills the iPhone calendar
 
 Opening December, then November, then December again could leave an old score on screen. The first December request answered last and replaced 7,000 with 12,000 because the month matched again. A session change during a load could also keep the previous pilot's weeks and the syncing message, with no reload.
