@@ -4,6 +4,10 @@ Newest first. Every substantive change gets a dated entry here (what changed,
 why, commit hash, follow-ups), committed together with the work. See
 `AGENTS.md` -> "Recording your work".
 
+## 2026-12-19 PT | Challenge test uses its patrol date
+
+- The admin default day had already changed to December 19 in Vancouver while challenges were still on December 18 in Los Angeles. Reproduced the failure on the previous staging source. Query the fixture patrol explicitly and check that turning challenges off preserves every counter. No change to the report or player data.
+
 ## 2026-12-19 PT | A Daily that crosses midnight stays on the patrol it was launched on
 
 - Integration with iPhone practice. Reset during the practice launch animation returns the pilot Home without spending an attempt. Practice already underway may finish. A retry after reset returns Home. A ranked flight starting after reset uses the new patrol.
