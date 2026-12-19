@@ -178,6 +178,7 @@ const { safeRetryOn, setRemoteFeatures, shouldRecordLocalBest, shouldSubmit } = 
 const { sanitizeCallsignForDisplay } = await import("../src/nickname");
 const { Api, ApiError, COUNT_UNKNOWN } = await import("../src/api");
 const { Ui, deriveGameOverRank } = await import("../src/ui");
+const { lobbyPhase } = await import("../src/lobbyState");
 const { CommunityUi } = await import("../src/community");
 const { scoreLab } = await import("./fixtures/score-server.mjs");
 const { parseSessionEvent, parseTierEvent, shellForceRequested } = await import("../src/appShell");
@@ -189,7 +190,8 @@ const LIFTED = [
   "fillDailyBoard", "fillLobbyWeek",
   "renderPatrolCalendar", "monthKeyStr", "bootShellHost", "shellRepaint",
   "comparesWithToday", "refreshResultBoard", "showGameOverUi", "currentPilot", "launchPilot", "flightPilot", "ownsDay", "pilotStillOn", "renderRankResult", "submitRun", "fillDailyBoard",
-  "startRun", "dailySeed", "onGameOver", "shareCurrent",
+  "startRun", "dailySeed", "onGameOver", "shareCurrent", "dailyLobbyInfo",
+  "knownPilot", "pilotOwner", "fitsPilot", "holdsDay", "pilotDay", "rankedAttemptsLeft", "flightDay", "keepPageDay",
 ];
 const js = LIFTED.map((name) => {
   const fn = main.code.match(new RegExp(`^(?:async )?function ${name}\\([\\s\\S]*?^}`, "m"));
@@ -221,7 +223,7 @@ function boot(over: Env = {}, v2 = false): { env: Env; call: Record<string, (...
     utcDateStr: (y: number, m: number, d: number) => new Date(Date.UTC(y, m, d)).toISOString().slice(0, 10),
     runIsTraining: false, runIsFirstFlight: false, runIsDaily: true, runIsUnranked: false, runRefunded: false,
     runGameMode: "classic", runMode: "desktop", activeRunToken: null, runPatrolDate: TODAY,
-    PATROL_CLOSED_CODES: new Set(), dailyLateFinishOn: () => true, activeFlight: {}, safeRetryOn: () => false,
+    PATROL_CLOSED_CODES: new Set(), dailyLateFinishOn: () => true, activeFlight: {}, pageDay: null, safeRetryOn: () => false,
     bestScore: 500, prevBestScore: 0, prevBestTime: 0, lastRunWasBest: false, lastRunWasBestTime: false,
     lastClipBlob: null, sessionRecording: null, lastClipCapped: false, runChallengeTarget: null, SHARE_TRACE_BOX: { w: 1, h: 1 },
     settings: {}, orders: { runStats: () => null },
@@ -237,6 +239,7 @@ function boot(over: Env = {}, v2 = false): { env: Env; call: Record<string, (...
     goldOfferAvailable: () => false, shouldShowGoldPatrolOnResult: () => false, recordReviewCandidate: noop,
     isShellHost: () => false, isTouchDevice: () => false, effectiveEffects: () => "lite", closestCallLabel: () => null,
     rulesetStamp: () => "base", traceToPath: () => null, appendDeathPoint: () => null, causeText: () => "",
+    creatorAccess: false, webStripeBillingAvailable: () => false, manageGoldRow: () => false,
     guessCountry: () => "CA", badgeInfo: () => null, community: { showAuth: noop }, sanitizePinnedRow: (r: any) => r,
     ...over,
   };
@@ -261,6 +264,7 @@ const goalText = (): string | undefined => body.querySelector("#medal-earned")?.
 const button = (label: string): El | undefined => body.all().find((e) => e.text() === label && e.on.click);
 const signIn = (t: { env: Env }, callsign = "Nova"): void => {
   t.env.api.token = "t";
+  store.set("orion.session", "t"); // as a sign-in does: a page whose token is not the stored one has been replaced
   t.env.api.user = { callsign, country: "CA" };
 };
 
@@ -1950,8 +1954,9 @@ async function switchMatrix(): Promise<void> {
  * server, with First flying and Next signing in somewhere along the way.
  */
 async function flightOwners(): Promise<void> {
-  let at = NOON - 7 * 3600_000;
-  const server = await lab.start({ now: at });
+  const MORNING = NOON - 12 * 3600_000 + 60_000;
+  let at = MORNING;
+  let server = await lab.start({ now: at });
   const tick = async (ms: number): Promise<void> => void (await server.at((clock = at += ms)));
   const served = new WeakSet<Req>();
   /** Answer everything the page asked, except what `hold` keeps waiting. */
@@ -2044,7 +2049,25 @@ async function flightOwners(): Promise<void> {
       await adopt(api, p.token);
       return api;
     };
-    return { env, call, api: env.api, first, next, fly, die, share, otherTab };
+    /** Back in the lobby: the name, attempts left and best it shows, and what its share would send. */
+    const lobby = async (): Promise<any[]> => {
+      env.state = "menu";
+      env.shared.length = 0;
+      const info = call.dailyLobbyInfo();
+      const card = await share();
+      return [info.callsign, info.attemptsLeft, info.best?.score ?? 0, card ? [card.callsign, card.score] : null];
+    };
+    return { env, call, api: env.api, first, next, fly, die, share, lobby, otherTab };
+  };
+  /** A page opened on a stored token whose /api/me is still out. No guest secret, as before that was kept. */
+  const startup = async (v2: boolean, token?: "expired") => {
+    const t = await page(v2, {}, true);
+    store.set("orion.session", token ?? t.first.token);
+    const api = (t.env.api = new Api());
+    const init = api.init();
+    await serve(profile);
+    assert.ok(api.holdsSession && !api.user);
+    return { t, init };
   };
   /** Nothing filed and no name form, and a redraw agrees. */
   const held = async (t: Awaited<ReturnType<typeof page>>, says: RegExp): Promise<void> => {
@@ -2059,6 +2082,11 @@ async function flightOwners(): Promise<void> {
 
   for (const v2 of [false, true]) {
     const tag = v2 ? "result v2" : "old layout";
+    if (v2) {
+      // back to the morning, so the second layout's flights do not run past midnight
+      await server.stop();
+      server = await lab.start({ now: (clock = at = MORNING) });
+    }
     for (const seconds of [14, 30]) {
       const short = seconds < 15;
       const own: [number, string | null] = [500, short ? null : TODAY];
@@ -2154,7 +2182,140 @@ async function flightOwners(): Promise<void> {
         await serve();
         assert.equal(store.get("orion.dailyAttempts"), theirs);
         assert.deepEqual(runs(t.first.name), [own]);
-        if (!short) assert.equal((await t.share()).attempt, null, "no attempt number it does not know");
+        // /api/me named First's count before Next signed in, so this one is known to be the first
+        if (!short) assert.equal((await t.share()).attempt, 1);
+      });
+
+      await test(`owner, ${tag}, ${seconds}s: lobby, share and Fly again stay First's after Next signs in on another tab`, async () => {
+        const t = await page(v2);
+        const left: unknown[] = [];
+        const paint = t.env.ui.showGameOver.bind(t.env.ui);
+        t.env.ui.showGameOver = (stats: any) => (left.push(stats.attemptsLeft), paint(stats));
+        await t.fly(seconds);
+        const other = await t.otherTab(t.next);
+        const theirs = store.get("orion.dailyAttempts");
+        assert.deepEqual(await t.lobby(), [t.first.name, 2, 0, null], "before the flight ends: Next's 300 is nowhere");
+        t.env.state = "playing";
+        t.die(seconds);
+        t.call.showGameOverUi();
+        await serve();
+        const kept = short ? 0 : 1;
+        const best = short ? 0 : 500;
+        assert.deepEqual(left, [3 - kept], "Fly again counts First's attempts");
+        assert.deepEqual(await t.lobby(), [t.first.name, 3 - kept, best, short ? null : [t.first.name, 500]]);
+        // a second flight in this tab, then a fresh answer from the server
+        await tick(61_000);
+        await t.fly(30);
+        t.die(30, 700);
+        t.call.showGameOverUi();
+        await serve();
+        assert.equal((await t.share()).attempt, kept + 1);
+        for (const refreshed of [false, true]) {
+          if (refreshed) {
+            const done = t.api.refreshAccount();
+            await serve();
+            await done;
+          }
+          assert.deepEqual(await t.lobby(), [t.first.name, 2 - kept, 700, [t.first.name, 700]]);
+          assert.equal(store.get("orion.dailyAttempts"), theirs, "Next's record is byte for byte the same");
+        }
+        assert.deepEqual([other.dailyToday.used, other.dailyToday.best], [1, 300]);
+      });
+
+      await test(`owner, ${tag}, ${seconds}s: a free flight of the same pilot in a second tab stays refunded`, async () => {
+        const t = await page(v2);
+        const earlier = save.useDailyAttempt(TODAY, record());
+        await t.fly(seconds);
+        assert.equal(today()[1], 2);
+        save.refundDailyAttempt(earlier); // the second tab's flight ended inside 15 seconds
+        t.die(seconds);
+        t.call.showGameOverUi();
+        await serve();
+        assert.deepEqual(today(), [t.first.name.toLowerCase(), short ? 0 : 1, short ? 0 : 500]);
+      });
+
+      for (const where of ["on this page", "on another tab"]) {
+        await test(`owner, ${tag}, ${seconds}s: First to Next to First ${where} before death gives the launch count back once`, async () => {
+          const t = await page(v2);
+          await t.fly(20); // quit: spent, and unknown to the server
+          await t.fly(seconds);
+          assert.deepEqual(today(), [t.first.name.toLowerCase(), 2, 0]);
+          const again = { ...t.first, ...(await post("/api/auth/guest", { reopenCallsign: t.first.name, country: "CA", guestSecret: t.first.secret })) };
+          for (const p of [t.next, again]) await (where === "on this page" ? adopt(t.api, p.token) : t.otherTab(p));
+          assert.deepEqual(today(), [t.first.name.toLowerCase(), 0, 0], "rebuilt from filed scores alone");
+          t.die(seconds);
+          for (const redraw of [false, true]) {
+            t.call.showGameOverUi();
+            await serve();
+            assert.deepEqual(today(), [t.first.name.toLowerCase(), short ? 1 : 2, short ? 0 : 500], redraw ? "redraw" : "result");
+          }
+          assert.deepEqual(runs(t.first.name), [own]);
+          assert.deepEqual((await t.lobby()).slice(0, 3), [t.first.name, short ? 2 : 1, short ? 0 : 500]);
+        });
+      }
+
+      await test(`owner, ${tag}, ${seconds}s: a guest's attempt adopted on another tab is handed back only if it was free`, async () => {
+        for (const filed of [false, true]) {
+          const t = await page(v2, {}, true);
+          const by = filed ? t.next : t.first; // Next has one score filed, which covers the one attempt
+          await t.fly(seconds);
+          await t.otherTab(by);
+          const theirs = today();
+          assert.deepEqual(theirs, [by.name.toLowerCase(), 1, filed ? 300 : 0]);
+          t.die(seconds);
+          t.call.showGameOverUi();
+          await serve();
+          t.call.showGameOverUi();
+          await serve();
+          assert.deepEqual(today(), short && !filed ? [by.name.toLowerCase(), 0, 0] : theirs);
+          assert.ok(input(), "still a guest's flight");
+        }
+      });
+
+      await test(`owner, ${tag}, ${seconds}s: a new patrol launched with a known profile names its pilot`, async () => {
+        const t = await page(v2);
+        store.delete("orion.dailyAttempts"); // a tab left open over the reset
+        await t.fly(seconds);
+        assert.deepEqual(today(), [t.first.name.toLowerCase(), 1, 0]);
+        await t.otherTab(t.next);
+        const theirs = store.get("orion.dailyAttempts");
+        t.die(seconds);
+        t.call.showGameOverUi();
+        await serve();
+        assert.deepEqual(today(), [t.next.name.toLowerCase(), 1, 300]);
+        assert.equal(store.get("orion.dailyAttempts"), theirs);
+      });
+
+      await test(`owner, ${tag}, ${seconds}s: a guest launched on a session the server then refuses can save or sign in`, async () => {
+        for (const how of ["name", "sign in"]) {
+          for (const late of [false, true]) {
+            const { t, init } = await startup(v2, "expired");
+            t.call.startRun();
+            await serve(late ? profile : undefined);
+            await tick(seconds * 1000);
+            t.die(seconds);
+            t.call.showGameOverUi();
+            if (late) {
+              await serve((r) => profile(r) || score(r));
+              assert.ok(!input(), "no name form while the session is still being checked");
+            }
+            await serve();
+            await init;
+            assert.ok(input() && !t.env.api.holdsSession && !store.has("orion.session"), `${how}, late=${late}: ${line()}`);
+            if (how === "sign in") {
+              t.env.community = { showAuth: (done: () => void) => (t.env.authDone = done) };
+              await tap("Already a pilot? Sign in");
+              await adopt(t.env.api, t.first.token);
+              t.env.authDone();
+            } else {
+              input()!.value = `New${pilots}`;
+              await tap("Save score");
+            }
+            await serve();
+            assert.deepEqual(runs(how === "name" ? `New${pilots}` : t.first.name), [own], `${how}, late=${late}`);
+            assert.deepEqual(today().slice(1), [short ? 0 : 1, short ? 0 : 500]);
+          }
+        }
       });
 
       await test(`owner, ${tag}, ${seconds}s: a guest saves a name, signs in from the result or mid-flight`, async () => {
@@ -2220,6 +2381,108 @@ async function flightOwners(): Promise<void> {
         if (then !== "loads") assert.match(line(), /couldn't confirm which account flew this run/);
         if (then === "Next") assert.deepEqual(today().slice(0, 1).concat(today()[2]), [t.next.name.toLowerCase(), 300]);
       }
+    });
+
+    await test(`owner, ${tag}: a refused startup session another tab replaced or ended still blocks`, async () => {
+      for (const then of ["Next", "signed out"]) {
+        const { t, init } = await startup(v2, "expired");
+        t.call.startRun();
+        await serve(profile);
+        if (then === "Next") store.set("orion.session", t.next.token);
+        else store.delete("orion.session");
+        await serve();
+        await init;
+        assert.equal(store.get("orion.session"), then === "Next" ? t.next.token : undefined, "the newer session is left alone");
+        await tick(30_000);
+        t.die(30);
+        t.call.showGameOverUi();
+        await held(t, /couldn't confirm which account flew this run/);
+      }
+    });
+
+    await test(`owner, ${tag}: a startup session whose profile loads mid-flight files for its pilot, without a guest secret`, async () => {
+      const { t, init } = await startup(v2);
+      t.call.startRun();
+      await serve();
+      await init;
+      await tick(30_000);
+      t.die(30);
+      t.call.showGameOverUi();
+      await serve();
+      assert.ok(!store.has("orion.guestSecret"));
+      assert.deepEqual([runs(t.first.name), today()], [[[500, TODAY]], [t.first.name.toLowerCase(), 1, 500]]);
+    });
+
+    await test(`owner, ${tag}: a profile that loads after a failed send names the pilot for whoever signs in next`, async () => {
+      const t = await page(v2, {}, true);
+      await adopt(t.api, t.first.token, profile);
+      t.call.startRun();
+      await serve(profile);
+      await tick(30_000);
+      t.die(30);
+      t.call.showGameOverUi();
+      await serve((r) => profile(r) || score(r));
+      assert.equal(scores().length, 1);
+      served.add(scores()[0]);
+      scores()[0].fail();
+      await serve(); // the profile lands now
+      assert.equal(t.api.user.callsign, t.first.name);
+      await adopt(t.api, t.next.token);
+      await tap("Retry");
+      await serve();
+      assert.match(line(), new RegExp(`${t.first.name} flew this run and you are signed in as ${t.next.name}`));
+      assert.deepEqual([runs(t.first.name), runs(t.next.name)], [[], [[300, TODAY]]]);
+      await adopt(t.api, t.first.token);
+      t.call.showGameOverUi();
+      await serve();
+      assert.deepEqual([runs(t.first.name), runs(t.next.name)], [[[500, TODAY]], [[300, TODAY]]]);
+    });
+
+    await test(`owner, ${tag}: a guest who signs in mid-flight keeps that session while its profile loads at the result`, async () => {
+      for (const good of [true, false]) {
+        const t = await page(v2, {}, true);
+        await t.fly(30);
+        const token = good ? t.first.token : "expired";
+        await adopt(t.api, token, profile);
+        t.die(30);
+        t.call.showGameOverUi();
+        await serve(profile);
+        assert.ok(!input() && store.get("orion.session") === token && !scores().length, "no form that would replace the session");
+        await serve();
+        if (good) assert.deepEqual([runs(t.first.name), today()], [[[500, TODAY]], [t.first.name.toLowerCase(), 1, 500]]);
+        else {
+          assert.ok(input(), "nobody's session: a guest again");
+          input()!.value = `New${pilots}`;
+          await tap("Save score");
+          await serve();
+          assert.deepEqual(runs(`New${pilots}`), [[500, TODAY]]);
+        }
+      }
+    });
+
+    await test(`owner, ${tag}: with no count of its own the lobby says so and shares nothing, until the server tells`, async () => {
+      const t = await page(v2, {}, true);
+      await adopt(t.api, t.first.token, profile);
+      await t.otherTab(t.next); // answers Next's profile and, with it, First's
+      t.api.dailyToday = t.api.user = t.api.joinedAt = null; // as if First's had never landed
+      const theirs = store.get("orion.dailyAttempts");
+      assert.deepEqual(await t.lobby(), [undefined, null, 0, null]);
+      const info = t.call.dailyLobbyInfo();
+      const hero = t.env.ui.heroActions(info, lobbyPhase(info, 3));
+      assert.match(hero.text(), /^LAUNCH PATROL Attempts unavailable/);
+      assert.doesNotMatch(hero.text(), /share|left|null/i);
+      assert.doesNotMatch(t.env.ui.patrolLine(info, "pre").text(), /NEW TODAY/);
+      assert.ok(!t.env.ui.weekCells(info).some((c: any) => JSON.stringify(c).includes("300")), "nor Next's day in the flight log");
+      await t.fly(30);
+      const loading = t.api.refreshAccount();
+      await serve();
+      await loading;
+      t.die(30);
+      t.call.showGameOverUi();
+      await serve();
+      assert.equal((await (t.env.state = "gameover", t.share())).attempt, null, "no attempt number it does not know");
+      assert.deepEqual(await t.lobby(), [t.first.name, 2, 500, [t.first.name, 500]]);
+      assert.equal(store.get("orion.dailyAttempts"), theirs);
     });
 
     await test(`owner, ${tag}: shell, a profile that loads mid-flight still names the pilot after the session expires`, async () => {

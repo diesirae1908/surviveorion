@@ -13,7 +13,8 @@ export interface LobbyPhaseInfo {
   online: boolean;
   preview?: boolean;
   unlimitedDaily?: boolean;
-  attemptsLeft: number;
+  /** Null when unknown: the lobby then offers a launch and nothing to share. */
+  attemptsLeft: number | null;
   maxAttempts: number;
 }
 
@@ -21,6 +22,7 @@ export interface LobbyPhaseInfo {
 export function lobbyPhase(info: LobbyPhaseInfo, _runCount: number): LobbyPhase {
   if (!info.online && !info.preview) return "offline";
   if (info.unlimitedDaily || info.preview) return "unlimited";
+  if (info.attemptsLeft === null) return "pre";
   if (info.attemptsLeft <= 0) return "out";
   if (info.attemptsLeft >= info.maxAttempts) return "pre";
   return "mid";

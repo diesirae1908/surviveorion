@@ -26,7 +26,7 @@ function phase(
     online: boolean;
     preview: boolean;
     unlimitedDaily: boolean;
-    attemptsLeft: number;
+    attemptsLeft: number | null;
     maxAttempts: number;
   }>,
   runCount = 3,
@@ -51,6 +51,8 @@ assert.equal(phase({ attemptsLeft: 2 }), "mid");
 assert.equal(phase({ attemptsLeft: 1 }), "mid");
 assert.equal(phase({ attemptsLeft: 0 }), "out");
 assert.equal(phase({ attemptsLeft: 3 }, 0), "pre", "first-visit runCount does not change phase");
+assert.equal(phase({ attemptsLeft: null }), "pre", "an unknown count offers a launch and no share, never the day as used up");
+assert.equal(phase({ attemptsLeft: null, unlimitedDaily: true }), "unlimited");
 
 function ranksOf<T extends { rank: number }>(n: { top: T[]; around: T[] }): number[] {
   return [...n.top, ...n.around].map((r) => r.rank);

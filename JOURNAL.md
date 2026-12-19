@@ -4,6 +4,34 @@ Newest first. Every substantive change gets a dated entry here (what changed,
 why, commit hash, follow-ups), committed together with the work. See
 `AGENTS.md` -> "Recording your work".
 
+## 2026-12-19 PT | Pilots who share a device each see their own Daily
+
+Follow-up to the entry below. Two probe modes found what it left open. `--lobby`: after another tab signed in, the first tab's lobby and its share put that pilot's name on the other one's score and attempts. `--startup`: a guest whose old session was refused at startup could not save, and an attempt launched before the day record had a name was adopted by the next pilot for good, even after a refund.
+
+The lobby, share, results, Fly again, calendar, dossier, challenge banner and launch checks now read one function, `pilotDay()`. It gives the stored record if it is this pilot's, else this page's own copy (in memory only), else the server's count. If none is known, the lobby says "Attempts unavailable", offers the launch and shares nothing. Another pilot's record is never shown, and a page whose session was replaced no longer claims or overwrites it.
+
+- A launch puts the pilot's name on a day record that has none.
+- If the record goes from one pilot to another and back before the result, the launch count comes back once, less a refund.
+- A guest's free flight is handed back by the pilot who adopted it, unless that pilot's server count already covers it.
+- A startup session the server refuses before naming anyone makes the flight a guest's. If another tab replaced or ended that session, the run stays blocked as before. The refusal also no longer deletes the other tab's newer session.
+- A profile that loads after a failed send still names the pilot once the session changes. A guest who signs in mid-flight waits for that profile at the result instead of getting a name form.
+
+The day record has two new optional counts, `adopted` and `handovers`. They name nobody, stay on the device, and reset with the patrol.
+
+Checks: 19 new cases per layout in `test:result-board` and four in `test:day-owner`. On the old source 30 of the 38 fail, and the 8 that pass cover behaviour to keep. Expectations that changed:
+- `test:result-board`: a launch after another tab's sign-in now knows its attempt number (1, from the server) where it had none. Its sign-in helper also stores the token, as a real sign-in does.
+- `test:archive-isolation`: a refunded launch leaves the pilot's name on a nameless record, count and best unchanged. The other tab's history record keeps its owner, as the real one does.
+- `test:first-flight`: the pinned line that spends an attempt.
+- Five test files lift the new functions.
+
+Known limits:
+- A best or attempt a guest left on the device still goes to the next pilot who signs in there. So does the count of a flight launched before its profile loaded, unless it is refunded.
+- If a pilot's record changes hands and comes back, and they fly in a second tab meanwhile, the local count can be one short. The server still applies the cap.
+- While another pilot holds the record, an attempt this pilot quits is remembered only by the tab that flew it.
+- A signed-out device still shows the last pilot's count.
+
+No server, switch, cap or scoring change. `scores.safeRetry` stays off. One new line of copy, "Attempts unavailable · best one counts", needs approval. Synthetic pilots and local SQLite only. Phone and browser checks remain pending. See git log for the commit.
+
 ## 2026-12-19 PT | A flight belongs to the pilot who launched it
 
 Follow-up to `88405c0`. The pilot was read when the result opened, not at launch. An independent probe got six wrong results in ten cases: after a native account change the run was filed for the next pilot, after an expiry a name form could file it under a new guest, and a sign-in in another tab had its day's attempts and best changed by this tab's run.

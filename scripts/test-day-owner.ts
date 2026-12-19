@@ -207,6 +207,64 @@ await test("a guest who saves a name keeps the run that was just flown", async (
   assert.equal(record().ownerSince, A);
 });
 
+await test("a launch names an ownerless day, never renames an owned one", async () => {
+  fresh();
+  const alpha = { owner: "alpha", ownerSince: A };
+  assert.deepEqual(save.useDailyAttempt(TODAY, alpha), { date: TODAY, used: 1, best: null, ...alpha });
+  save.useDailyAttempt(TODAY, { owner: "bravo", ownerSince: B });
+  assert.deepEqual(record(), { date: TODAY, used: 2, best: null, ...alpha });
+  store.delete(KEY);
+  save.useDailyAttempt();
+  assert.equal(record().owner, undefined, "a guest's launch names nobody");
+});
+
+await test("a nameless attempt goes back to whoever adopted it, only while the server does not count it, and only once each", async () => {
+  for (const [used, left] of [[0, [1, 0, 0]], [1, [1, 1, 1]], [2, [2, 2, 2]]] as const) {
+    const api = fresh();
+    fly();
+    const spent = save.useDailyAttempt();
+    accounts.a.used = used;
+    await api.login("Alpha", "x");
+    assert.equal(record().used, 2);
+    for (const count of left) {
+      save.refundDailyAttempt(spent);
+      assert.equal(record().used, count, `server ${used}`);
+    }
+  }
+});
+
+await test("an owned attempt never comes off another account, nor off a day adopted before this build", async () => {
+  const api = fresh();
+  await api.login("Alpha", "x");
+  const spent = save.useDailyAttempt();
+  await api.logout();
+  await api.login("Bravo", "x");
+  const theirs = store.get(KEY);
+  save.refundDailyAttempt(spent);
+  save.restoreDailyDay({ ...spent, used: 3 });
+  assert.equal(store.get(KEY), theirs);
+  store.set(KEY, JSON.stringify({ date: TODAY, used: 2, best: null, owner: "bravo", ownerSince: B }));
+  save.refundDailyAttempt({ date: TODAY, used: 1, best: null });
+  assert.equal(record().used, 2, "nothing says the nameless attempt is in there");
+});
+
+await test("a page another tab has replaced updates only its own account's day", async () => {
+  for (const [stored, changes] of [
+    [{ owner: "bravo", ownerSince: B }, false], [{}, false], [{ owner: "alpha", ownerSince: A }, true],
+  ] as const) {
+    const api = fresh();
+    await api.login("Alpha", "x");
+    store.set("orion.session", "token-b");
+    store.set(KEY, JSON.stringify({ date: TODAY, used: 1, best: null, ...stored }));
+    const before = store.get(KEY);
+    Object.assign(accounts.a, { used: 2, best: 900 });
+    await api.refreshAccount();
+    if (changes) assert.deepEqual(lobby(), [1, 900]);
+    else assert.equal(store.get(KEY), before);
+    assert.equal(store.get("orion.session"), "token-b");
+  }
+});
+
 await test("a late account answer never replaces the next profile or its day", async () => {
   for (const moved of [false, true]) {
     const api = fresh();

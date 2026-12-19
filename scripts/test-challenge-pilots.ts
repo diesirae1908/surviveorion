@@ -92,7 +92,7 @@ const { Api } = await import("../src/api");
 
 const main = (await transformWithOxc(fs.readFileSync(new URL("../src/main.ts", import.meta.url), "utf8"), "main.ts")).code;
 const fns = (main.match(/^(?:async )?function \w+\([\s\S]*?^}/gm) ?? []).filter((f) =>
-  /^(?:async )?function (?:\w*[cC]hallenge\w*|beginLaunch|pilotStillOn|renderRankResult)\(/.test(f),
+  /^(?:async )?function (?:\w*[cC]hallenge\w*|beginLaunch|pilotStillOn|renderRankResult|currentPilot|knownPilot|pilotOwner|fitsPilot|holdsDay|pilotDay|rankedAttemptsLeft)\(/.test(f),
 );
 const names = fns.map((f) => /function (\w+)/.exec(f)![1]);
 for (const n of ["prefetchChallengeMint", "challengeShareExtras", "loadChallengeTarget", "beginLaunch", "renderRankResult"])
@@ -123,7 +123,7 @@ function load(fresh = true): { env: any; call: Call } {
       funnel: null,
       challenge: { mint: true, lobbyBanner: true, paceTarget: true, resultLine: true, challengeBack: true, ogMeta: true },
     }),
-    state: "menu", finishedRun: null, latestDailyResult: null,
+    state: "menu", finishedRun: null, latestDailyResult: null, pageDay: null,
     ensureSessionRecording: noop, showMenu: noop, launches: 0, toasts: 0,
     doLaunch: () => void env.launches++, ui: { toast: () => void env.toasts++ },
   };

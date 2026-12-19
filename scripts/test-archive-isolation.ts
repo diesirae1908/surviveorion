@@ -50,6 +50,7 @@ const LIFTED = [
   "playArchiveDay", "beginLaunch", "archivePatrolDate", "isArchiveRun", "currentPatrolDateStr", "unrankedDailyUnlocked", "dailyLaunchBlocked",
   "todaysMutators", "dailySeed", "startRun", "quitToMenu", "onGameOver", "showGameOverUi", "currentPilot", "launchPilot", "flightPilot", "ownsDay", "pilotStillOn", "renderRankResult", "submitRun", "shareCurrent",
   "datedBoard", "rivalsOn", "readCombinedDaily", "comparesWithToday", "refreshResultBoard",
+  "knownPilot", "pilotOwner", "fitsPilot", "holdsDay", "pilotDay", "rankedAttemptsLeft", "flightDay", "keepPageDay",
 ];
 const constant = (name: string): string => {
   const line = main.code.match(new RegExp(`^const ${name} = [\\s\\S]*?;$`, "m"));
@@ -99,7 +100,7 @@ function boot(over: Env = {}): { env: Env; pending: Pending[]; ui: Record<string
     runIsFirstFlight: false, runIsUnranked: false, runRefunded: false, runGameMode: "classic", runMode: "desktop",
     bestScore: 0, bestTime: 0, prevBestScore: 0, prevBestTime: 0, lastRunWasBest: false, lastRunWasBestTime: false,
     recordBeaten: false, reviewCandidate: null, lastRunShare: null, finishedRun: null, latestDailyResult: null,
-    activeRunToken: null, activeRunTokenSeq: 0, activeFlight: {}, safeRetryOn: () => false, activeRecording: null, sessionRecording: null, lastClipBlob: null,
+    activeRunToken: null, activeRunTokenSeq: 0, activeFlight: {}, pageDay: null, safeRetryOn: () => false, activeRecording: null, sessionRecording: null, lastClipBlob: null,
     lastClipReady: null, lastClipCapped: false, lastClipSidecar: null, lastClipBasename: null, clipPowerLog: [],
     currentViewScale: 1, runChallengeTarget: null, lastFirstFlightHint: "", SHARE_TRACE_BOX: { w: 1, h: 1 },
     // entitlements and switches (defaults: free cap of 3, fairness off)
@@ -346,7 +347,8 @@ await scenario("daily", async () => {
   launch(t, "daily");
   check("daily launch spends an attempt", today().used === 3, today());
   die(t, 14.99, 800);
-  check("daily 14.99s is refunded and not recorded", same(today(), SEED), today());
+  // the launch put the pilot's name on the record, and `adopted` the two attempts that had none
+  check("daily 14.99s is refunded and not recorded", same(today(), { ...SEED, owner: "pilot", adopted: 2 }), today());
 
   seed();
   const u = boot({ gold: false });
@@ -590,8 +592,8 @@ for (const time of [14.99, 15]) {
     clock = MIDNIGHT - 5000;
     launch(t, "daily");
     clock = MIDNIGHT + 10_000;
-    // another tab already flew the new patrol
-    store.set("orion.dailyHistory", JSON.stringify([{ date: TODAY, attemptsUsed: 2, best: SEED.best }]));
+    // another tab already flew the new patrol, and moved the launch day to history with its owner
+    store.set("orion.dailyHistory", JSON.stringify([{ date: TODAY, attemptsUsed: 2, best: SEED.best, owner: today().owner }]));
     store.set("orion.dailyAttempts", JSON.stringify({ date: NEXT, used: 1, best: { ...SEED.best, score: 50 } }));
     const fresh = today();
     die(t, time, 900);

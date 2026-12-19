@@ -228,11 +228,19 @@ const TOKEN_KEY = "orion.session";
  */
 const GUEST_SECRET_KEY = "orion.guestSecret";
 
+/** One sign-in on this page, in memory only. Compare by identity. A callsign can change hands. */
+export interface SignIn {
+  /** The account /api/me confirmed while this sign-in was current. A flight can still read it after the session has gone. */
+  account?: { callsign: string; country: string; joinedAt: number; guest: boolean };
+  /** The server refused the token before any account was confirmed, and nothing had replaced it: nobody was signed in. */
+  refused?: boolean;
+}
+
 export class Api {
   private token: string | null = localStorage.getItem(TOKEN_KEY);
   user: UserInfo | null = null;
-  /** Replaced on sign-in and sign-out. Compare by identity only. A callsign can change hands. */
-  signIn: object = {};
+  /** Replaced on sign-in and sign-out. */
+  signIn: SignIn = {};
   googleClientId = "";
   /** Incoming friend requests awaiting an answer (menu badge). */
   pendingFriends = 0;
@@ -270,6 +278,11 @@ export class Api {
   /** A session is held, also while its profile has not loaded (`signedIn` is still false then). */
   get holdsSession(): boolean {
     return !!this.token;
+  }
+
+  /** Another tab has signed in or out since: the device's session, and the day record all tabs share, are no longer this page's. */
+  get sessionReplaced(): boolean {
+    return localStorage.getItem(TOKEN_KEY) !== this.token;
   }
 
   /** Gold Patrol IAP or admin/CREW: Daily launch stays open after the free cap. */
@@ -322,7 +335,21 @@ export class Api {
     this.signIn = {};
     this.user = user;
     this.joinedAt = null; // the previous account's, until /api/me answers for this one
+    this.dailyToday = null;
     localStorage.setItem(TOKEN_KEY, token);
+  }
+
+  /**
+   * /api/me refused a token that never named an account on this page. Nobody was signed in, so a
+   * flight launched meanwhile is a guest's, unless another session has taken this one's place.
+   */
+  private dropRefused(signIn: SignIn, e: unknown): void {
+    if (signIn !== this.signIn || !(e instanceof ApiError) || e.status !== 401) return;
+    const replaced = this.sessionReplaced;
+    if (!this.user && !replaced) signIn.refused = true;
+    this.signIn = {};
+    this.token = null;
+    if (!replaced) localStorage.removeItem(TOKEN_KEY);
   }
 
   /** Server-reported today's Daily attempts & best (cross-device sync from GET /api/me). */
@@ -356,6 +383,10 @@ export class Api {
     dailyToday?: DailyTodayInfo;
   }): void {
     if (me.joinedAt !== undefined) this.joinedAt = me.joinedAt;
+    if (this.user && this.joinedAt !== null) {
+      const { callsign, country } = this.user;
+      this.signIn.account = { callsign, country, joinedAt: this.joinedAt, guest: this.isGuest };
+    }
     this.clipInbox = !!me.clipInbox;
     // Switch registry creator preview: only the allowlisted account ever gets one.
     try {
@@ -372,7 +403,7 @@ export class Api {
       this.dailyToday = me.dailyToday;
       this.noteFiled(me.dailyToday.date, me.dailyToday.filed);
       try {
-        syncDailyAttemptsFromServer(me.dailyToday, this.user?.callsign, me.joinedAt);
+        syncDailyAttemptsFromServer(me.dailyToday, this.user?.callsign, me.joinedAt, !this.sessionReplaced);
       } catch {
         // private mode / storage unavailable
       }
@@ -463,11 +494,7 @@ export class Api {
           }
         }
       } catch (e) {
-        if (signIn === this.signIn && e instanceof ApiError && e.status === 401) {
-          this.signIn = {};
-          this.token = null;
-          localStorage.removeItem(TOKEN_KEY);
-        }
+        this.dropRefused(signIn, e);
       }
     }
   }
@@ -605,8 +632,9 @@ export class Api {
       this.isGuest = me.guest === true;
       this.joinedAt = me.joinedAt ?? null;
       this.applyMeFields(me);
-    } catch {
-      /* keep prior session */
+    } catch (e) {
+      // a confirmed account keeps its session; one never confirmed is dropped, as at startup
+      if (!this.user) this.dropRefused(signIn, e);
     }
   }
 
@@ -625,6 +653,7 @@ export class Api {
       this.signIn = {};
       this.user = null;
       this.joinedAt = null;
+      this.dailyToday = null;
     }
     await this.refreshAccount();
   }

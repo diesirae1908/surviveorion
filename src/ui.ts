@@ -48,7 +48,6 @@ import {
   PATROL_COMPLETE_BODY_GOLD_FAIR,
   PATROL_COMPLETE_TITLE,
   formatKeyList,
-  loadDailyAttempts,
   loadDailyHistory,
   loadRunCount,
   effectiveEffects,
@@ -348,7 +347,8 @@ export function deriveGameOverRank(
 /** Everything the daily-only lobby needs to paint itself. */
 export interface DailyLobbyInfo {
   dayNumber: number;
-  attemptsLeft: number;
+  /** Null when this pilot's count is unknown (another pilot signed in on another tab). */
+  attemptsLeft: number | null;
   maxAttempts: number;
   /** Best run of the day so far (share card after lockout). */
   best: DailyBestResult | null;
@@ -446,7 +446,8 @@ export interface PatrolCalendarMonth {
   showWebGoldPatrol?: boolean;
   /** Pacific patrol date (YYYY-MM-DD) for week headers and free-tier locks. */
   todayDate: string;
-  attemptsLeft: number;
+  /** Null when unknown, see `DailyLobbyInfo`. */
+  attemptsLeft: number | null;
   unlimitedDaily: boolean;
   isPremiumOrAdmin: boolean;
   /** Crew / admin: show future patrol rows (rehearsal picker). Hidden for free and Gold. */
@@ -1877,9 +1878,14 @@ export class Ui {
     return row;
   }
 
+  /** Today as the lobby shows it, not the stored record: that one may be another tab's pilot's. */
+  private lobbyDay(info: DailyLobbyInfo): { used: number; best: DailyBestResult | null } {
+    return { used: info.attemptsLeft === null ? 0 : info.maxAttempts - info.attemptsLeft, best: info.best };
+  }
+
   /** Full-history consecutive flown-day streak (not capped at weekStrip's 7 cells). */
   private lobbyStreak(info: DailyLobbyInfo): number {
-    return fullHistoryStreak(loadDailyHistory(), patrolDateStr(), loadDailyAttempts(), {
+    return fullHistoryStreak(loadDailyHistory(), patrolDateStr(), this.lobbyDay(info), {
       signedIn: !!info.callsign,
       server: this.lobbyWeekServer,
       epochDate: DAILY_EPOCH_DATE,
@@ -1888,12 +1894,11 @@ export class Ui {
 
   /** The seven week cells (shared by the flight log). */
   private weekCells(info: DailyLobbyInfo): WeekCell[] {
-    const attempts = loadDailyAttempts();
     const today = patrolDateStr();
     return weekStrip(
       loadDailyHistory(),
       today,
-      attempts,
+      this.lobbyDay(info),
       (dateStr) => medalThresholdsForDate(new Date(`${dateStr}T00:00:00.000Z`)),
       { signedIn: !!info.callsign, server: this.lobbyWeekServer, epochDate: DAILY_EPOCH_DATE },
     );
@@ -2238,8 +2243,7 @@ export class Ui {
   private patrolLine(info: DailyLobbyInfo, phase: LobbyPhase): HTMLElement {
     const row = this.el("div", "lobby-pline", "");
     const left = this.el("span", "lobby-pnum", `PATROL <b>#${info.dayNumber}</b>`);
-    const used = info.maxAttempts - info.attemptsLeft;
-    if (phase === "pre" && used <= 0 && !info.preview) {
+    if (phase === "pre" && info.attemptsLeft !== null && !info.preview) {
       left.appendChild(this.el("span", "lobby-newtag", "NEW TODAY"));
     }
     row.appendChild(left);
@@ -2432,7 +2436,7 @@ export class Ui {
       return wrap;
     }
 
-    const canLaunch = info.preview || info.unlimitedDaily || info.attemptsLeft > 0;
+    const canLaunch = info.preview || info.unlimitedDaily || info.attemptsLeft === null || info.attemptsLeft > 0;
     if (canLaunch) {
       const launch = this.button(phase === "pre" && !info.best ? "LAUNCH PATROL" : "FLY AGAIN", true, () =>
         this.cb.onDaily(),
@@ -2443,6 +2447,8 @@ export class Ui {
         sub.textContent = "unlimited attempts, not scored";
       } else if (info.unlimitedDaily) {
         sub.textContent = phase === "pre" && !info.best ? "Unlimited today · Gold Patrol" : "FLY AGAIN · unlimited";
+      } else if (info.attemptsLeft === null) {
+        sub.textContent = "Attempts unavailable · best one counts";
       } else {
         sub.innerHTML =
           `${this.pipsHtml(info.attemptsLeft, info.maxAttempts)} ` +
@@ -2955,8 +2961,7 @@ export class Ui {
       if (month.unlimitedDaily) {
         attempts.textContent = "∞";
       } else {
-        attempts.textContent =
-          month.attemptsLeft === 1 ? "1 left" : `${month.attemptsLeft} left`;
+        attempts.textContent = month.attemptsLeft === null ? "" : `${month.attemptsLeft} left`;
       }
       statusCol.appendChild(attempts);
       return statusCol;
@@ -3040,7 +3045,7 @@ export class Ui {
       day.status === "today" &&
       canFlyArchive &&
       handlers.onPlayDay &&
-      (month.unlimitedDaily || month.attemptsLeft > 0)
+      (month.unlimitedDaily || month.attemptsLeft === null || month.attemptsLeft > 0)
     ) {
       actionBtn = this.button(FLY_THIS_PATROL, true, () => handlers.onPlayDay!(day.date));
     } else if (archivePast && canFlyArchive && handlers.onPlayDay) {

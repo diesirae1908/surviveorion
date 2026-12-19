@@ -238,6 +238,16 @@ export interface DailyAttempts extends DailyOwner {
   used: number;
   /** Best-scoring attempt of the day; medals are best-of-day on this SCORE. */
   best: DailyBestResult | null;
+  /**
+   * How many of `used` were spent before the record had an owner and are not on that account's
+   * server count. Only these can be handed back by a flight launched without a name.
+   */
+  adopted?: number;
+  /**
+   * How many times today the record has passed to another account. A lower count under the same
+   * number is a refund; under another number the record was rebuilt and can have lost attempts.
+   */
+  handovers?: number;
 }
 
 const accountTime = (v: unknown): number | undefined =>
@@ -352,6 +362,8 @@ export function loadDailyAttempts(): DailyAttempts {
       used: Math.max(0, Math.floor(parsed.used)),
       best: parsed.best ?? null,
       ...storedOwner(parsed),
+      ...(typeof parsed.adopted === "number" && parsed.adopted > 0 ? { adopted: Math.floor(parsed.adopted) } : {}),
+      ...(typeof parsed.handovers === "number" && parsed.handovers > 0 ? { handovers: Math.floor(parsed.handovers) } : {}),
     };
   } catch {
     return fresh;
@@ -394,11 +406,33 @@ export function dailyAttemptsLeft(maxAttempts = DAILY_MAX_ATTEMPTS): number {
   return Math.max(0, cap - loadDailyAttempts().used);
 }
 
+const wholeCount = (v: number): number => (Number.isFinite(v) ? Math.max(0, Math.floor(v)) : 0);
+
+/** A pilot's day with what the server counted for the same pilot: the higher count and the better best. */
+export function withServerDay(day: DailyAttempts, server: { used: number; best: number }): DailyAttempts {
+  const used = Math.max(day.used, wholeCount(server.used));
+  const score = wholeCount(server.best);
+  if (score === 0 || (day.best && score <= day.best.score)) return { ...day, used };
+  return {
+    ...day,
+    used,
+    best: {
+      score,
+      time: day.best?.time ?? 0,
+      maxMultiplier: day.best?.maxMultiplier ?? 1,
+      rank: day.best?.rank ?? null,
+      attempt: Math.max(1, used),
+    },
+  };
+}
+
 /**
  * Fold server-reported today attempts & best (from GET /api/me `dailyToday`)
  * into localStorage so cross-device play (desktop -> phone) never shows stale
  * attempts remaining. Uses Math.max(localUsed, serverUsed) and keeps the
  * higher daily best. `accountCreatedAt` is `joinedAt` from the same answer.
+ * `mayClaim` false: another tab has signed someone in since, so this answer only
+ * updates a record already in its own account's name.
  */
 export function syncDailyAttemptsFromServer(
   server: {
@@ -408,88 +442,89 @@ export function syncDailyAttemptsFromServer(
   },
   ownerCallsign?: string | null,
   accountCreatedAt?: number | null,
+  mayClaim = true,
 ): DailyAttempts {
   const state = loadDailyAttempts();
   if (!server || server.date !== state.date) return state;
-  const serverUsed = Number.isFinite(server.used) ? Math.max(0, Math.floor(server.used)) : 0;
-  const serverBest = Number.isFinite(server.best) ? Math.max(0, Math.floor(server.best)) : 0;
   const normOwner =
     typeof ownerCallsign === "string" && ownerCallsign.trim().length > 0
       ? ownerCallsign.trim().toLowerCase()
       : undefined;
-  const ownerSince = normOwner ? accountTime(accountCreatedAt) : undefined;
+  const account: DailyOwner = { owner: normOwner, ownerSince: normOwner ? accountTime(accountCreatedAt) : undefined };
+  const another = !!state.owner && !!normOwner && !sameDailyOwner(state, account);
+  if (!mayClaim && (another || !state.owner)) return state;
 
   // Switching to a different signed-in account on the same device: overwrite
   // with the new account's server state so Account A's attempts/best never
   // lock out Account B or unlock unranked early.
-  if (state.owner && normOwner && !sameDailyOwner(state, { owner: normOwner, ownerSince })) {
-    const next: DailyAttempts = {
-      date: state.date,
-      used: serverUsed,
-      best:
-        serverBest > 0
-          ? {
-              score: serverBest,
-              time: 0,
-              maxMultiplier: 1,
-              rank: null,
-              attempt: Math.max(1, serverUsed),
-            }
-          : null,
-      owner: normOwner,
-      ownerSince,
-    };
+  if (another) {
+    const next = withServerDay({ date: state.date, used: 0, best: null, ...account, handovers: (state.handovers ?? 0) + 1 }, server);
     saveDailyAttempts(next);
     return next;
   }
 
-  let dirty = false;
-  if (normOwner && state.owner !== normOwner) {
-    state.owner = normOwner;
-    dirty = true;
-  }
-  if (ownerSince !== undefined && state.ownerSince !== ownerSince) {
-    state.ownerSince = ownerSince;
-    dirty = true;
-  }
-  if (serverUsed > state.used) {
-    state.used = serverUsed;
-    dirty = true;
-  }
-  if (serverBest > 0 && (!state.best || serverBest > state.best.score)) {
-    state.best = {
-      score: serverBest,
-      time: state.best?.time ?? 0,
-      maxMultiplier: state.best?.maxMultiplier ?? 1,
-      rank: state.best?.rank ?? null,
-      attempt: Math.max(1, state.used),
-    };
-    dirty = true;
-  }
-  if (dirty) saveDailyAttempts(state);
-  return state;
+  const next = withServerDay(state, server);
+  if (account.owner) next.owner = account.owner;
+  if (account.ownerSince !== undefined) next.ownerSince = account.ownerSince;
+  // what nobody's name was on yet becomes this account's, less what its server count already covers
+  const nameless = state.owner ? (state.adopted ?? 0) : account.owner ? state.used : 0;
+  const adopted = Math.min(nameless, next.used - wholeCount(server.used));
+  if (adopted > 0) next.adopted = adopted;
+  else delete next.adopted;
+  if (JSON.stringify(next) !== JSON.stringify(state)) saveDailyAttempts(next);
+  return next;
 }
 
-/** Consume one attempt (called when a daily run actually starts). */
-export function useDailyAttempt(date = patrolDayString()): DailyAttempts {
+/** Consume one attempt (called when a daily run actually starts). A record without an owner becomes `by`'s. */
+export function useDailyAttempt(date = patrolDayString(), by: DailyOwner = {}): DailyAttempts {
   const state = loadDailyDay(date);
+  if (!state.owner && by.owner) Object.assign(state, by, state.used > 0 ? { adopted: state.used } : {});
   state.used += 1;
   saveDailyDay(state);
   return state;
 }
 
-/** Signing back in can replace this device's count with just the scores already filed. */
-export function restoreSpentAttempt(date: string, ownerSince: number, attempt: number): void {
-  const state = loadDailyAttempts();
-  if (state.date !== date || state.ownerSince !== ownerSince || state.used >= attempt) return;
-  state.used = attempt;
-  saveDailyAttempts(state);
+/** Two views of one pilot's day: the higher count and the better best. */
+export function withKnownDay(day: DailyAttempts, known: DailyAttempts): DailyAttempts {
+  const better = !!known.best && known.best.score > (day.best?.score ?? 0);
+  return { ...day, used: Math.max(day.used, known.used), best: better ? known.best : day.best };
 }
 
-/** Return an attempt (death inside the free-death window: the run is free) to the day it was spent on. */
-export function refundDailyAttempt(date = patrolDayString()): void {
-  const state = loadDailyDay(date);
-  state.used = Math.max(0, state.used - 1);
+const changedHands = (a: DailyAttempts, b: DailyAttempts): boolean => (a.handovers ?? 0) !== (b.handovers ?? 0);
+
+/**
+ * Put back what a flight knew of its pilot's day. When another account takes the record and the pilot
+ * returns, it is rebuilt from filed scores alone. Otherwise a lower count is another tab's refund, and stays.
+ */
+export function restoreDailyDay(known: DailyAttempts): void {
+  if (changedHands(loadDailyDay(known.date), known)) raiseDailyDay(known);
+}
+
+/** Raise a pilot's stored day to what is certain. Never lowers a count and never touches another pilot's. */
+export function raiseDailyDay(known: DailyAttempts): void {
+  const state = loadDailyDay(known.date);
+  if (!known.owner || !state.owner || !sameDailyOwner(state, known)) return;
+  const next = withKnownDay(state, known);
+  if (next.used !== state.used || next.best !== state.best) saveDailyDay(next);
+}
+
+/**
+ * Return an attempt (death inside the free-death window: the run is free) to the day it was spent on.
+ * `spent` is the record just after that launch. Another pilot's record is left alone, unless it was
+ * adopted with this nameless attempt still in it.
+ */
+export function refundDailyAttempt(spent: DailyAttempts): void {
+  const state = loadDailyDay(spent.date);
+  if (sameDailyOwner(state, spent)) {
+    // a record rebuilt without this attempt since: count it first, then return it
+    const used = changedHands(state, spent) ? Math.max(state.used, spent.used) : state.used;
+    state.used = Math.max(0, used - 1);
+  } else if (!spent.owner && state.adopted) {
+    state.used -= 1;
+    state.adopted -= 1;
+  } else {
+    return;
+  }
   saveDailyDay(state);
 }
 
@@ -519,27 +554,23 @@ export function consumePatrolCompletePopup(
   return true;
 }
 
-/**
- * Record a finished daily run if it beats (or first sets) today's best. `attempt`
- * is the run's own number when the caller knows it (a retry may have started since).
- */
-export function recordDailyResult(
-  result: Omit<DailyBestResult, "attempt"> & { attempt?: number },
-  date = patrolDayString(),
-): DailyBestResult {
-  const state = loadDailyDay(date);
-  const attempt = result.attempt ?? Math.max(1, state.used);
-  const entry: DailyBestResult = { ...result, attempt };
-  if (!state.best || entry.score >= state.best.score) {
-    state.best = entry;
-    saveDailyDay(state);
-    return entry;
-  }
+type DailyResult = Omit<DailyBestResult, "attempt"> & { attempt?: number };
+
+/** A day after a finished run: its best is replaced if the run beats (or first sets) it. */
+export function withDailyResult(day: DailyAttempts, result: DailyResult): DailyAttempts & { best: DailyBestResult } {
+  const entry: DailyBestResult = { ...result, attempt: result.attempt ?? Math.max(1, day.used) };
+  if (!day.best || entry.score >= day.best.score) return { ...day, best: entry };
   // a better earlier run keeps the share card, but the server's dailyRank
-  // always reflects today's BEST run — so refresh the stored rank regardless
-  if (result.rank !== null) {
-    state.best.rank = result.rank;
-  }
+  // always reflects today's BEST run, so refresh the stored rank regardless
+  return { ...day, best: { ...day.best, rank: result.rank ?? day.best.rank } };
+}
+
+/**
+ * Record a finished daily run in its stored day. `attempt` is the run's own number
+ * when the caller knows it (a retry may have started since).
+ */
+export function recordDailyResult(result: DailyResult, date = patrolDayString()): DailyBestResult {
+  const state = withDailyResult(loadDailyDay(date), result);
   saveDailyDay(state);
   return state.best;
 }

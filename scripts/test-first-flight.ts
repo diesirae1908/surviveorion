@@ -54,7 +54,7 @@ assert.match(
 );
 assert.match(
   main,
-  /if \(DAILY_ONLY && runIsDaily && !PREVIEW_ACTIVE && !isArchiveRun\(\) && !runIsUnranked\) \{[^}]*ownsDay\(activeFlight\.day\) \? useDailyAttempt\(runPatrolDate\)[^}]*\}/,
+  /if \(DAILY_ONLY && runIsDaily && !PREVIEW_ACTIVE && !isArchiveRun\(\) && !runIsUnranked\) \{[^}]*holdsDay\(stored\) \? useDailyAttempt\(runPatrolDate, pilotOwner\(\)\)[^}]*\}/,
   "useDailyAttempt stays behind runIsDaily, !runIsUnranked and the day's owner (First Flight and unranked practice never spend an attempt)",
 );
 assert.equal(main.match(/useDailyAttempt\(/g)?.length, 1, "and nothing else in main.ts spends one");

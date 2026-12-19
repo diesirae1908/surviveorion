@@ -49,7 +49,7 @@ const main = await transformWithOxc(mainSrc, "main.ts");
 const LIFTED = [
   "todayFairness", "rankedDailyCap", "unlimitedDailyRuns", "unrankedDailyUnlocked", "dailyLaunchBlocked",
   "isArchiveRun", "archivePatrolDate", "currentPatrolDateStr", "beginLaunch", "doLaunch", "startRun", "emitNativePlayGameOver",
-  "currentPilot", "launchPilot", "flightPilot", "ownsDay",
+  "currentPilot", "launchPilot", "knownPilot", "flightPilot", "pilotOwner", "fitsPilot", "holdsDay", "pilotDay", "rankedAttemptsLeft",
 ];
 const js = LIFTED.map((name) => {
   const fn = main.code.match(new RegExp(`^(?:async )?function ${name}\\([\\s\\S]*?^}`, "m"));
@@ -73,7 +73,7 @@ function page(over: Env = {}): { env: Env; left: () => number; results: any[]; c
     DAILY_ONLY: true, IS_NATIVE_PLAY: true, NATIVE_AUTO: null, NATIVE_ARCHIVE: false, NATIVE_PATROL_DATE: null,
     PREVIEW_ACTIVE: false, PREVIEW_FLAGS: {}, PREVIEW_REHEARSAL_DATE: null, webArchiveDate: null,
     state: "gate", briefingOpen: false, pendingDaily: false, pendingTraining: false, pendingFirstFlight: false, pendingUnranked: false,
-    runIsDaily: false, runIsUnranked: false, runIsTraining: false, runRefunded: false, lastRunShare: null,
+    runIsDaily: false, runIsUnranked: false, runIsTraining: false, runRefunded: false, lastRunShare: null, pageDay: null,
     lastClipReady: null, lastClipBlob: null, lastClipBasename: null, lastClipSidecar: null, arrivalChallengeCode: null,
     world: { score: 900, time: 60, kills: 4 }, api: { online: true, signedIn: true, user: { callsign: "Ace" }, requestRunToken: async () => null },
     gold: false,
