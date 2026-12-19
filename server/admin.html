@@ -373,6 +373,7 @@ function renderPaywall(p, vsPay, title) {
 
 // Every field read below can be missing (a server older than this page): show "-", never a made-up zero.
 function windowHead(title, w, words) {
+  if (w?.state === "legacy") return "<h3>Board before the Pacific reset change</h3><p>UTC or transition date. Live score timing is unavailable.</p>";
   const tag = !w ? "" : w.state === "partial"
     ? ' <span class="tag tag-fill">' + words.partial + "</span>"
     : ' <span class="tag sw-off">' + (w.state === "closed" ? words.closed : words.upcoming) + "</span>";
@@ -380,7 +381,9 @@ function windowHead(title, w, words) {
     (w ? '<p class="muted">' + esc(w.startLabel) + " to " + esc(w.endLabel) + ", Vancouver time.</p>" : "");
 }
 
-function retentionStat(name, r, key, partial) {
+function retentionStat(name, r, key, state) {
+  if (state === "upcoming") return stat(name + " return", "-");
+  const partial = state === "partial";
   const eligible = r ? r[key + "Eligible"] : null;
   return stat(name + " return" + (partial ? " so far" : "") +
     (eligible == null ? "" : " (" + fmt(eligible) + " eligible)"), returnText(r, key));
@@ -394,7 +397,8 @@ function hot30Stats(h) {
 }
 
 function firstScoreStats(f, w) {
-  const name = "First real score in the live patrol";
+  const name = "First real score submitted during the patrol";
+  if (w?.state === "legacy") return stat(name, "n/a");
   if (!f) return stat(name, "-");
   const none = !w || w.state === "closed" ? "None" : "None yet";
   // firstAt is the earliest row of all, so it dates the "after" group only when nothing came sooner.
@@ -417,19 +421,18 @@ function renderDay(day) {
   const title = document.getElementById("day-title");
   if (title) title.textContent = prettyDate(day.date);
   const w = day.windows || {};
-  const devicePartial = !!w.device && w.device.state === "partial";
   const priorBoard = w.patrol?.state === "closed" && !prev?.sameTime ? prev?.board : null;
   const compareNote = prev
     ? " Change badges compare with " + prettyDate(prev.date) +
       (prev.sameTime && prev.throughLabel
-        ? " through " + prev.throughLabel + " (same 15-minute mark, refreshes every 15 minutes)."
+        ? " through " + prev.throughLabel + " (previous day rounded down to 15 minutes, current day through now)."
         : ".") +
       " Board comparisons require two closed patrols."
     : "";
   body.innerHTML =
     '<div class="note">' + (w.nowLabel ? "As of " + esc(w.nowLabel) + " (server clock, Vancouver). " : "") +
-      "Visits count web sessions. Run records include practice. Saving a guest score can record the same flight twice, including in Overdrive counts. " +
-      "The public leaderboard lists <strong>" + fmt(board.realPilots) + " real scores</strong> and <strong>" +
+      "Web visits are normally counted once per tab session. Run records include practice and other modes. Saving a guest score can record the same flight twice, including in Overdrive counts. Runs with Overdrive off can report zero. " +
+      "The first 100 board rows include <strong>" + fmt(board.realPilots) + " real scores</strong> and <strong>" +
       fmt(board.fillerBots) + " filler bots</strong>. Fillers are not visits and are not stored as runs." +
       compareNote + "</div>" +
     windowHead("Visits and runs: Vancouver day", w.device, { partial: "Partial, still counting", closed: "Closed, full day", upcoming: "Not started" }) +
@@ -445,8 +448,8 @@ function renderDay(day) {
       // The day before snapshot carries no retention, so these never show a change.
       stat("Returning devices", fmt(day.retention && day.retention.returningDevices)) +
       stat("New devices", fmt(day.retention && day.retention.newDevices)) +
-      retentionStat("D1", day.retention, "d1", devicePartial) +
-      retentionStat("D7", day.retention, "d7", devicePartial) +
+      retentionStat("D1", day.retention, "d1", w.device?.state) +
+      retentionStat("D7", day.retention, "d7", w.device?.state) +
       hot30Stats(day.runs.hot30) +
     "</div>" +
     '<div class="row2">' +

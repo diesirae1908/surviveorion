@@ -174,7 +174,7 @@ try {
     await at(open - 1);
     check("last ms of the winter hour keeps both states", (await states(D)) === "partial/upcoming" && (await states(PREV)) === "closed/partial");
   } else {
-    console.log("SKIP  winter hour checks: this Node has no 2026 Vancouver timezone data");
+    check("December 2026 requires updated Vancouver timezone data", false, process.versions.tz);
   }
   await at(dayOpen - 1);
   check("one ms before the day nothing has started", (await states(D)) === "upcoming/upcoming");
@@ -182,8 +182,10 @@ try {
   check("first ms of the patrol opens it and closes the previous one", (await states(D)) === "partial/partial" && (await states(PREV)) === "closed/closed");
   await at(open + DAY);
   check("both closed at the end of the patrol", (await states(D)) === "closed/closed");
-  const summer = (await report("2026-07-10")).day.windows;
+  const summer = (await report("2026-09-10")).day.windows;
   check("summer: both windows are the same instants", summer.device.start === summer.patrol.start && summer.device.end === summer.patrol.end, summer);
+  const spring = (await report("2027-03-14")).day.windows.patrol;
+  check("spring patrol lasts 23 hours", spring.end - spring.start === 23 * HOUR, spring);
   const fall = (await report("2026-11-01")).day.windows.patrol;
   check("clock-change day: the patrol is 25 hours", fall.end - fall.start === 25 * HOUR, fall);
 
@@ -250,6 +252,14 @@ try {
   const none = page((await report(EMPTY)).day);
   check("page: an empty closed patrol says None, no data says n/a", metric(none, "First real score")?.value === "None" && metric(none, "Run records of 30s+ that went hot")?.value === "n/a" && !none.includes("Scores filed"));
   check("page: missing only is n/a, known zero is 0%", metric(page((await report(MISSING)).day), "Run records of 30s+ that")?.value === "n/a" && metric(page((await report(ZERO)).day), "Run records of 30s+ that")?.value === "0 of 1 (0%)");
+  for (const date of ["2026-07-01", "2026-08-26", "2026-08-27"]) {
+    const legacy = (await report(date)).day;
+    check("UTC and transition dates omit live timing " + date, legacy.firstScore === null && legacy.windows.patrol.state === "legacy" && metric(page(legacy), "First real score")?.value === "n/a");
+  }
+  check("first complete Pacific date has a report", (await report("2026-08-28")).day.firstScore?.total === 0);
+  await at(dayOpen - 1);
+  const upcoming = (await report(D)).day;
+  check("future day returns are unavailable even for eligible devices", upcoming.retention.d1Eligible === 2 && metric(page(upcoming), "D1 return")?.value === "-" && metric(page(upcoming), "D7 return")?.value === "-");
   const future = page((await report("2026-12-25")).day);
   check("page: an unopened patrol says None yet", metric(future, "First real score")?.value === "None yet");
 

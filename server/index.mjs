@@ -712,7 +712,9 @@ function adminDayWindows(dateStr, now) {
     now,
     nowLabel: formatVancouver(now),
     device: view(store.ptDateBounds(dateStr)),
-    patrol: view({ start: patrolStart, end: nextPatrolMidnight(new Date(patrolStart)).getTime() }),
+    // The UTC to Los Angeles cutover (dd9fa66) rewound Aug 27 to Aug 26.
+    // Either label can include submissions under both clocks.
+    patrol: dateStr <= "2026-08-27" ? { state: "legacy" } : view({ start: patrolStart, end: nextPatrolMidnight(new Date(patrolStart)).getTime() }),
   };
 }
 
@@ -1871,13 +1873,17 @@ const routes = {
         sameTimeUntilMs: day.date === todayDate ? Date.now() : undefined,
       });
       day.windows = adminDayWindows(day.date, Date.now());
-      const { start, end } = day.windows.patrol;
-      const first = store.firstDailyScore(day.date, start, end);
-      day.firstScore = {
-        ...first,
-        firstLabel: first.firstAt == null ? null : formatVancouver(first.firstAt),
-        liveLabel: first.liveAt == null ? null : formatVancouver(first.liveAt),
-      };
+      if (day.windows.patrol.state === "legacy") {
+        day.firstScore = null;
+      } else {
+        const { start, end } = day.windows.patrol;
+        const first = store.firstDailyScore(day.date, start, end);
+        day.firstScore = {
+          ...first,
+          firstLabel: first.firstAt == null ? null : formatVancouver(first.firstAt),
+          liveLabel: first.liveAt == null ? null : formatVancouver(first.liveAt),
+        };
+      }
     }
     if (day) {
       // Daily scores whose ruleset differs from what the server resolves for
