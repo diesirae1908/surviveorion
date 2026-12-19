@@ -221,13 +221,16 @@ FINISH: unreviewed and undocumented is unfinished; this build ends with the fini
 const fmt = (n, d = 0) => n == null ? "-" : Number(n).toLocaleString(undefined, { maximumFractionDigits: d });
 const secs = (s) => s == null ? "-" : s >= 60 ? Math.floor(s / 60) + "m " + Math.round(s % 60) + "s" : Math.round(s) + "s";
 const pctRate = (n) => n == null ? "-" : Math.round(Number(n) * 100) + "%";
+// D1/D7 return: null when no device was first seen on the cohort day, so "nobody could return" (n/a) never reads as 0%.
+const returnRate = (r, key) => r && r[key + "Eligible"] ? r[key + "Return"] : null;
+const returnText = (r, key) => r && r[key + "Eligible"] === 0 ? "n/a" : pctRate(returnRate(r, key));
 const esc = (t) => String(t ?? "").replace(/[&<>"]/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" }[c]));
 const stat = (k, v, delta) =>
   '<div class="metric"><div class="metric-top"><div class="v">' + v + "</div>" +
   (delta || "") + '</div><div class="k">' + k + "</div></div>";
 
 function deltaHtml(curr, prev, prevDate, formatPrev, throughLabel) {
-  if (prev == null || prevDate == null) return "";
+  if (curr == null || prev == null || prevDate == null) return "";
   const shown = formatPrev ? formatPrev(prev) : fmt(prev);
   const title = throughLabel
     ? shown + " by " + throughLabel + " on " + prettyDate(prevDate)
@@ -403,8 +406,8 @@ function renderDay(day) {
     '<div class="metrics">' +
       stat("Returning devices", fmt(day.retention && day.retention.returningDevices), vs(day.retention && day.retention.returningDevices, prev && prev.retention && prev.retention.returningDevices)) +
       stat("New devices", fmt(day.retention && day.retention.newDevices), vs(day.retention && day.retention.newDevices, prev && prev.retention && prev.retention.newDevices)) +
-      stat("D1 return", pctRate(day.retention && day.retention.d1Return), vs(day.retention && day.retention.d1Return, prev && prev.retention && prev.retention.d1Return)) +
-      stat("D7 return", pctRate(day.retention && day.retention.d7Return), vs(day.retention && day.retention.d7Return, prev && prev.retention && prev.retention.d7Return)) +
+      stat("D1 return", returnText(day.retention, "d1"), vs(returnRate(day.retention, "d1"), returnRate(prev && prev.retention, "d1"))) +
+      stat("D7 return", returnText(day.retention, "d7"), vs(returnRate(day.retention, "d7"), returnRate(prev && prev.retention, "d7"))) +
     "</div>" +
     (day.emergencyOff ? '<div class="sw-banner">EMERGENCY OFF: overdrive was turned off mid-day. This board mixes rules; mismatches below are expected.</div>' : "") +
     '<div class="metrics">' +

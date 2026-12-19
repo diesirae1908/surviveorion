@@ -126,13 +126,23 @@ const box = { x: 10, y: 20, w: 100, h: 200 };
   const chips = resultChips({ kills: 17, maxMultiplier: 9, grazes: 9 });
   assert.deepEqual(
     chips.map((c) => c.label),
-    ["KILLS", "PEAK CHAIN", "GRAZES"],
+    ["KILLS", "MAX MULT", "GRAZES"],
   );
   assert.deepEqual(
     chips.map((c) => c.value),
     ["17", "×9.0", "9"],
   );
   assert.equal(resultChips({ kills: 0, maxMultiplier: 1 })[2].value, "0", "grazes default to 0");
+  // grazes raise the multiplier too, so a run with no kill can still peak above x1
+  assert.deepEqual(
+    resultChips({ kills: 0, maxMultiplier: 2.5, grazes: 6 }),
+    [
+      { label: "KILLS", value: "0" },
+      { label: "MAX MULT", value: "×2.5" },
+      { label: "GRAZES", value: "6" },
+    ],
+    "zero kills with a multiplier reads as a multiplier, not a kill chain",
+  );
   assert.equal(hotLine(0), null);
   assert.equal(hotLine(undefined), null);
   assert.equal(hotLine(1), "Ran hot 1 time");

@@ -2079,29 +2079,37 @@ export function adminStatsForDay(dateStr, { untilMs } = {}) {
   const newDevices = db
     .prepare(`SELECT COUNT(*) AS c FROM devices WHERE first_seen >= ? AND first_seen < ?`)
     .get(start, end).c;
-  const returningDevices = db
+  // Who was active on this day comes from the timestamped visits and runs (both
+  // feed upsertDevice), never from devices.last_seen: that column only holds the
+  // latest activity, so a later visit would erase the device from earlier days.
+  // One query over the day's rows answers returning, D1 and D7 together.
+  const d1 = ptDateBounds(shiftPtDate(date, -1));
+  const d7 = ptDateBounds(shiftPtDate(date, -7));
+  const active = db
     .prepare(
-      `SELECT COUNT(*) AS c FROM devices
-       WHERE last_seen >= ? AND last_seen < ? AND first_seen < ?`,
+      `SELECT COUNT(*) AS devices,
+              COALESCE(SUM(d.first_seen >= ? AND d.first_seen < ?), 0) AS d1,
+              COALESCE(SUM(d.first_seen >= ? AND d.first_seen < ?), 0) AS d7
+       FROM (
+         SELECT device_hash FROM visits
+         WHERE created_at >= ? AND created_at < ? AND device_hash IS NOT NULL
+         UNION
+         SELECT device_hash FROM runs
+         WHERE created_at >= ? AND created_at < ? AND device_hash IS NOT NULL
+       ) a
+       JOIN devices d ON d.device_hash = a.device_hash
+       WHERE d.first_seen < ?`,
     )
-    .get(start, end, start).c;
-
-  const cohortReturn = (offsetDays) => {
-    const cohortDate = shiftPtDate(date, offsetDays);
-    const bounds = ptDateBounds(cohortDate);
-    if (!bounds) return 0;
-    const cohort = db
+    .get(d1.start, d1.end, d7.start, d7.end, start, end, start, end, start);
+  const returningDevices = active.devices;
+  // Cohort size: devices first seen on that day. Zero means nobody could return,
+  // so the rate has no meaning (the admin page shows n/a, not 0%).
+  const cohortSize = (b) =>
+    db
       .prepare(`SELECT COUNT(*) AS c FROM devices WHERE first_seen >= ? AND first_seen < ?`)
-      .get(bounds.start, bounds.end).c;
-    if (!cohort) return 0;
-    const returned = db
-      .prepare(
-        `SELECT COUNT(*) AS c FROM devices
-         WHERE first_seen >= ? AND first_seen < ? AND last_seen >= ? AND last_seen < ?`,
-      )
-      .get(bounds.start, bounds.end, start, end).c;
-    return returned / cohort;
-  };
+      .get(b.start, b.end).c;
+  const d1Eligible = cohortSize(d1);
+  const d7Eligible = cohortSize(d7);
 
   const firstRunCount = db
     .prepare(
@@ -2143,8 +2151,10 @@ export function adminStatsForDay(dateStr, { untilMs } = {}) {
     retention: {
       returningDevices,
       newDevices,
-      d1Return: cohortReturn(-1),
-      d7Return: cohortReturn(-7),
+      d1Return: d1Eligible ? active.d1 / d1Eligible : 0,
+      d7Return: d7Eligible ? active.d7 / d7Eligible : 0,
+      d1Eligible,
+      d7Eligible,
     },
     runs: {
       total: n,

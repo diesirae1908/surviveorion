@@ -182,7 +182,7 @@ export function medalBarModel(score: number, t: MedalThresholds): MedalBarModel 
 export function resultChips(s: Pick<ResultViewStats, "kills" | "maxMultiplier" | "grazes">): Array<{ label: string; value: string }> {
   return [
     { label: "KILLS", value: String(s.kills) },
-    { label: "PEAK CHAIN", value: `×${s.maxMultiplier.toFixed(1)}` },
+    { label: "MAX MULT", value: `×${s.maxMultiplier.toFixed(1)}` },
     { label: "GRAZES", value: String(s.grazes ?? 0) },
   ];
 }

@@ -4,6 +4,8 @@
  * test-server-daily-history.mjs.
  * Run: node scripts/test-server-devices.mjs
  */
+import { readFileSync } from "node:fs";
+
 process.env.ORION_DB = ":memory:";
 
 const {
@@ -201,6 +203,81 @@ check(
 const empty = adminStatsForDay("2026-08-01");
 check("empty day still has retention keys at zero", empty.retention.returningDevices === 0 && empty.retention.newDevices === 0 && empty.retention.d1Return === 0 && empty.retention.d7Return === 0);
 check("empty day first/later medians are 0", empty.gameLength.firstRunMedian === 0 && empty.gameLength.laterRunMedian === 0);
+
+// --- historical days stay true after later visits ---
+// Cohort day 0 = 2026-10-10. Every lookup below runs after all visits are stored,
+// so devices.last_seen already points past the day being read.
+
+const hist = (n) => hashDeviceId(`bbbbbbbb-bbbb-4ccc-8ddd-${String(n).padStart(12, "0")}`);
+const dateOf = (offset) => new Date(Date.UTC(2026, 9, 10 + offset)).toISOString().slice(0, 10);
+const dayAt = (offset, ms = 12 * 3600 * 1000) => ptDateBounds(dateOf(offset)).start + ms;
+const seen = (n, at) => addVisit({ ipHash: `h${n}`, deviceHash: hist(n), at });
+const ran = (n, at) =>
+  insertRun(null, {
+    score: 1,
+    timeSurvived: 5,
+    kills: 0,
+    maxMultiplier: 1,
+    platform: "desktop",
+    deviceHash: hist(n),
+    runIndex: 0,
+    at,
+  });
+const retention = (offset, opts) => adminStatsForDay(dateOf(offset), opts).retention;
+
+// 1: visits on days 0, 1, 3, 7 and 8, twice on each, plus a run on day 7.
+for (const d of [0, 1, 3, 7, 8]) {
+  seen(1, dayAt(d));
+  seen(1, dayAt(d) + 3600 * 1000);
+}
+ran(1, dayAt(7) + 1);
+// 2: day 0 only.
+seen(2, dayAt(0));
+// 3: last ms of day 0, then the first ms of day 1 (midnight splits the days).
+seen(3, dayAt(1, 0) - 1);
+seen(3, dayAt(1, 0));
+// 4: visit on day 0, then only a run on day 7 (tab left open: no new visit beacon).
+seen(4, dayAt(0));
+ran(4, dayAt(7));
+
+const r0 = retention(0);
+check("day 0: four new devices, none returning", r0.newDevices === 4 && r0.returningDevices === 0, JSON.stringify(r0));
+const r1 = retention(1);
+check("day 1: D1 is 2/4 after later visits (devices 1 and 3)", r1.d1Return === 0.5 && r1.d1Eligible === 4, JSON.stringify(r1));
+check("day 1: duplicate visits count once", r1.returningDevices === 2, JSON.stringify(r1));
+const r3 = retention(3);
+check("day 3: one returning device, no cohort in either window", r3.returningDevices === 1 && r3.d1Eligible === 0 && r3.d7Eligible === 0, JSON.stringify(r3));
+const r7 = retention(7);
+check("day 7: D7 is 2/4 (1 by visit and run, 4 by run only)", r7.d7Return === 0.5 && r7.d7Eligible === 4 && r7.returningDevices === 2, JSON.stringify(r7));
+const r8 = retention(8);
+check("day 8: returning, but the day 0 cohort is outside both windows", r8.returningDevices === 1 && r8.d1Eligible === 0 && r8.d7Eligible === 0, JSON.stringify(r8));
+
+// The admin "same time" comparison cuts the day short with untilMs (exclusive).
+check("untilMs at midnight counts nobody yet", retention(1, { untilMs: dayAt(1, 0) }).returningDevices === 0);
+check("untilMs one ms later counts the midnight visit", retention(1, { untilMs: dayAt(1, 1) }).d1Return === 0.25);
+
+// Re-reading earlier days after yet another visit changes nothing.
+seen(1, dayAt(30));
+seen(2, dayAt(30));
+check(
+  "earlier days are unchanged by later visits",
+  [[0, r0], [1, r1], [3, r3], [7, r7], [8, r8]].every(([d, r]) => JSON.stringify(retention(d)) === JSON.stringify(r)),
+);
+
+// --- no eligible devices is not the same as zero returns ---
+
+seen(5, dayAt(40));
+const zero = retention(41);
+const none = retention(42);
+check("cohort that did not return: rate 0 with 1 eligible", zero.d1Return === 0 && zero.d1Eligible === 1, JSON.stringify(zero));
+check("no cohort: rate 0 with 0 eligible", none.d1Return === 0 && none.d1Eligible === 0, JSON.stringify(none));
+
+const adminHtml = readFileSync(new URL("../server/admin.html", import.meta.url), "utf8");
+const helpers = ["pctRate", "returnRate", "returnText"].map((n) => adminHtml.match(new RegExp(`^const ${n} = .*$`, "m"))[0]);
+const { returnRate, returnText } = new Function(`${helpers.join("\n")}\nreturn { returnRate, returnText };`)();
+check("admin shows 0% when eligible devices did not return", returnText(zero, "d1") === "0%" && returnRate(zero, "d1") === 0);
+check("admin shows n/a, and has no rate to compare, without eligible devices", returnText(none, "d1") === "n/a" && returnRate(none, "d1") === null);
+check("admin shows a dash when retention is missing", returnText(undefined, "d1") === "-");
 
 // --- idempotent additive schema (safe to re-run at boot on prod SQLite) ---
 

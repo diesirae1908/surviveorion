@@ -4,6 +4,15 @@ Newest first. Every substantive change gets a dated entry here (what changed,
 why, commit hash, follow-ups), committed together with the work. See
 `AGENTS.md` -> "Recording your work".
 
+## 2026-12-18 PT: Admin device retention for past days, result chip label
+
+- Why: `/admin` read "active on day X" from `devices.last_seen`, which only keeps the latest activity. Every later visit erased a device from earlier days, so past D1, D7 and returning counts shrank over time. The result screen also labelled the score multiplier `PEAK CHAIN`, which reads as a kill chain (a zero-kill run can still raise it through grazes).
+- What (`server/db.mjs`): `adminStatsForDay()` now takes the day's active devices from timestamped `visits` and `runs` (the two writers of `devices`), deduplicated and joined to `devices.first_seen`, in one query. Same Pacific day windows, no schema change, nothing new collected. `retention` gains `d1Eligible` and `d7Eligible` (cohort sizes); existing fields keep their names and types.
+- What (`server/admin.html`): D1 / D7 show `n/a` when no device was first seen on the cohort day, and `0%` only when eligible devices did not return. No delta is drawn when either side has no value.
+- What (`src/resultView.ts`): chip label is now `MAX MULT` (`PEAK MULTIPLIER` is too wide for a third of a phone screen). Score math untouched.
+- Tests: `scripts/test-server-devices.mjs` (days 0, 1, 3, 7, 8, duplicates, midnight, run-only activity, earlier days re-read after later visits, n/a vs 0%) and `scripts/test-result-view.ts` (zero kills with a multiplier).
+- Note: returning, D1 and D7 for past days on `/admin` can read higher than before. That is the correction, not growth. Commit: see `git log`.
+
 ## 2026-12-06 PT: Slice 5 iOS 1.2 web-shell edge-case fixes
 
 - Why: Fix 4 iOS 1.2 WKWebView shell traps ahead of MacBook release and switch flips without touching `server/flags-registry.json` or allowing any Stripe leak into the app binary.
