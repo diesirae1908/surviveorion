@@ -267,6 +267,11 @@ export class Api {
     return !!this.token && !!this.user;
   }
 
+  /** A session is held, also while its profile has not loaded (`signedIn` is still false then). */
+  get holdsSession(): boolean {
+    return !!this.token;
+  }
+
   /** Gold Patrol IAP or admin/CREW: Daily launch stays open after the free cap. */
   get goldPatrolUnlimited(): boolean {
     return this.premiumActive || this.tier === "premium" || this.tier === "admin";

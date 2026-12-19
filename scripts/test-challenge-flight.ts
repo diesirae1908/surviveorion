@@ -167,7 +167,7 @@ const ROOT = path.resolve(new URL(".", import.meta.url).pathname, "..");
 const main = await transformWithOxc(fs.readFileSync(path.join(ROOT, "src/main.ts"), "utf8"), "main.ts");
 const LIFTED = [
   "archivePatrolDate", "isArchiveRun", "currentPatrolDateStr", "datedBoard", "rivalsOn", "readCombinedDaily",
-  "comparesWithToday", "refreshResultBoard", "showGameOverUi", "currentPilot", "pilotStillOn", "renderRankResult", "submitRun", "shareCurrent", "startRun", "showMenu",
+  "comparesWithToday", "refreshResultBoard", "showGameOverUi", "currentPilot", "launchPilot", "flightPilot", "ownsDay", "pilotStillOn", "renderRankResult", "submitRun", "shareCurrent", "startRun", "showMenu",
   "challengeParams", "challengeAllowed", "challengeViewer", "ownsChallenge", "activeChallengeTarget", "runChallengeOpponent",
   "fireChallengeEvent", "readChallenge", "loadChallengeTarget", "repaintChallenge", "refreshChallengeTarget", "recheckChallengeViewer",
   "currentChallengeBanner", "challengeResultFor", "currentChallengeMint", "prefetchChallengeMint", "challengeShareExtras", "challengeSendBackCode", "noteChallengeShared",

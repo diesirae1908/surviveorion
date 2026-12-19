@@ -4,6 +4,26 @@ Newest first. Every substantive change gets a dated entry here (what changed,
 why, commit hash, follow-ups), committed together with the work. See
 `AGENTS.md` -> "Recording your work".
 
+## 2026-12-19 PT | A flight belongs to the pilot who launched it
+
+Follow-up to `88405c0`. The pilot was read when the result opened, not at launch. An independent probe got six wrong results in ten cases: after a native account change the run was filed for the next pilot, after an expiry a name form could file it under a new guest, and a sign-in in another tab had its day's attempts and best changed by this tab's run.
+
+Launch now remembers who is signed in, in memory only. Nobody else can file that run, whether the account changes before death or between death and the result. The result uses the existing "Switch pilot" and "Sign back in" prompts, for short, archive and Classic runs too. The same account signed in again, or renamed, just files. If a new session's profile is still loading, the page waits for it.
+
+The local day record is shared by all tabs. A run changes it only while it belongs to its own pilot: launch count, refund, best, late rank and Retry. Otherwise the result shows what the pilot had at launch. The share card and the native result name the pilot who launched.
+
+Guest launches are as before: save a name, sign in from the result, or sign in mid-flight.
+
+Checks: 24 new cases per layout in `test:result-board`, with real launches and a local server, and one in `test:native-practice`. On the old source 32 of the 48 fail, and the 16 that pass cover behaviour to keep. Four test files now also lift the new functions. One existing check changed: `test:first-flight` pins the source line that spends an attempt, which now also has the owner check.
+
+Known limits:
+- If the session changes before its profile ever loaded, the run cannot be saved, because nothing proves who flew it.
+- A launch while another tab's pilot holds the day record is not counted on this device. The server still applies the cap. The share card then has no attempt number, and the medal uses this run alone.
+- The lobby still reads that shared record, so a tab left open shows and shares the other pilot's day until it refreshes the account.
+- A guest flying on a record left by a signed-out pilot still shares that pilot's local count and best.
+
+No server, storage, switch, scoring or copy change. Local SQLite and synthetic pilots only. Phone and browser checks remain pending. See git log for the commit.
+
 ## 2026-12-19 PT | A Daily is never filed twice across a server rollout, rollback or restore
 
 Follow-up to `a661f05`. A new probe mode (`--handover`) found six double charges and two wrong messages over both result layouts:

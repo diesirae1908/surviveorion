@@ -148,6 +148,7 @@ import {
   FIRST_FLIGHT_SECONDS,
   formatKeyCode,
   type BooleanSetting,
+  type DailyAttempts,
   type DailyDayLog,
   type DailyOwner,
   type KeyBindings,
@@ -961,6 +962,10 @@ let activeRunTokenSeq = 0;
  * Retry. In memory only; each launch gets a new object, so an older run still saving keeps its own.
  */
 let activeFlight: {
+  /** Who was signed in at launch, null for a guest. Read through `flightPilot`. No other account may file it. */
+  launchedBy?: RunPilot | null;
+  /** The launch day's local record just after this attempt. Unset when no attempt was taken from it. */
+  day?: DailyAttempts;
   /** Who sent it first. No other account may file it. */
   pilot?: RunPilot | null;
   /**
@@ -1085,7 +1090,7 @@ interface FinishedRun {
   dayOwner: DailyOwner;
   dayBest: number;
   share: RunShare | null;
-  /** Set at submission. Null for a guest who has not saved yet. */
+  /** Who launched it, or who filed it when a guest did. Null for a guest who has not saved yet. */
   pilot: RunPilot | null;
   /** Put this result back after PILOT LOGIN replaced it. Display only: records and sends nothing. */
   repaint: () => void;
@@ -2263,11 +2268,15 @@ function startRun(): void {
   // Read the clock once: everything below, the result and the submit use this date,
   // so a run that lasts past midnight stays on the patrol it was launched on.
   runPatrolDate = currentPatrolDateStr();
+  activeFlight = { launchedBy: launchPilot() };
   // an attempt is spent the moment a ranked daily run starts (quitting mid-run
   // counts); preview and unranked practice runs never spend attempts
-  if (DAILY_ONLY && runIsDaily && !PREVIEW_ACTIVE && !isArchiveRun() && !runIsUnranked) useDailyAttempt(runPatrolDate);
+  if (DAILY_ONLY && runIsDaily && !PREVIEW_ACTIVE && !isArchiveRun() && !runIsUnranked) {
+    // another tab may have signed a different pilot in: their count is not this flight's to spend
+    activeFlight.day = loadDailyDay(runPatrolDate);
+    activeFlight.day = ownsDay(activeFlight.day) ? useDailyAttempt(runPatrolDate) : undefined;
+  }
   runRefunded = false;
-  activeFlight = {};
   activeRunToken = null;
   const tokenSeq = ++activeRunTokenSeq;
   if (!runIsTraining && !runIsFirstFlight && !runIsUnranked && !PREVIEW_ACTIVE && api.online) {
@@ -2417,7 +2426,7 @@ function rivalsOn(patrolDate: string, score: number): GoalBoardEntry[] {
   // identify the nearest rival when the run is below every visible score.
   const rows = cachedCombinedDaily?.entries;
   if (rows && rows.length >= BOARD_MAX_ROWS && rows.every((e) => e.score > score)) return [];
-  const own = api.user?.callsign;
+  const own = (flightPilot() ?? api.user)?.callsign;
   return goalRivals(cachedCombinedDaily, patrolDate, own ? sanitizeCallsignForDisplay(own) : null);
 }
 
@@ -2451,7 +2460,8 @@ async function refreshResultBoard(
   goal: { thresholds: import("./medals").MedalThresholds; bestToday: number } | null,
 ): Promise<void> {
   if (!comparesWithToday(run)) return;
-  const guest = !api.signedIn;
+  const signedIn = api.signedIn;
+  const guest = !signedIn && !run.pilot;
   if (!goal && !guest) return;
   const viewer = api.signIn;
   const pilot = api.user?.callsign;
@@ -2460,7 +2470,7 @@ async function refreshResultBoard(
   } catch {
     return;
   }
-  if (finishedRun !== run || api.signIn !== viewer || !api.signedIn !== guest || api.user?.callsign !== pilot) return;
+  if (finishedRun !== run || api.signIn !== viewer || api.signedIn !== signedIn || api.user?.callsign !== pilot) return;
   if (cachedCombinedDaily?.date !== run.day || patrolDateStr() !== run.day) return;
   const board = rivalsOn(run.day, run.score);
   if (goal) ui.setGameOverGoalLine(goalLine(run.score, goal.thresholds, board, goal.bestToday));
@@ -2616,7 +2626,12 @@ function onGameOver(): void {
   // touches the run count or personal bests.
   const recordLocal = shouldRecordLocalBest(world.rules, PREVIEW_ACTIVE) && !runIsUnranked;
   // Same for an archive run: it spent nothing, so today's count stays put.
-  if (runRefunded && recordLocal && !isArchiveRun()) refundDailyAttempt(runPatrolDate);
+  // Nor a record another account has taken over: the attempt is no longer in it.
+  const spentOn = activeFlight.day;
+  if (runRefunded && recordLocal && !isArchiveRun() && spentOn) {
+    const day = loadDailyDay(runPatrolDate);
+    if (ownsDay(day) && (!spentOn.owner || sameDailyOwner(spentOn, day))) refundDailyAttempt(runPatrolDate);
+  }
   if (recordLocal) bumpRunCount(); // new-pilot grace fades out with completed runs
   prevBestScore = bestScore;
   lastRunWasBest = recordLocal && world.score > bestScore;
@@ -2635,6 +2650,7 @@ function onGameOver(): void {
 async function emitNativePlayGameOver(medal: string | null): Promise<void> {
   // read before any await: a practice run must never carry the last ranked run's share
   const unranked = runIsUnranked;
+  const callsign = (flightPilot() ?? api.user)?.callsign || null;
   if (lastClipReady) {
     await lastClipReady.catch(() => {});
     lastClipReady = null;
@@ -2665,7 +2681,7 @@ async function emitNativePlayGameOver(medal: string | null): Promise<void> {
       mutatorNames: lastRunShare.mutatorNames,
       medal: lastRunShare.medal,
       preview: lastRunShare.preview,
-      callsign: api.user?.callsign || undefined,
+      callsign: callsign ?? undefined,
     };
     shareText = buildShareText(stats);
     try {
@@ -2693,7 +2709,7 @@ async function emitNativePlayGameOver(medal: string | null): Promise<void> {
     medal,
     sharePngBase64,
     shareText,
-    callsign: api.user?.callsign ?? null,
+    callsign,
     clipBase64,
     clipBasename: lastClipBasename,
     clipSidecar: lastClipSidecar ? JSON.stringify(lastClipSidecar) : null,
@@ -2728,23 +2744,29 @@ function showGameOverUi(): void {
   // best-of-day entry, medal record, or daily board submission. An archive run
   // files on its own date's board and never touches today's entry either.
   const countsToday = cappedDaily && !PREVIEW_ACTIVE && !runIsUnranked && !runRefunded && !archive;
-  const runAttempt = Math.max(1, loadDailyDay(runPatrolDate).used);
+  // Another account may have taken the local record over since launch, here or in another tab.
+  // The result then shows what the pilot had at launch and leaves that record alone.
+  const stored = loadDailyDay(runPatrolDate);
+  const ownDay = ownsDay(stored);
+  let day: DailyAttempts = ownDay ? stored : (activeFlight.day ?? { date: runPatrolDate, used: 0, best: null });
+  const runAttempt = Math.max(1, day.used);
   let runShare: RunShare | null = null;
   let dailyMedal: { tier: import("./medals").MedalTier | null; hint: string | null } | undefined;
   let resultThresholds: import("./medals").MedalThresholds | undefined;
   /** Set when the goal line names a pilot to chase, so a fresh board can change it. */
   let boardGoal: Parameters<typeof refreshResultBoard>[1] = null;
   // best-of-day before this run lands, for the review prompt's "first medal / upgrade" test
-  const dayBestBefore = cappedDaily && !PREVIEW_ACTIVE && !runIsUnranked && !archive ? (loadDailyDay(runPatrolDate).best?.score ?? 0) : 0;
+  const dayBestBefore = cappedDaily && !PREVIEW_ACTIVE && !runIsUnranked && !archive ? (day.best?.score ?? 0) : 0;
   if (cappedDaily && !runRefunded && !runIsUnranked) {
     if (countsToday) {
       // remember the run for the share card (rank arrives with the submit)
-      recordDailyResult({
-        score: Math.floor(world.score),
-        time: world.time,
-        maxMultiplier: world.maxMultiplier,
-        rank: null,
-      }, runPatrolDate);
+      const result = { score: Math.floor(world.score), time: world.time, maxMultiplier: world.maxMultiplier, rank: null };
+      if (ownDay) {
+        recordDailyResult(result, runPatrolDate);
+        day = loadDailyDay(runPatrolDate);
+      } else if (!day.best || result.score >= day.best.score) {
+        day = { ...day, best: { ...result, attempt: runAttempt } };
+      }
     }
     // best-of-day medal (score): the real day's running best, or (preview,
     // archive) this run's own score against that patrol's thresholds.
@@ -2752,7 +2774,7 @@ function showGameOverUi(): void {
       const thresholds = medalThresholdsFor(mutatorsToday, runPatrolDate, PREVIEW_FLAGS);
       resultThresholds = thresholds;
       const scoreNow = Math.floor(world.score);
-      const bestScoreToday = PREVIEW_ACTIVE || archive ? scoreNow : (loadDailyDay(runPatrolDate).best?.score ?? 0);
+      const bestScoreToday = PREVIEW_ACTIVE || archive ? scoreNow : (day.best?.score ?? 0);
       const medalTier = medalForScore(bestScoreToday, thresholds);
       dailyMedal = {
         tier: medalTier,
@@ -2769,7 +2791,8 @@ function showGameOverUi(): void {
       time: world.time,
       maxMultiplier: world.maxMultiplier,
       rank: null,
-      attempt: archive ? null : PREVIEW_ACTIVE ? 1 : loadDailyDay(runPatrolDate).used,
+      // no number when the attempt was never counted here
+      attempt: archive ? null : PREVIEW_ACTIVE ? 1 : ownDay ? day.used : day.used || null,
       mutatorNames: mutatorsToday.length > 0 ? mutatorsToday.map((m) => m.name) : undefined,
       medal: dailyMedal?.tier,
       preview: PREVIEW_ACTIVE,
@@ -2787,10 +2810,10 @@ function showGameOverUi(): void {
     time: world.time,
     maxMultiplier: world.maxMultiplier,
     attempt: runAttempt,
-    dayOwner: countsToday ? loadDailyDay(runPatrolDate) : {},
-    dayBest: countsToday ? (loadDailyDay(runPatrolDate).best?.score ?? 0) : 0,
+    dayOwner: countsToday ? day : {},
+    dayBest: countsToday ? (day.best?.score ?? 0) : 0,
     share: runShare,
-    pilot: null,
+    pilot: flightPilot(),
     repaint: () => {
       ui.showGameOver(resultStats());
       if (challengeResult && ownsChallenge()) ui.hideChallengeResult(true);
@@ -2803,7 +2826,7 @@ function showGameOverUi(): void {
   const resultFlags = clientFlagsSnapshot(PREVIEW_FLAGS).result;
   // ui.challenge: win/lose line against the launch opponent (null when off, preview, archive, unranked or refunded)
   const challengeEligible = cappedDaily && !runRefunded && !runIsUnranked && !closed;
-  const challengeResult = challengeEligible ? challengeResultFor(finished.score, !api.signedIn) : null;
+  const challengeResult = challengeEligible ? challengeResultFor(finished.score, !api.signedIn && !finished.pilot) : null;
   const hideOpponent = !!challengeResult && ownsChallenge();
   if (challengeResult && runChallengeTarget && !hideOpponent) fireChallengeEvent(runChallengeTarget.code, challengeResult.outcome);
   if (challengeEligible) refreshChallengeTarget();
@@ -2861,7 +2884,7 @@ function showGameOverUi(): void {
       offerAvailable: IS_NATIVE_PLAY || goldOfferAvailable(),
       cappedDaily,
       isArchive: archive,
-      dailyAttemptsUsed: (archive ? loadDailyAttempts() : loadDailyDay(runPatrolDate)).used,
+      dailyAttemptsUsed: (archive ? loadDailyAttempts() : day).used,
     }),
     showAnalyticsLink: (IS_NATIVE_PLAY || isShellHost()) && gold,
   });
@@ -2905,7 +2928,30 @@ function currentPilot(): RunPilot | null {
   return { signIn: api.signIn, joinedAt: api.joinedAt, callsign: api.user.callsign, country: api.user.country, guest: api.isGuest };
 }
 
-/** The account that submitted this run is the one signed in now. An unconfirmed account is not. */
+/** Who a launch belongs to: the pilot signed in, unnamed while the profile of a held session loads, or null for a guest. */
+function launchPilot(): RunPilot | null {
+  return currentPilot() ?? (api.holdsSession ? { signIn: api.signIn, joinedAt: null, callsign: "", country: "", guest: false } : null);
+}
+
+/** Who a flight belongs to, null for a guest. The launch session's profile may load, or be renamed, mid-flight. */
+function flightPilot(flight = activeFlight): RunPilot | null {
+  if (flight.launchedBy?.signIn === api.signIn) flight.launchedBy = currentPilot() ?? flight.launchedBy;
+  return flight.pilot ?? flight.launchedBy ?? null;
+}
+
+/**
+ * Whether a local day record is this flight's to change. All tabs share one record, and any
+ * sign-in can give it to another account. A guest's flight follows whoever signs in on this page.
+ */
+function ownsDay(day: DailyOwner, flight = activeFlight): boolean {
+  if (!day.owner) return true;
+  const launched = flightPilot(flight);
+  const pilot = launched ?? currentPilot();
+  if (pilot?.callsign && sameDailyOwner(day, { owner: pilot.callsign.trim().toLowerCase(), ownerSince: pilot.joinedAt ?? undefined })) return true;
+  return !launched?.callsign && !!flight.day && sameDailyOwner(day, flight.day);
+}
+
+/** The account this run belongs to is the one signed in now. An unconfirmed account is not. */
 function pilotStillOn(run: FinishedRun): boolean {
   const p = run.pilot;
   if (!p || p.signIn === api.signIn) return true;
@@ -3039,13 +3085,14 @@ function submitRun(finished: FinishedRun): void {
    */
   const syncDayRecord = (): void => {
     if (!finished.countsToday || finished !== latestDailyResult || finished.day !== patrolDateStr()) return;
+    if (!ownsDay(loadDailyAttempts(), flight)) return; // another tab's pilot has it
     // Only a returning pilot has a confirmed attempt to restore. A first guest save has none.
     if (finished.pilot?.joinedAt != null) restoreSpentAttempt(finished.day, finished.pilot.joinedAt, finished.attempt);
     const local = loadDailyAttempts();
     finished.dayOwner = local;
     finished.dayBest = local.best?.score ?? 0;
   };
-  let pilot = (finished.pilot = flight.pilot ?? currentPilot());
+  let pilot = (finished.pilot = flightPilot(flight) ?? currentPilot());
   const promptGuest = (): void => {
     if (api.online) void api.logRun(run).catch(() => {}); // analytics only, fire-and-forget
     // past midnight a guest can only be filed with launch proof and the switch on: without
@@ -3149,7 +3196,8 @@ function submitRun(finished: FinishedRun): void {
     // a redraw waits for a request already out, whoever is signed in now: it sends nothing
     if (!flight.pending) {
       if (flight.closed) return sayClosed();
-      if (!pilotStillOn(finished)) return askForPilot();
+      // a session that replaced the launch one may be the same pilot's: wait for its profile
+      if (!pilotStillOn(finished)) return api.holdsSession && api.joinedAt === null ? afterSignIn() : askForPilot();
       if (pilot && pilot.signIn !== api.signIn) {
         syncDayRecord();
         if (isShellHost()) exportNativeSession();
@@ -3251,12 +3299,12 @@ function submitRun(finished: FinishedRun): void {
     if (finishedRun === finished && api.joinedAt === null) await api.refreshAccount();
     if (finishedRun !== finished || sent) return;
     if (!document.getElementById("rank-line")) finished.repaint(); // PILOT LOGIN took the screen
-    if (api.joinedAt === null) return askAgain(`${unsaved()} Couldn't check which pilot is signed in.`, afterSignIn);
+    if (api.joinedAt === null && api.holdsSession) return askAgain(`${unsaved()} Couldn't check which pilot is signed in.`, afterSignIn);
     if (!pilotStillOn(finished)) return askForPilot();
     ui.showGameOverScoring();
     trySubmit();
   };
-  if (api.signedIn || flight.pilot) void trySubmit();
+  if (pilot) void trySubmit();
   else promptGuest();
 }
 
@@ -3762,6 +3810,7 @@ async function bootShellHost(): Promise<void> {
     // a late expiry notice does not answer a sign-in still open; shellSettingsClosed ends that one
     const pending = signedIn ? pendingNativeAuth : null;
     if (signedIn) pendingNativeAuth = null;
+    flightPilot(); // keep what is known of the launch pilot before this session goes
     void api.adoptStoredSession().then(() => {
       applyCreatorAccess(api.clipInbox);
       if (signedIn && !shellSignedOutPosted && pending && pending.state === state) pending.done();

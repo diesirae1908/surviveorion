@@ -49,6 +49,7 @@ const main = await transformWithOxc(mainSrc, "main.ts");
 const LIFTED = [
   "todayFairness", "rankedDailyCap", "unlimitedDailyRuns", "unrankedDailyUnlocked", "dailyLaunchBlocked",
   "isArchiveRun", "archivePatrolDate", "currentPatrolDateStr", "beginLaunch", "doLaunch", "startRun", "emitNativePlayGameOver",
+  "currentPilot", "launchPilot", "flightPilot", "ownsDay",
 ];
 const js = LIFTED.map((name) => {
   const fn = main.code.match(new RegExp(`^(?:async )?function ${name}\\([\\s\\S]*?^}`, "m"));
@@ -189,6 +190,14 @@ check("a ranked native result carries its share", p.results[0]?.shareText === "R
 p = page({ runIsDaily: true, runIsUnranked: true, lastRunShare: share });
 await p.call.emitNativePlayGameOver(null);
 check("practice after a ranked run never carries that run's share", p.results[0]?.shareText === null && p.results[0].sharePngBase64 === null && p.results[0].unranked === true, p.results);
+const named: any[] = [];
+p = page({ pendingDaily: true, lastRunShare: share, buildShareText: (s: any) => (named.push(s.callsign), "RANKED SHARE") });
+Object.assign(p.env.api, { signIn: {}, joinedAt: 1 });
+p.call.startRun();
+p.env.lastRunShare = share;
+Object.assign(p.env.api, { signIn: {}, joinedAt: 2, user: { callsign: "Next" } });
+await p.call.emitNativePlayGameOver("gold");
+check("a native result and its share name the pilot who launched, not the one signed in since", p.results[0]?.callsign === "Ace" && named[0] === "Ace", [p.results, named]);
 
 // --- Swift source wiring (no iOS SDK here: these pin the parts that cannot run) ---
 const home = read("ios/App/App/HomeView.swift");
