@@ -4,7 +4,7 @@
  * Runs the real launch, start and native result functions lifted from main.ts over the
  * real save.ts, flags.ts and native.ts, then checks that the Swift rules behind Home
  * (DailyFairness.swift) give the same answer as main.ts for every switch state.
- * Without swiftc (Linux) the Swift half is skipped and says so.
+ * Without swiftc the Swift half is skipped and says so. Keep the compile Foundation-only.
  * Run: npx tsx scripts/test-native-practice.ts
  */
 import { spawnSync } from "node:child_process";
@@ -228,7 +228,6 @@ if (spawnSync("swiftc", ["--version"]).status !== 0) {
     const app = (f: string): string => path.join(ROOT, "ios/App/App", f);
     const built = spawnSync("swiftc", ["-swift-version", "5", "-parse-as-library", "-o", bin,
       ...["DailyFairness", "MutatorCatalog", "PatrolDate", "PreferencesStore"].map((f) => app(`${f}.swift`)),
-      path.join(ROOT, "ios/App/App/APIClient.swift"), path.join(ROOT, "ios/App/App/KeychainStore.swift"),
       path.join(ROOT, "scripts/test-daily-fairness.swift")], { encoding: "utf8" });
     check("swift rules compile", built.status === 0, built.stderr);
     const run = spawnSync(bin, { input: JSON.stringify(cases), encoding: "utf8" });

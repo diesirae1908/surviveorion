@@ -17,6 +17,7 @@ why, commit hash, follow-ups), committed together with the work. See
 
 ## 2026-12-19 PT | iPhone Home offers unranked practice after the ranked cap
 
+- The parity test compiles only its Foundation dependencies. Compiling the unrelated Keychain and API clients would require Apple Security on Linux runners with Swift installed.
 - Why: with `daily.fairness` on, native Home (the SwiftUI screen used when the web shell is off) locked Free pilots out after 3 runs and let Gold tap a ranked launch the game then refused. The website already offers unranked practice there.
 - What (new `ios/App/App/DailyFairness.swift`, `AppModel.swift`, `HomeView.swift`, `CalendarView.swift`): Home reads the `daily.fairness` rows from the `/api/config` answer it already fetches. At the cap, when `unrankedAfterCap` is on, Free and Gold see "Fly Unranked" with "Practice today's patrol. Not ranked."; today's calendar tile does the same. The offer is checked again at the tap, so a tap drawn before midnight launches nothing.
 - What (`src/native.ts`, `src/main.ts`, `WebPlay.swift`): Home opens the page with `&unranked=1`. It is only a request: when practice is not unlocked the page returns to Home and never flies ranked instead.
