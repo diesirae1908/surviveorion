@@ -764,6 +764,7 @@ function holdLaunch(): HeldLaunch {
     },
   };
   launchCheck = held;
+  pendingNativeAuth = null; // launching leaves a sign-in whose account is still loading
   return held;
 }
 
@@ -1637,6 +1638,8 @@ const community = new CommunityUi(
     void recheckChallengeViewer();
     if (isShellHost() && api.user) shellSignedOutPosted = false;
     if (isShellHost()) exportNativeSession();
+    // a reply that comes after its screen was left opens nothing, but the lobby must show the pilot it brought
+    if (state !== "launching" && ui.lobbyInFront()) showMenu();
   },
 );
 
@@ -1717,8 +1720,12 @@ function showMenu(): void {
     prefetchChallengeMint();
     // a late answer can repaint the lobby under a launch still being checked: that is not leaving it
     const waiting = launchCheck?.inLobby && launchCheck.screen === ui.frontScreen() ? launchCheck : null;
+    // nor is it leaving a native sign-in asked for from this lobby
+    const base = ui.baseScreen();
+    const auth = base?.classList.contains("daily-lobby") && pendingNativeAuth?.screen === base ? pendingNativeAuth : null;
     ui.showDailyLobby(dailyLobbyInfo(), api.signIn);
     if (waiting) waiting.screen = ui.frontScreen();
+    if (auth) auth.screen = ui.baseScreen();
     fillDailyBoard();
     fillLobbyWeek();
     maybeShowPatrolComplete(false);
@@ -3634,6 +3641,9 @@ function submitRun(finished: FinishedRun): void {
     if (finishedRun !== finished) return;
     const flownBy = sanitizeCallsignForDisplay(pilot?.callsign ?? "");
     const other = api.signedIn && !pilotStillOn(finished);
+    const asked = api.signIn;
+    // a sign-in left with Back can still complete under this prompt: use it before asking for another
+    const signInAgain = (): void => void (api.signedIn && api.signIn !== asked ? afterSignIn() : signBackIn());
     if (!pilot || pilot.joinedAt === null) {
       ui.showGameOverSignIn(`${unsaved()} Your session ended and we couldn't confirm which account flew this run.`, null);
     } else if (other && api.joinedAt === null) {
@@ -3644,12 +3654,12 @@ function submitRun(finished: FinishedRun): void {
         now === flownBy
           ? `${unsaved()} You are signed in to a different ${now} account from the one that flew this run.`
           : `${unsaved()} ${flownBy} flew this run and you are signed in as ${now}.`,
-        { label: "Switch pilot", onClick: () => void signBackIn() },
+        { label: "Switch pilot", onClick: signInAgain },
       );
     } else {
       ui.showGameOverSignIn(`${unsaved()} Your session ended. Sign back in as ${flownBy} to save this run.`, {
         label: "Sign back in",
-        onClick: () => void signBackIn(),
+        onClick: signInAgain,
       });
     }
   };
@@ -3671,7 +3681,7 @@ function submitRun(finished: FinishedRun): void {
         if (!sent && api.signIn === reopened && api.signedIn && isShellHost()) exportNativeSession();
         return;
       } catch (e) {
-        if (finishedRun !== finished) return;
+        if (finishedRun !== finished || state !== "gameover" || launchCheck) return; // flying again by now
         if (!(e instanceof ApiError) || e.status !== 409) {
           return askAgain(`${unsaved()} Couldn't reach the leaderboard.`, signBackIn);
         }
@@ -4177,12 +4187,18 @@ let webAudioNeedsArm = false;
 let webAudioArmed = false;
 /** Raw challenge code parsed from arrival URL before api.init resolves fresh flags. */
 const arrivalChallengeCode = parseChallengePath(location.pathname, location.search);
-/** A native sign-in the web asked for (showAuth in the shell): run its follow-up once, on the same screen. */
-let pendingNativeAuth: { done: () => void; state: AppState } | null = null;
+/**
+ * A native sign-in the web asked for (showAuth in the shell): run its follow-up once, on the same screen
+ * (a repaint by the page itself moves `screen` along). `answered`: signed in, the account is loading.
+ */
+let pendingNativeAuth: { done: () => void; state: AppState; screen: Element | null; answered: boolean } | null = null;
 
 /** Repaint the lobby after a native change (tier, session) when nothing else is on screen. */
 function shellRepaint(): void {
-  if (shellState.on && state === "menu") showMenu();
+  if (!shellState.on || state !== "menu") return;
+  const auth = pendingNativeAuth?.screen === ui.baseScreen() ? pendingNativeAuth : null;
+  showMenu();
+  if (auth) auth.screen = ui.baseScreen();
 }
 
 /**
@@ -4199,7 +4215,7 @@ async function bootShellHost(): Promise<void> {
   };
   community.nativeAccountRoute = (section, onDone) => {
     if (!shellState.on) return false;
-    pendingNativeAuth = onDone ? { done: onDone, state } : null;
+    pendingNativeAuth = onDone ? { done: onDone, state, screen: ui.baseScreen(), answered: false } : null;
     postShell({ type: "openSettings", section });
     return true;
   };
@@ -4215,16 +4231,21 @@ async function bootShellHost(): Promise<void> {
     if (signedIn === null) return;
     if (signedIn) shellSignedOutPosted = false;
     // a late expiry notice does not answer a sign-in still open; shellSettingsClosed ends that one
-    const pending = signedIn ? pendingNativeAuth : null;
-    if (signedIn) pendingNativeAuth = null;
+    const pending = signedIn && !pendingNativeAuth?.answered ? pendingNativeAuth : null;
+    if (pending) pending.answered = true;
     void api.adoptStoredSession().then(() => {
       applyCreatorAccess(api.clipInbox);
-      if (signedIn && !shellSignedOutPosted && pending && pending.state === state) pending.done();
-      else shellRepaint();
+      if (!pending) return shellRepaint();
+      // Settings has closed by now: the pilot may have gone to another screen or launched meanwhile
+      const here = pendingNativeAuth === pending && pending.state === state && pending.screen === ui.baseScreen();
+      if (pendingNativeAuth === pending) pendingNativeAuth = null;
+      if (!here) refreshLobby();
+      else if (shellSignedOutPosted) shellRepaint();
+      else pending.done();
     });
   });
   window.addEventListener("shellSettingsClosed", () => {
-    pendingNativeAuth = null;
+    if (!pendingNativeAuth?.answered) pendingNativeAuth = null;
   });
   try {
     if (shellForceRequested(location.search)) {

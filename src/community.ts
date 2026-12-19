@@ -120,8 +120,21 @@ export class CommunityUi {
 
   /** Route back through history when our sentinel is pushed (keeps it balanced). */
   private goBack(): void {
-    if (this.navDepth > 0) history.back();
-    else this.backAction?.();
+    if (this.navDepth > 0) {
+      this.leaving = this.currentScreen;
+      history.back();
+    } else this.backAction?.();
+  }
+
+  /** The screen Back was pressed on: the browser runs its back action a moment later. */
+  private leaving: HTMLElement | null = null;
+
+  /**
+   * Whether the screen `part` was built for is still up. A late reply may open the next screen only
+   * then: the pilot may have gone back, elsewhere or into a flight, or opened the same screen again.
+   */
+  private stillUp(part: HTMLElement): boolean {
+    return this.root.contains(part) && this.leaving !== this.currentScreen;
   }
 
   /** Platform dropdown (Desktop / Phone / Phone tilt) — each ranks separately. */
@@ -365,7 +378,7 @@ export class CommunityUi {
             if (mode === "login") await this.api.login(callsign.value, password.value);
             else await this.api.register(callsign.value, password.value, country?.value ?? "");
             this.onAuthChange();
-            onDone();
+            if (this.stillUp(error)) onDone();
           });
         }),
       );
@@ -405,7 +418,7 @@ export class CommunityUi {
         void this.guard(error, async () => {
           await this.api.updateProfile({ password: password.value });
           this.onAuthChange();
-          onDone();
+          if (this.stillUp(error)) onDone();
         });
       }),
     );
@@ -452,6 +465,7 @@ export class CommunityUi {
         void this.guard(error, async () => {
           const isNew = await this.api.googleSignIn(resp.credential, guessCountry());
           this.onAuthChange();
+          if (!this.stillUp(error)) return;
           // Google gives us no reliable location: confirm country for new pilots
           if (isNew) this.showConfirmCountry(onDone);
           else onDone();
@@ -479,7 +493,7 @@ export class CommunityUi {
         void this.guard(error, async () => {
           await this.api.updateProfile({ country: select.value });
           this.onAuthChange();
-          onDone();
+          if (this.stillUp(error)) onDone();
         });
       }),
     );
@@ -503,7 +517,7 @@ export class CommunityUi {
         void this.guard(error, async () => {
           await this.api.updateProfile({ callsign: callsign.value, country: select.value });
           this.onAuthChange();
-          this.onBack();
+          if (this.stillUp(error)) this.onBack();
         });
       }),
     );
@@ -567,7 +581,7 @@ export class CommunityUi {
         this.button("Sign out", false, () => {
           void this.api.logout().then(() => {
             this.onAuthChange();
-            this.onBack();
+            if (this.stillUp(error)) this.onBack();
           });
         }),
       );
@@ -591,7 +605,7 @@ export class CommunityUi {
         void this.guard(error, async () => {
           await this.api.deleteAccount();
           this.onAuthChange();
-          this.onBack();
+          if (this.stillUp(error)) this.onBack();
         });
       }),
     );
@@ -757,7 +771,7 @@ export class CommunityUi {
     const act = (fn: () => Promise<unknown>): void => {
       void this.guard(error, async () => {
         await fn();
-        rerender();
+        if (this.stillUp(error)) rerender();
       });
     };
     switch (p.friendship) {
@@ -1180,7 +1194,7 @@ export class CommunityUi {
     const createBtn = this.button("Create", true, () => {
       void this.guard(error, async () => {
         const { arena } = await this.api.createArena(createName.value);
-        this.showArenaBoard(arena.code);
+        if (this.stillUp(error)) this.showArenaBoard(arena.code);
       });
     });
     const joinCode = this.input("Invite code");
@@ -1188,7 +1202,7 @@ export class CommunityUi {
     const joinBtn = this.button("Join", false, () => {
       void this.guard(error, async () => {
         const { arena } = await this.api.joinArena(joinCode.value);
-        this.showArenaBoard(arena.code);
+        if (this.stillUp(error)) this.showArenaBoard(arena.code);
       });
     });
 

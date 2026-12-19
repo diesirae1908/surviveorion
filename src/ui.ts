@@ -727,6 +727,11 @@ export class Ui {
     return this.root.lastElementChild;
   }
 
+  /** The screen under any popup. Going to another screen replaces it, a popup does not. */
+  baseScreen(): Element | null {
+    return this.root.children[0] ?? null;
+  }
+
   /** The daily lobby is in front, with no menu, popup or other screen over it. */
   lobbyInFront(): boolean {
     return this.frontScreen()?.classList.contains("daily-lobby") === true;

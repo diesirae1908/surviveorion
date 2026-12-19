@@ -4,6 +4,28 @@ Newest first. Every substantive change gets a dated entry here (what changed,
 why, commit hash, follow-ups), committed together with the work. See
 `AGENTS.md` -> "Recording your work".
 
+## 2026-12-19 PT | A late sign-in no longer opens a screen over the lobby, the briefing or the flight
+
+Follow-up to the entry below. Sam's handoff probe failed 9 of 12 cases: a login left with Back, then Fly, still opened Wingmates or the country screen when its answer came, over the briefing (which was then stuck) or over the flight. The delays are modeled; nothing says how often it happens.
+
+- An answer on a community screen opens the next one only while the screen it was asked from is still up (`stillUp`). Going back, elsewhere, into a flight, or opening the same login again all count as leaving it. This covers password, new pilot, Google (known and new), the country step and the password step before Gold. Saving the profile, signing out, deleting, adding a wingmate and the arenas had the same fault and use the same check.
+- The session is kept, with its usual bookkeeping. If the lobby is in front it is painted again for the new pilot. A launch pressed before the answer still does not cross to them.
+- App: the account loads after native Settings has closed, and its follow-up now needs the same screen too. A repaint by the page itself or news over the lobby is not leaving it; pressing launch is.
+- Result: after Back from PILOT LOGIN, a late sign-in leaves the result alone and sends nothing. "Sign back in" or "Switch pilot" then uses that session instead of asking for another login. A guest name that turns out to need a login no longer opens one once the next flight is on its way.
+
+No new text, request, storage, tracking, switch, scoring, cap, credential, server or Swift change. `scores.safeRetry` stays off.
+
+Checks: `test:tilt-launch` has the real community screens, briefing and shell events; `test:result-board` has the result. 42 of the new cases fail on `bab91e0`. Expectations that changed: none.
+
+Known limits:
+- Simulated screens, clock and accounts. Not tried in a browser or on a phone.
+- A new Google pilot who left keeps the guessed country. The profile can change it.
+- A guest who goes from the result to the login, then Back to the lobby, has left that score, as before.
+- Two logins open at once: the last answer is the session, as before.
+- Full game site: its menu shows the new pilot only at its next paint.
+
+Local QA only. Find this commit with `git log -1 --format=%h --grep="Keep a late sign-in out of a later screen or flight"`.
+
 ## 2026-12-19 PT | A launch belongs to its press until the flight starts
 
 Follow-up to the three launch entries below, whose checks stopped at the gates. Sam's probes failed on what comes after them: a pilot change during the briefing or the 2.1 s warp handed the flight and its attempt to the new pilot, a last attempt flown elsewhere meanwhile still let a fourth run start, unread news opening by itself cancelled a waiting launch, and a lobby repaint wiped the briefing and left FLY dead. The delays are modeled; nothing says how often it happens.

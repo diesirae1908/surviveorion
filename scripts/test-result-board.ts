@@ -1181,6 +1181,83 @@ for (const v2 of [false, true]) {
     assert.equal(posts.at(-1).type, "openSettings");
   });
 
+  await test(`${tag}: that answer opens no sign-in once the next flight is on its way`, async () => {
+    for (const flying of [{ state: "launching" }, { launchCheck: {} }]) {
+      const { env, posts, refuse } = await shellResult(v2, true);
+      await refuse();
+      await tap("Sign back in");
+      const before = posts.length;
+      Object.assign(env, flying);
+      reqs.at(-1)!.ok({ error: "that callsign belongs to a registered pilot" }, 409);
+      await flush();
+      assert.equal(posts.length, before);
+      assert.ok(button("Sign back in"), "still offered if that launch is dropped");
+    }
+  });
+
+  for (const [who, me] of [["the same pilot", ALPHA], ["another pilot", BRAVO]] as const) {
+    await test(`${tag}: web, ${who} signs in after Back: the result stays, and its button uses that sign-in`, async () => {
+      const { seen } = await webResult(v2);
+      await tap("Sign back in");
+      const [name, password] = body.all().filter((e) => e.tag === "input");
+      name.value = me.user.callsign;
+      password.value = "x";
+      body.all().filter((e) => e.text() === "Sign in" && e.on.click).at(-1)!.on.click[0]({});
+      await flush();
+      const reply = reqs.at(-1)!;
+      await tap("Back");
+      const [result, paints] = [body.children[0], seen.paints];
+      reply.ok({ token: "b", user: me.user });
+      await flush();
+      accounts().at(-1)!.ok(me);
+      await flush();
+      assert.ok(body.children[0] === result && seen.paints === paints, "nothing is painted over it");
+      assert.equal(scores().length, 1, "and nothing is sent by itself");
+      await tap("Sign back in");
+      assert.equal(body.children[0], result, "no second login");
+      if (me === ALPHA) {
+        assert.deepEqual([scores().length, scores()[1].headers.Authorization], [2, "Bearer b"]);
+        scores()[1].ok(SAVED);
+        await flush();
+        assert.match(line(), /#3.*Alpha/);
+      } else {
+        assert.equal(scores().length, 1);
+        assert.match(line(), /Alpha flew this run and you are signed in as Bravo/);
+        await tap("Switch pilot");
+        assert.match(body.text(), /PILOT LOGIN/);
+      }
+    });
+  }
+
+  await test(`${tag}: web, a guest who signs in from the result files it, but not after Back to the lobby`, async () => {
+    for (const left of [false, true]) {
+      const { env, call } = boot({}, v2);
+      env.community = pilotLogin(env);
+      env.showMenu = () => {
+        body.innerHTML = "";
+        body.appendChild(Object.assign(new El(), { className: "daily-lobby" }));
+      };
+      call.showGameOverUi();
+      await tap("Already a pilot? Sign in");
+      const [name, password] = body.all().filter((e) => e.tag === "input");
+      name.value = "Alpha";
+      password.value = "x";
+      body.all().filter((e) => e.text() === "Sign in" && e.on.click).at(-1)!.on.click[0]({});
+      await flush();
+      const reply = reqs.at(-1)!;
+      if (left) await tap("Back");
+      const front = body.children[0];
+      reply.ok({ token: "a", user: ALPHA.user });
+      await flush();
+      accounts().at(-1)!.ok(ALPHA);
+      await flush();
+      assert.ok(env.api.signedIn);
+      assert.equal(scores().length, left ? 0 : 1);
+      if (left) assert.ok(body.children[0] === front && env.ui.lobbyInFront(), "the lobby stays");
+      else assert.ok(body.querySelector("#rank-line"), "the result is back");
+    }
+  });
+
   await test(`${tag}: web, PILOT LOGIN returns to the same result and files it once`, async () => {
     const { env, seen, login } = await webResult(v2);
     await tap("Sign back in");

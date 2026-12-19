@@ -68,6 +68,9 @@ class El {
   get lastElementChild(): El | null {
     return this.children.at(-1) ?? null;
   }
+  get firstChild(): El | null {
+    return this.children[0] ?? null;
+  }
   appendChild(c: El): El {
     c.parent = this;
     this.children.push(c);
@@ -86,6 +89,9 @@ class El {
   }
   all(): El[] {
     return this.children.flatMap((c) => [c, ...c.all()]);
+  }
+  contains(e: El): boolean {
+    return this.all().includes(e);
   }
   /** By the last class of the selector, enough for the lobby and its news mark. */
   querySelectorAll(selector: string): El[] {
@@ -118,7 +124,7 @@ const main = (await transformWithOxc(fs.readFileSync(new URL("../src/main.ts", i
 const LIFTED = [
   "beginLaunch", "launchOnTilt", "clearedToLaunch", "doLaunch", "holdLaunch", "checkBudget", "budgetUnchecked", "dailyLaunchBlocked",
   "enableTilt", "failTiltToStick", "setStickMode", "currentPilot", "launchPilot", "knownPilot", "pilotStillOn", "showMenu", "refreshLobby", "playArchiveDay",
-  "launchWithFlags", "repaintMenu", "loadChallengeTarget",
+  "launchWithFlags", "repaintMenu", "loadChallengeTarget", "bootShellHost", "shellRepaint",
 ];
 const js = [...new Set(LIFTED)].map((name) => { // a probe may add a name that is already here
   const fn = main.match(new RegExp(`^(?:async )?function ${name}\\([\\s\\S]*?^}`, "m"));
@@ -135,6 +141,9 @@ const callbacks = ["onDaily", "onControlModeChange", "launchPending"].map(callba
 /** What main.ts does when the switch rows change the day's mutators. */
 const newRows = main.match(/^onFlagsChange\((\(\) => \{\n\tconst before = getMutatorsForDateStr[\s\S]*?^\})\);/m)?.[1];
 if (!newRows) throw new Error("main.ts no longer repaints when the switch rows change the day");
+/** What main.ts does when the account changes on a community screen. */
+const authHook = main.match(/new CommunityUi\([^]*?showMenu, (\(\) => \{[^]*?^\})\);/m)?.[1];
+if (!authHook) throw new Error("main.ts no longer passes onAuthChange to CommunityUi");
 
 type Flags = typeof import("../src/flags");
 let copies = 0;
@@ -197,7 +206,7 @@ function page(o: Opts = {}) {
   const env: Env = {
     ui, api, input, TiltControl, shouldShowControlModal,
     controls: { mode: o.mode ?? "tilt", tiltPromptSeen: true }, saved: [] as string[], saveControlPrefs: (c: any) => env.saved.push(c.mode),
-    state: "menu", launchCheck: null, tiltAsk: null, briefingOpen: false, webArchiveDate: null, calendarMonth: null,
+    state: "menu", launchCheck: null, pendingNativeAuth: null, shellSignedOutPosted: false, applyCreatorAccess: noop, tiltAsk: null, briefingOpen: false, webArchiveDate: null, calendarMonth: null,
     pendingDaily: false, pendingTraining: false, pendingFirstFlight: false, pendingUnranked: false, pendingGameMode: "classic",
     DAILY_ONLY: true, PREVIEW_ACTIVE: false, PREVIEW_FLAGS: {}, PHONE_LANDING: false, NATIVE_AUTO: null, NATIVE_ARCHIVE: false, IS_NATIVE_PLAY: !!o.native,
     left: 3, rankedAttemptsLeft: () => env.left, unrankedDailyUnlocked: () => env.left === 0, unlimitedDailyRuns: () => false, isArchiveRun: () => !!env.webArchiveDate,
@@ -232,7 +241,7 @@ function page(o: Opts = {}) {
       return t[k];
     },
   });
-  const { cb, newRows: onRows, ...call } = new Function("scope", `with (scope) { ${js}\nreturn { ${LIFTED.join(", ")}, newRows: ${newRows}, cb: { ${callbacks} } }; }`)(scope) as Record<string, any>;
+  const { cb, newRows: onRows, ...call } = new Function("scope", `with (scope) { ${js}\nreturn { ${LIFTED.join(", ")}, newRows: ${newRows}, onAuthChange: ${authHook}, cb: { ${callbacks} } }; }`)(scope) as Record<string, any>;
   o.flags?.onFlagsChange(onRows);
   Object.assign(ui, {
     root, pauseBtn: new El(), clear: () => (root.innerHTML = ""), toast: (s: string) => toasts.push(s), hideToast: noop, setChallengeBanner: noop,
@@ -1127,6 +1136,400 @@ await test("news: a first visit still marks it read and shows nothing, with a la
     await news.land();
     assert.deepEqual([t.sees("GOT IT"), news.read()], [false, "news"]);
   }
+});
+
+// --- a sign-in, or another account reply, that comes after its screen was left ---
+
+const { CommunityUi } = await import("../src/community");
+const { parseSessionEvent, parseTierEvent, shellForceRequested } = await import("../src/appShell");
+g.HTMLElement = El;
+g.HTMLInputElement = g.HTMLTextAreaElement = g.HTMLSelectElement = class extends El {};
+
+/** The page with the real community screens and the hook main.ts gives them. Every account request waits for `reply`. */
+async function crew(o: Opts & { google?: boolean } = {}) {
+  const t = page({ mode: "stick", who: "guest", ...o });
+  const { api, env, ui, call } = t;
+  g.localStorage = { getItem: () => null, setItem: noop, removeItem: noop }; // the briefing is due on every page
+  Object.assign(env, { briefing, buildBriefingContext: () => BRIEFING, audio: { unlock: noop } });
+  const waiting: { what: string; done: (v?: unknown) => void }[] = [];
+  const ask = (what: string) => () => new Promise<any>((done) => waiting.push({ what, done }));
+  const nobody = { entries: [], me: null, friends: [], incoming: [], outgoing: [], activity: [] };
+  const read = async (): Promise<any> => nobody;
+  Object.assign(api, {
+    googleClientId: o.google ? "id" : "", pendingFriends: 0, hasPassword: true, stripeBilling: false,
+    login: ask("login"), register: ask("register"), googleSignIn: ask("google"), updateProfile: ask("profile"), logout: ask("logout"),
+    deleteAccount: ask("delete"), requestFriend: ask("friend"), createArena: ask("arena"), joinArena: ask("join"),
+    friendsLeaderboard: read, myFriends: read, friendActivity: read, worldLeaderboard: read, arenaLeaderboard: async () => ({ ...nobody, arena: { name: "Arena" } }),
+    myArenas: async () => ({ arenas: [] }), playerProfile: async (callsign: string) => ({ callsign, country: "", friendship: "none", badges: [] }),
+  });
+  /** Normally the browser tells the page it went back before anything else happens. `slowBack` keeps that for `pop`. */
+  let slowBack = false;
+  g.history = { pushState: noop, back: () => slowBack || tell("popstate", {}) };
+  const community: any = new CommunityUi(ui.root, api as any, call.showMenu, call.onAuthChange);
+  env.community = community;
+  let credential: (r: { credential: string }) => void = noop;
+  community.loadGoogle = async () => ({ accounts: { id: { initialize: (c: any) => (credential = c.callback), renderButton: noop } } });
+  const c = {
+    ...t, community,
+    waiting,
+    /** The heading of the screen in front, or what else is there. */
+    title: (): string => {
+      const front = ui.frontScreen();
+      if (!front) return "flight";
+      if (front.classList.contains("briefing")) return "BRIEFING";
+      return ui.lobbyInFront() ? "LOBBY" : (front.all().find((e: El) => e.classList.contains("heading"))?.innerHTML ?? "?");
+    },
+    /** The button that sends the form, not the tab with the same name. */
+    submit: async (): Promise<void> => {
+      const b = ui.root.all().find((e: El) => e.className === "primary" && e.clicks.length);
+      b.clicks.forEach((f: () => void) => f());
+      await flush();
+    },
+    google: async (): Promise<void> => {
+      await flush();
+      credential({ credential: "x" });
+      await flush();
+    },
+    /** The oldest request waiting under this name is answered. A sign-in changes the session first, as the Api does. */
+    reply: async (what: string, v?: unknown, pilot: string | null = "Other"): Promise<void> => {
+      const i = waiting.findIndex((w) => w.what === what);
+      assert.ok(i >= 0, `nothing asked for "${what}"`);
+      if (["login", "register", "google"].includes(what)) t.signIn(pilot);
+      if (["logout", "delete"].includes(what)) t.signIn(null);
+      waiting.splice(i, 1)[0].done(v);
+      await flush();
+    },
+    slowBack: (on: boolean): void => void (slowBack = on),
+    pop: async (): Promise<void> => {
+      tell("popstate", {});
+      await flush();
+    },
+    launchButton: async (): Promise<void> => {
+      await t.tap("LAUNCH");
+    },
+    /** The warp ends: the game clears the screens. */
+    inFlight: (): void => {
+      env.state = "playing";
+      ui.hideAll();
+    },
+  };
+  return c;
+}
+type Crew = Awaited<ReturnType<typeof crew>>;
+
+/** Every way to sign in from the lobby's WINGMATES, up to the request. `ends` on its own is where it leads. */
+const SIGN_INS: Record<string, { google?: boolean; start: (c: Crew) => Promise<void>; answer: (c: Crew) => Promise<void>; ends: string }> = {
+  password: {
+    start: async (c) => (c.community.showFriends(), c.submit()),
+    answer: (c) => c.reply("login"), ends: "WINGMATES",
+  },
+  register: {
+    start: async (c) => (c.community.showFriends(), await c.tap("New pilot"), c.submit()),
+    answer: (c) => c.reply("register"), ends: "WINGMATES",
+  },
+  "Google, known pilot": {
+    google: true, start: async (c) => (c.community.showFriends(), c.google()),
+    answer: (c) => c.reply("google", false), ends: "WINGMATES",
+  },
+  "Google, new pilot": {
+    google: true, start: async (c) => (c.community.showFriends(), c.google()),
+    answer: (c) => c.reply("google", true), ends: "WHERE DO YOU FLY FROM?",
+  },
+};
+
+for (const [how, s] of Object.entries(SIGN_INS)) {
+  const started = async (): Promise<Crew> => {
+    const c = await crew({ google: s.google });
+    await s.start(c);
+    assert.deepEqual([c.title(), c.waiting.length], ["PILOT LOGIN", 1]);
+    return c;
+  };
+
+  await test(`sign-in (${how}): the pilot who waits goes on to the screen asked for, and can then fly`, async () => {
+    const c = await started();
+    await s.answer(c);
+    assert.deepEqual([c.title(), c.api.user.callsign], [s.ends, "Other"]);
+    if (s.ends !== "WINGMATES") await c.tap("Skip");
+    assert.equal(c.title(), "WINGMATES");
+    await c.tap("Back");
+    assert.equal(c.title(), "LOBBY");
+    await c.fly();
+    await pass(1400);
+    await c.launchButton();
+    await c.flew({ daily: true });
+  });
+
+  await test(`sign-in (${how}): after Back the lobby stays, now with the new pilot`, async () => {
+    for (const from of ["menu", "gameover"]) { // a sign-in opened from the result leaves that state behind
+      const c = await started();
+      c.env.state = from;
+      await c.tap("Back");
+      const lobby = c.ui.frontScreen();
+      await s.answer(c);
+      assert.deepEqual([c.title(), c.api.user.callsign, c.flown.length], ["LOBBY", "Other", 0]);
+      assert.notEqual(c.ui.frontScreen(), lobby, "painted again");
+    }
+  });
+
+  for (const when of ["opening", "ready"]) {
+    await test(`sign-in (${how}): briefing ${when}, it stays, its launch does not cross to the new pilot, and the next press flies`, async () => {
+      for (const exit of ["LAUNCH", "\u2039 BACK"]) {
+        const c = await started();
+        await c.tap("Back");
+        await c.fly();
+        if (when === "ready") await pass(1400);
+        const front = c.ui.frontScreen();
+        await s.answer(c);
+        await pass(1400);
+        assert.deepEqual([c.title(), c.ui.frontScreen() === front, c.api.user.callsign], ["BRIEFING", true, "Other"]);
+        await c.tap(exit);
+        assert.deepEqual([c.title(), c.env.briefingOpen, c.env.launchCheck, c.flown.length], ["LOBBY", false, null, 0]);
+        await c.fly();
+        await pass(1400);
+        await c.launchButton();
+        await c.flew({ daily: true });
+      }
+    });
+  }
+
+  await test(`sign-in (${how}): nothing is painted over the warp or the flight`, async () => {
+    for (const when of ["warp", "flight"]) {
+      const c = await started();
+      await c.tap("Back");
+      await c.fly();
+      await pass(1400);
+      await c.launchButton();
+      if (when === "flight") c.inFlight();
+      const shown = [...c.ui.root.children];
+      await s.answer(c);
+      assert.deepEqual([c.ui.root.children, c.flown.length, c.api.user.callsign], [shown, 1, "Other"]);
+      if (when === "flight") assert.equal(c.title(), "flight");
+    }
+  });
+
+  await test(`sign-in (${how}): a newer screen stays, also the same login opened again`, async () => {
+    for (const next of ["LEADERBOARD", "PILOT LOGIN"]) {
+      const c = await started();
+      await c.tap("Back");
+      if (next === "LEADERBOARD") c.community.showWorldArena();
+      else c.community.showFriends();
+      const front = c.ui.frontScreen();
+      await s.answer(c);
+      assert.deepEqual([c.title(), c.ui.frontScreen() === front], [next, true]);
+      await c.tap("Back");
+      assert.equal(c.title(), "LOBBY");
+    }
+  });
+
+  await test(`sign-in (${how}): the reply between Back and the browser going back opens nothing`, async () => {
+    const c = await started();
+    c.slowBack(true);
+    await c.tap("Back");
+    await s.answer(c);
+    assert.equal(c.title(), "PILOT LOGIN");
+    c.slowBack(false);
+    await c.pop();
+    assert.equal(c.title(), "LOBBY");
+    c.community.showFriends();
+    assert.equal(c.title(), "WINGMATES", "the next visit is as usual");
+  });
+}
+
+await test("sign-in: the login opened again still works, and the first reply does not move it", async () => {
+  const c = await crew();
+  await SIGN_INS.password.start(c);
+  await c.tap("Back");
+  await SIGN_INS.password.start(c);
+  await c.reply("login", undefined, "First");
+  assert.equal(c.title(), "PILOT LOGIN");
+  await c.reply("login", undefined, "Second");
+  assert.deepEqual([c.title(), c.api.user.callsign], ["WINGMATES", "Second"]);
+});
+
+await test("country: Confirm goes on once, and a Confirm answered after Skip opens nothing over the lobby, the briefing or the flight", async () => {
+  for (const where of ["wait", "LOBBY", "BRIEFING", "flight"]) {
+    const c = await crew({ google: true });
+    c.community.showFriends();
+    await c.google();
+    await c.reply("google", true);
+    await c.tap("Confirm");
+    if (where !== "wait") {
+      await c.tap("Skip");
+      await c.tap("Back");
+    }
+    if (where === "BRIEFING" || where === "flight") await c.fly();
+    if (where === "flight") {
+      await pass(1400);
+      await c.launchButton();
+      c.inFlight();
+    }
+    await c.reply("profile");
+    assert.equal(c.title(), where === "wait" ? "WINGMATES" : where);
+  }
+});
+
+await test("secure your account: the follow-up runs for the pilot who waits, never after Back", async () => {
+  for (const left of [false, true]) {
+    const c = await crew({ who: "pilot" });
+    let went = 0;
+    c.community.showRecoverableUpgrade(() => went++, c.call.showMenu);
+    await c.submit();
+    if (left) await c.tap("Back");
+    await c.reply("profile");
+    assert.deepEqual([went, c.title()], left ? [0, "LOBBY"] : [1, "SECURE YOUR ACCOUNT"]);
+  }
+});
+
+const ACCOUNT_ACTIONS: Record<string, { open: (c: Crew) => unknown; press: string; what: string; ends: string; v?: unknown }> = {
+  "save the profile": { open: (c) => c.community.showProfile(), press: "Save", what: "profile", ends: "LOBBY" },
+  "sign out": { open: (c) => c.community.showProfile(), press: "Sign out", what: "logout", ends: "LOBBY" },
+  "delete the account": { open: (c) => c.community.showProfile(), press: "Delete account", what: "delete", ends: "LOBBY" },
+  "add a wingmate": { open: (c) => c.community.showPilot("Bea", c.call.showMenu), press: "✦ Add wingmate", what: "friend", ends: "PILOT RECORD" },
+  "create an arena": { open: (c) => c.community.showArenas(), press: "Create", what: "arena", ends: "ARENA", v: { arena: { code: "ABC123" } } },
+  "join an arena": { open: (c) => c.community.showArenas(), press: "Join", what: "join", ends: "ARENA", v: { arena: { code: "ABC123" } } },
+};
+for (const [name, a] of Object.entries(ACCOUNT_ACTIONS)) {
+  await test(`${name}: goes on as before, but a late reply stays out of a newer screen, the briefing and the flight`, async () => {
+    g.window.confirm = () => true;
+    for (const where of ["wait", "LEADERBOARD", "BRIEFING", "flight"]) {
+      const c = await crew({ who: "pilot" });
+      a.open(c);
+      await flush();
+      await c.tap(a.press);
+      if (where !== "wait") await c.tap("Back");
+      if (where === "LEADERBOARD") c.community.showWorldArena();
+      if (where === "BRIEFING" || where === "flight") await c.fly();
+      if (where === "flight") {
+        await pass(1400);
+        await c.launchButton();
+        c.inFlight();
+      }
+      const front = c.ui.frontScreen();
+      await c.reply(a.what, a.v);
+      if (where === "wait") assert.equal(c.title().toUpperCase(), a.ends);
+      else assert.deepEqual([c.title(), c.ui.frontScreen() === front], [where, true]);
+    }
+  });
+}
+
+// --- the app: sign-in happens in native Settings, and the account loads after it has closed ---
+
+async function shellCrew() {
+  const c = await crew();
+  const loads: (() => void)[] = [];
+  Object.assign(c.env, {
+    isShellHost: () => true, isAppBinary: () => true, shellState: { on: false }, SHELL_FLAGS_WAIT_MS: 1, flagsReady: async () => {}, decideShell: () => ({ on: true }),
+    parseSessionEvent, parseTierEvent, shellForceRequested, location: g.window.location, syncLobbyFlags: noop, setNativeGold: noop, exportNativeSession: noop,
+    postShell: (m: any) => c.posted.push(m.type),
+  });
+  c.api.refreshAccount = async () => {};
+  c.api.adoptStoredSession = () => {
+    Object.assign(c.api, { signIn: {}, joinedAt: null, user: null, holdsSession: true, signedIn: false, accountPending: true });
+    return new Promise<void>((r) => loads.push(r));
+  };
+  await c.call.bootShellHost();
+  assert.deepEqual([c.title(), c.posted], ["LOBBY", ["shellReady"]]);
+  return {
+    ...c,
+    /** Settings closes on a new session, in the order Swift sends it. Its account is still loading. */
+    signedIn: async (): Promise<void> => {
+      tell("orion-native-session", { detail: { signedIn: true } });
+      tell("shellSettingsClosed", {});
+      await flush();
+    },
+    loaded: async (): Promise<void> => {
+      await c.account(true);
+      loads.splice(0).forEach((f) => f());
+      await flush();
+    },
+  };
+}
+
+await test("app: Wingmates opens once after a native sign-in, also if the lobby repaints or shows news meanwhile", async () => {
+  for (const meanwhile of ["nothing", "tier", "refresh", "news"]) {
+    const c = await shellCrew();
+    c.community.showFriends();
+    assert.equal(c.posted.at(-1), "openSettings");
+    const during = async (): Promise<void> => {
+      if (meanwhile === "tier") tell("orion-native-tier", { detail: { gold: true } });
+      if (meanwhile === "refresh") c.call.refreshLobby();
+      if (meanwhile === "news") c.ui.root.appendChild(new El());
+      await flush();
+    };
+    await during();
+    await c.signedIn();
+    await during();
+    await c.loaded();
+    assert.equal(c.title(), "WINGMATES", meanwhile);
+    await c.tap("Back");
+    await c.signedIn();
+    await c.loaded();
+    assert.equal(c.title(), "LOBBY", "a later session event opens nothing");
+  }
+});
+
+await test("app: a sign-in asked for on another screen still goes on if the page repaints the lobby over it", async () => {
+  const c = await shellCrew();
+  c.community.showWorldArena();
+  let went = 0;
+  c.community.showAuth(() => went++);
+  tell("orion-native-tier", { detail: { gold: true } });
+  await flush();
+  assert.equal(c.title(), "LOBBY");
+  await c.signedIn();
+  await c.loaded();
+  assert.equal(went, 1);
+});
+
+await test("app: the account that loads after the pilot moved on opens nothing", async () => {
+  for (const where of ["LEADERBOARD", "LOBBY", "BRIEFING", "cancelled briefing", "flight", "flown", "asked again"]) {
+    const c = await shellCrew();
+    let went = 0;
+    c.community.showAuth(() => went++);
+    await c.signedIn();
+    if (where === "LEADERBOARD" || where === "LOBBY") c.community.showWorldArena();
+    if (where === "LOBBY") await c.tap("Back"); // there and back is leaving it
+    if (["BRIEFING", "cancelled briefing", "flight", "flown"].includes(where)) {
+      await c.fly();
+      await c.account(true); // the launch asks for the account itself
+      assert.equal(c.title(), "BRIEFING");
+    }
+    if (where === "cancelled briefing") await c.tap("\u2039 BACK");
+    if (where === "flight" || where === "flown") {
+      await pass(1400);
+      await c.launchButton();
+      c.inFlight();
+    }
+    if (where === "flown") c.env.quitToMenu();
+    if (where === "asked again") c.community.showAuth(() => (went += 10));
+    const front = c.ui.frontScreen();
+    const starts = c.flown.length;
+    await c.loaded();
+    const title = { "cancelled briefing": "LOBBY", flown: "LOBBY", "asked again": "LOBBY" }[where] ?? where;
+    assert.deepEqual([went, c.title(), c.flown.length], [0, title, starts], where);
+    if (title !== "LOBBY") assert.equal(c.ui.frontScreen(), front, where);
+    if (where === "BRIEFING") {
+      await pass(1400);
+      await c.launchButton();
+      await c.flew({ daily: true }); // pressed as this pilot
+    }
+    if (where === "asked again") {
+      await c.signedIn();
+      await c.loaded();
+      assert.equal(went, 10, "the newer request has its own answer");
+    }
+  }
+});
+
+await test("app: closing Settings without signing in forgets the request", async () => {
+  const c = await shellCrew();
+  let went = 0;
+  c.community.showAuth(() => went++);
+  tell("shellSettingsClosed", {});
+  assert.equal(c.env.pendingNativeAuth, null);
+  await c.signedIn();
+  await c.loaded();
+  assert.deepEqual([went, c.title()], [0, "LOBBY"]);
 });
 
 console.log(failures ? `\n${failures} failed` : "\nAll tilt launch checks passed");
