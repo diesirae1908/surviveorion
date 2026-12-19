@@ -4,6 +4,30 @@ Newest first. Every substantive change gets a dated entry here (what changed,
 why, commit hash, follow-ups), committed together with the work. See
 `AGENTS.md` -> "Recording your work".
 
+## 2026-12-19 PT | A refused flight is undone by itself, not by its numbers, and leaves the device's records
+
+Follow-up to `6c24392`. Sam's `--matching` probe flew two real simulated flights with the same score, time and multiplier (1706, 15.05 s, 4.4). Both were refused for the cap, for two pilots in one tab. The second pilot (best 270) got the first one's 480 back and could share it, because the page looked refused runs up by their numbers. Both refusals also left 1706 and 15.05 s as the device's all-time records.
+
+- Each flight now keeps, in memory, the best it found and its own. A refusal undoes that flight only, replaying the same pilot's later flights of that day. Pilots are matched as day records already are: by account creation time, and by callsign only when that time is unknown.
+- An equal best the pilot already had comes back with its rank. A later flight with the same numbers keeps it.
+- The device's best score and time go back the same way, with every later flight on the page counted, whoever flew it. A record is rewritten only if it still holds the refused value. The result, a redraw and a flight under way use the corrected records. The completed-run count is untouched.
+- At the end of a flight the records are read again before comparing, so a tab open since before another tab's better record no longer overwrites it.
+
+Nothing new is stored. No server, cap, scoring, switch, tracking, copy or gameplay change. Other errors, guests not yet saved, archive, refunded, preview and practice flights behave as before.
+
+Checks: nine new cases per layout in `test:result-board`, through the real launch gates and server, and the records in its "not the cap" case. Expectations that changed: none. Three test files rename the page state `cappedRuns` to `pageFlights`.
+
+Known limits:
+- Another tab's flights are not known here. If it landed below the refused record while that stood, its record is not recovered. If it beat the refused record and is then refused itself, the refused one comes back. If it landed the very same numbers later, it is undone with the refused one; today's best returns with the next profile.
+- A reload between the result and the refusal forgets the flight. Its best stays for that patrol, as before, and its records stay for good. A profile only ever raises a stored best.
+- The check and the write of a record are two storage calls. Nothing else on the page runs between them, but the browser gives no lock against another tab.
+- Another flight's result already on screen keeps the record lines it was drawn with until it is drawn again.
+- Records already contaminated on a device are not repaired.
+- `/fullgame` dailies keep no local day, so a cap refusal there still leaves the records as they were set.
+- In the app, the rating prompt can still follow a "new best" that was refused later.
+
+Synthetic pilots and local SQLite only. Uncommitted, for Sam to review.
+
 ## 2026-12-19 PT | A ranked launch checks the attempts first, and a score refused for the cap is claimed nowhere
 
 Follow-up to `ee77d46`. Sam's `--cap` and `--other-device` probes failed in both layouts. A pilot with three filed scores (best 420) could launch while the profile loaded. The server refused the 600, but the lobby and the share kept it as today's best. One failed profile request also left the page without a count or practice until a reload.

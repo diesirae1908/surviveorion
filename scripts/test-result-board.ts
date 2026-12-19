@@ -229,7 +229,7 @@ function boot(over: Env = {}, v2 = false, gates = false): { env: Env; call: Reco
     utcDateStr: (y: number, m: number, d: number) => new Date(Date.UTC(y, m, d)).toISOString().slice(0, 10),
     runIsTraining: false, runIsFirstFlight: false, runIsDaily: true, runIsUnranked: false, runRefunded: false,
     runGameMode: "classic", runMode: "desktop", activeRunToken: null, runPatrolDate: TODAY,
-    PATROL_CLOSED_CODES: new Set(), dailyLateFinishOn: () => true, activeFlight: {}, pageDay: null, launchCheck: null, cappedRuns: [], safeRetryOn: () => false,
+    PATROL_CLOSED_CODES: new Set(), dailyLateFinishOn: () => true, activeFlight: {}, pageDay: null, launchCheck: null, pageFlights: [], safeRetryOn: () => false,
     bestScore: 500, prevBestScore: 0, prevBestTime: 0, lastRunWasBest: false, lastRunWasBestTime: false,
     lastClipBlob: null, sessionRecording: null, lastClipCapped: false, runChallengeTarget: null, SHARE_TRACE_BOX: { w: 1, h: 1 },
     settings: {}, orders: { runStats: () => null },
@@ -2081,7 +2081,7 @@ async function flightOwners(): Promise<void> {
     store.set("orion.session", token);
     body.innerHTML = "";
     const api = new Api();
-    Object.assign(t.env, { api, state: "menu", pageDay: null, activeFlight: {}, finishedRun: null, latestDailyResult: null, lastRunShare: null, launchCheck: null, cappedRuns: [] });
+    Object.assign(t.env, { api, state: "menu", pageDay: null, activeFlight: {}, finishedRun: null, latestDailyResult: null, lastRunShare: null, launchCheck: null, pageFlights: [] });
     void api.init();
     await serve(hold);
   };
@@ -3166,10 +3166,225 @@ async function flightOwners(): Promise<void> {
       assert.deepEqual(await t.lobby(), [t.first.name, 0, 420, [t.first.name, 420]]);
     });
 
+    // --- two flights can have the same score, time and multiplier ---
+
+    /** The device's all-time score and time. 520 and 15 s before any flight in these cases. */
+    const records = (): number[] => [save.loadBestScore(), save.loadBestTime()];
+    const withRecords = async (before: number[]): Promise<Budget> => {
+      const t = await budget(v2, before);
+      save.saveBestScore(520);
+      save.saveBestTime(15);
+      await t.open("answers");
+      return t;
+    };
+    const file = async (p: Pilot, points: number): Promise<void> => {
+      await tick(61_000);
+      await post("/api/scores", {
+        score: points, timeSurvived: 30, kills: 0, maxMultiplier: 1, mode: "desktop", gameMode: "classic", platform: "desktop",
+        daily: true, dailyDate: TODAY, liveLaunch: true, fairnessAware: true,
+      }, p.token);
+    };
+    /** The result on screen claims no all-time record. */
+    const claimsNone = (t: Budget, best = 520): void => {
+      const { isNewBest, isNewBestTime, best: shown } = t.env.stats;
+      assert.deepEqual([isNewBest, isNewBestTime, shown], [false, false, best]);
+    };
+
+    for (const second of [600, 610]) {
+      await test(`budget, ${tag}: two pilots refused in one tab on ${second === 600 ? "identical" : "different"} flights each keep their own best, and the device its records`, async () => {
+        const t = await withRecords([200, 480]);
+        const flown = save.loadRunCount();
+        t.press();
+        await t.elsewhere(210);
+        await t.finish(600);
+        assert.deepEqual([records(), t.env.stats.isNewBest, t.env.stats.isNewBestTime], [[600, 30], true, true], "claimed until the server answers");
+        await serve(profile);
+        t.mine(3, 480);
+        assert.deepEqual(records(), [520, 15]);
+        for (const redraw of [false, true]) {
+          if (redraw) t.call.showGameOverUi();
+          claimsNone(t);
+        }
+        await serve();
+
+        await file(t.next, 270);
+        await adopt(t.env.api, t.next.token);
+        t.call.quitToMenu();
+        t.press();
+        await file(t.next, 210);
+        await t.finish(second);
+        await serve(profile);
+        assert.deepEqual(today(), [t.next.name.toLowerCase(), 3, 300]);
+        assert.deepEqual(await t.lobby(), [t.next.name, 0, 300, [t.next.name, 300]], "before any fresh profile");
+        assert.deepEqual(records(), [520, 15]);
+        claimsNone(t);
+        await serve();
+        assert.deepEqual(await t.lobby(), [t.next.name, 0, 300, [t.next.name, 300]]);
+
+        await adopt(t.env.api, t.first.token);
+        assert.deepEqual(await t.lobby(), [t.first.name, 0, 480, [t.first.name, 480]]);
+        assert.deepEqual([records(), save.loadRunCount()], [[520, 15], flown + 2], "both flights still count for the pilot grace");
+      });
+    }
+
+    await test(`budget, ${tag}: a late refusal leaves another pilot's identical accepted flight, its rank and the record it holds`, async () => {
+      const t = await withRecords([260, 350]);
+      t.press();
+      await t.elsewhere(420);
+      await t.finish(600);
+      served.add(scores().at(-1)!);
+      await relay(server, scores().at(-1)!);
+      const late = scores().at(-1)!; // sent again with the new count, and still out
+      await adopt(t.env.api, t.next.token, (r) => r === late);
+      t.call.quitToMenu();
+      t.press();
+      await tick(30_000);
+      t.die(30, 600);
+      t.call.showGameOverUi();
+      await serve((r) => r === late);
+      assert.deepEqual(runs(t.next.name).map(([points]) => points), [300, 600]);
+      const theirs = store.get("orion.dailyAttempts");
+      assert.ok(record().best.rank, "ranked by the server");
+      await serve();
+      assert.deepEqual(filedScores(t), [260, 350, 420]);
+      assert.equal(store.get("orion.dailyAttempts"), theirs);
+      assert.deepEqual(records(), [600, 30], "theirs in its own right");
+      assert.deepEqual(await t.lobby(), [t.next.name, 1, 600, [t.next.name, 600]]);
+      await adopt(t.env.api, t.first.token);
+      assert.deepEqual(await t.lobby(), [t.first.name, 0, 420, [t.first.name, 420]]);
+    });
+
+    await test(`budget, ${tag}: a refused flight equal to the pilot's accepted best gives it back, rank and record included`, async () => {
+      const t = await withRecords([260]);
+      t.press();
+      await t.finish(600);
+      await serve();
+      const { best } = record();
+      assert.ok(best.rank);
+      t.press();
+      await t.elsewhere(250);
+      await t.finish(600);
+      claimsNone(t, 600);
+      assert.equal(record().best.rank, null);
+      await serve(profile);
+      assert.deepEqual(record().best, best);
+      assert.deepEqual(records(), [600, 30]);
+      await serve();
+      assert.deepEqual(await t.lobby(), [t.first.name, 0, 600, [t.first.name, 600]]);
+    });
+
+    await test(`budget, ${tag}: two identical flights, refused in either order after the pilot signed in again`, async () => {
+      for (const newestFirst of [false, true]) {
+        const t = await withRecords([260]);
+        t.press();
+        await t.finish(600);
+        t.press();
+        await t.finish(600);
+        await t.elsewhere(250);
+        await t.elsewhere(240);
+        // the count has moved, so each goes out again with the new one
+        const resent: Req[] = [];
+        for (const r of scores().slice(-2)) {
+          served.add(r);
+          await relay(server, r);
+          resent.push(scores().at(-1)!);
+        }
+        const [first, second] = resent;
+        assert.deepEqual([first !== second, sentCount(first), sentCount(second)], [true, 3, 3]);
+        const before = t.env.api.signIn;
+        const again = await post("/api/auth/guest", { reopenCallsign: t.first.name, country: "CA", guestSecret: t.first.secret });
+        await adopt(t.env.api, again.token, (r) => resent.includes(r));
+        assert.ok(t.env.api.signIn !== before && t.env.api.joinedAt);
+        t.mine(3, 600);
+        const order = newestFirst ? [second, first] : [first, second];
+        for (const i of [0, 1]) {
+          await serve((r) => profile(r) || order.slice(i + 1).includes(r));
+          assert.equal(record().best.score, i === 0 ? 600 : 260);
+          assert.deepEqual(records(), i === 0 ? [600, 30] : [520, 15]);
+        }
+        assert.deepEqual(filedScores(t), [260, 250, 240]);
+        await serve();
+        assert.deepEqual(await t.lobby(), [t.first.name, 0, 260, [t.first.name, 260]]);
+        assert.deepEqual(records(), [520, 15]);
+      }
+    });
+
+    await test(`budget, ${tag}: a refusal that lands after a lower accepted flight gives that one the day's best and the records`, async () => {
+      const t = await withRecords([260]);
+      t.press();
+      await t.finish(600);
+      const late = scores().at(-1)!;
+      t.press();
+      await tick(20_000);
+      t.die(20, 550);
+      t.call.showGameOverUi();
+      await serve((r) => r === late || profile(r));
+      claimsNone(t, 600);
+      assert.deepEqual(filedScores(t), [260, 550]);
+      await t.elsewhere(250);
+      await serve(profile);
+      assert.deepEqual([record().best.score, records()], [550, [550, 20]]);
+      t.call.showGameOverUi(); // drawn again, it shows what it beat
+      const { isNewBest, isNewBestTime, best, prevBest } = t.env.stats;
+      assert.deepEqual([isNewBest, isNewBestTime, best, prevBest], [true, true, 550, 520]);
+    });
+
+    await test(`budget, ${tag}: a refusal that lands during the next flight gives that one the real records to beat`, async () => {
+      const t = await withRecords([260]);
+      t.press();
+      await t.finish(600);
+      t.press();
+      assert.equal(t.env.bestScore, 600);
+      await t.elsewhere(250);
+      await t.elsewhere(240);
+      await serve(profile);
+      assert.deepEqual([t.env.state, t.env.bestScore, t.env.bestTime], ["playing", 520, 15]);
+      assert.deepEqual(records(), [520, 15]);
+      await tick(20_000);
+      t.die(20, 550);
+      assert.deepEqual([records(), t.env.lastRunWasBest, t.env.lastRunWasBestTime], [[550, 20], true, true]);
+      t.call.showGameOverUi();
+      await serve(profile); // the cap refuses this one too
+      assert.deepEqual([record().best.score, records()], [260, [520, 15]]);
+      claimsNone(t);
+    });
+
+    await test(`budget, ${tag}: a record another tab saved before or after the refused flight stays`, async () => {
+      for (const when of ["during the flight", "before the refusal"]) {
+        const t = await withRecords([260, 350]);
+        const otherTab = (): void => (save.saveBestScore(900), save.saveBestTime(90));
+        t.press();
+        await t.elsewhere(420);
+        if (when === "during the flight") otherTab();
+        await t.finish(600);
+        if (when === "before the refusal") otherTab();
+        assert.deepEqual(records(), [900, 90], `${when}: never lowered`);
+        await serve(profile);
+        assert.deepEqual(records(), [900, 90], when);
+        claimsNone(t, 900);
+      }
+    });
+
+    await test(`budget, ${tag}: a guest's flight saved under a pilot with no attempts left leaves no best and no record`, async () => {
+      const t = await withRecords(SPENT);
+      store.delete("orion.dailyAttempts"); // the device has not seen that pilot today
+      await adopt(t.env.api, null);
+      t.env.pageDay = null;
+      t.press();
+      await t.finish(600);
+      assert.deepEqual([today(), records()], [[undefined, 1, 600], [600, 30]]);
+      input()!.value = t.first.name;
+      input()!.on.keydown[0]({ key: "Enter" });
+      await serve();
+      assert.equal(t.env.api.user?.callsign, t.first.name);
+      assert.deepEqual([filedScores(t), records()], [SPENT, [520, 15]]);
+      claimsNone(t);
+      assert.deepEqual(await t.lobby(), [t.first.name, 0, 420, [t.first.name, 420]]);
+    });
+
     await test(`budget, ${tag}: an answer that is not the cap leaves the day as it was`, async () => {
       for (const how of ["429", "500", "offline"]) {
-        const t = await budget(v2, [260]);
-        await t.open("answers");
+        const t = await withRecords([260]);
         t.press();
         await t.finish(600);
         const r = scores().at(-1)!;
@@ -3178,6 +3393,7 @@ async function flightOwners(): Promise<void> {
         else r.ok({ error: "x" }, Number(how));
         await serve(profile);
         t.mine(2, 600);
+        assert.deepEqual([records(), t.env.stats.isNewBest, t.env.stats.isNewBestTime], [[600, 30], true, true], how);
         assert.ok(button("Retry") && t.env.stats.dailyMedal.tier === "gold" && t.env.stats.showShare, how);
         assert.equal((await t.share()).score, 600, how);
       }

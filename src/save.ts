@@ -621,27 +621,58 @@ export function recordDailyResult(result: DailyResult, date = patrolDayString())
   return state.best;
 }
 
-/** A finished run the server refused because the pilot's ranked attempts were used up. */
-export interface CappedRun {
-  date: string;
-  run: Pick<DailyBestResult, "score" | "time" | "maxMultiplier">;
-  /** The day's best before it. Can itself be a run refused later. */
-  before: DailyBestResult | null;
+/** What one flight found as the best when it ended, and what it made itself. Kept in memory with the flight. */
+export interface Landing<T> {
+  /** Can itself be a flight refused later: it is then corrected. */
+  before: T;
+  own: T;
 }
 
 /**
- * A day without the newest of `refused`: its attempt was not one of the day's, which are all used
- * (`cap`), and the best goes back to the last one that was not refused.
+ * Replay a best without one refused flight. Two flights can have the same numbers, so a value alone never says
+ * whose it is: `later` are the other flights that could have set this best since, oldest first, without the
+ * refused ones. Corrects what they found, and returns what to put in place of a best that is still `gone`'s.
  */
-export function withoutCappedRun<T extends Pick<DailyAttempts, "used" | "best">>(day: T, refused: CappedRun[], cap: number): T {
-  let best = day.best;
-  for (let i = 0; best && i < refused.length; i++) {
-    const { score, time, maxMultiplier } = best;
-    const hit = refused.find(({ run }) => run.score === score && run.time === time && run.maxMultiplier === maxMultiplier);
-    if (!hit) break;
-    best = hit.before;
+function replayWithout<T>(gone: Landing<T>, later: Landing<T>[], same: (a: T, b: T) => boolean, beats: (a: T, b: T) => boolean): (now: T) => T {
+  let best = gone.before;
+  for (const next of later) {
+    if (same(next.before, gone.own)) next.before = best;
+    best = beats(next.own, next.before) ? next.own : next.before;
   }
-  return { ...day, used: Math.max(cap, day.used - 1), best };
+  // a later flight with the same numbers holds it in its own right
+  const held = later.some((next) => same(next.own, gone.own));
+  return (now) => (same(now, gone.own) && !held ? best : now);
+}
+
+type DayBest = DailyBestResult | null;
+
+/** The best of a day without a refused flight. `later`: the same pilot's, the same day. */
+export function dayBestWithout(gone: Landing<DayBest>, later: Landing<DayBest>[]): (now: DayBest) => DayBest {
+  const same = (a: DayBest, b: DayBest): boolean => !!a && !!b && a.score === b.score && a.time === b.time && a.maxMultiplier === b.maxMultiplier;
+  // as withDailyResult: the newer of two equal scores is kept
+  return replayWithout(gone, later, same, (a, b) => !b || (!!a && a.score >= b.score));
+}
+
+/** One flight's go at the device's all-time records, which are shared by every pilot and tab. */
+export interface RecordLanding {
+  mode: GameMode;
+  score: Landing<number>;
+  time: Landing<number>;
+}
+
+/**
+ * Take a refused flight out of the device's records. `later`: this page's flights since, whoever flew them.
+ * A record is rewritten only while it still holds the refused value, so a better one saved since stays.
+ */
+export function dropRecords(gone: RecordLanding, later: RecordLanding[]): void {
+  const since = later.filter((r) => r.mode === gone.mode);
+  const settle = (key: "score" | "time", now: number, store: (v: number, mode: GameMode) => void): void => {
+    if (gone[key].own <= gone[key].before) return; // it never held this one
+    const left = replayWithout(gone[key], since.map((r) => r[key]), (a, b) => a === b, (a, b) => a > b)(now);
+    if (left !== now) store(left, gone.mode);
+  };
+  settle("score", loadBestScore(gone.mode), saveBestScore);
+  settle("time", loadBestTime(gone.mode), saveBestTime);
 }
 
 /** Store a day record changed by the caller, who has checked whose it is. */

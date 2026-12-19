@@ -124,6 +124,8 @@ import {
   assignKey,
   bumpRunCount,
   changeDailyDay,
+  dayBestWithout,
+  dropRecords,
   saveBestScore,
   saveBestTime,
   saveControlPrefs,
@@ -142,7 +144,6 @@ import {
   sameDailyOwner,
   shouldStartFirstFlight,
   useDailyAttempt,
-  withoutCappedRun,
   withDailyResult,
   withEarlyFlights,
   withKnownDay,
@@ -154,13 +155,14 @@ import {
   FIRST_FLIGHT_SECONDS,
   formatKeyCode,
   type BooleanSetting,
-  type CappedRun,
   type DailyAttempts,
   type DailyBestResult,
   type DailyDayLog,
   type DailyOwner,
   type EarlyFlights,
   type KeyBindings,
+  type Landing,
+  type RecordLanding,
 } from "./save";
 import {
   dailyNumber,
@@ -1024,13 +1026,15 @@ let activeFlight: {
   unsure?: boolean;
   /** Nothing may be sent again. */
   closed?: boolean;
-  /** The day's best when its result first opened, before this run could take its place. */
-  before?: DailyBestResult | null;
+  /** The day's best when its result first opened, and this run's own. */
+  dayBest?: Landing<DailyBestResult | null>;
+  /** The device's records when it ended, and this run's own. Unset when it can't set any. */
+  records?: RecordLanding;
   /** The server refused it for the cap. No copy is or will be stored, so it counts nowhere. */
   capped?: boolean;
 } = {};
-/** This page's runs refused for the cap. In memory only. */
-let cappedRuns: CappedRun[] = [];
+/** Every flight launched on this page, oldest first. In memory only, to undo one the server refuses. */
+let pageFlights: (typeof activeFlight)[] = [];
 /**
  * This page's last view of its own pilot's day. In memory only. All tabs share one stored record, so
  * once another tab signs someone else in, this is where the pilot's attempts and best are kept.
@@ -2334,6 +2338,7 @@ function startRun(): void {
   // so a run that lasts past midnight stays on the patrol it was launched on.
   runPatrolDate = currentPatrolDateStr();
   activeFlight = { launchedBy: launchPilot() };
+  pageFlights.push(activeFlight);
   // an attempt is spent the moment a ranked daily run starts (quitting mid-run
   // counts); preview and unranked practice runs never spend attempts
   if (DAILY_ONLY && runIsDaily && !PREVIEW_ACTIVE && !isArchiveRun() && !runIsUnranked) {
@@ -2711,7 +2716,17 @@ function onGameOver(): void {
       activeFlight.early.used -= 1; // spent there, so handed back there
     }
   }
-  if (recordLocal) bumpRunCount(); // new-pilot grace fades out with completed runs
+  if (recordLocal) {
+    bumpRunCount(); // new-pilot grace fades out with completed runs
+    // all tabs share the records: one may have raised them since launch, or taken a refused run out
+    bestScore = loadBestScore(runGameMode);
+    bestTime = loadBestTime(runGameMode);
+    activeFlight.records = {
+      mode: runGameMode,
+      score: { before: bestScore, own: Math.floor(world.score) },
+      time: { before: bestTime, own: world.time },
+    };
+  }
   prevBestScore = bestScore;
   lastRunWasBest = recordLocal && world.score > bestScore;
   if (lastRunWasBest) {
@@ -2842,9 +2857,9 @@ function showGameOverUi(): void {
   const dayBestBefore = cappedDaily && !PREVIEW_ACTIVE && !runIsUnranked && !archive ? (day.best?.score ?? 0) : 0;
   if (cappedDaily && !runRefunded && !runIsUnranked && !flight.capped) {
     if (countsToday) {
-      if (flight.before === undefined) flight.before = day.best;
       // remember the run for the share card (rank arrives with the submit)
       const result = { score: Math.floor(world.score), time: world.time, maxMultiplier: world.maxMultiplier, rank: null };
+      flight.dayBest ??= { before: day.best, own: { ...result, attempt: runAttempt } };
       if (ownDay) {
         recordDailyResult(result, runPatrolDate);
         day = loadDailyDay(runPatrolDate);
@@ -3139,28 +3154,46 @@ function pilotStillOn(run: Pick<FinishedRun, "pilot">): boolean {
 /**
  * The server refused a Daily for the cap. The count it was sent under still held, so no copy of it is
  * or will be stored: take it out of every copy of its own pilot's day, stored and on this page. Another
- * pilot's day is left alone, and a newer flight keeps its own attempt and best.
+ * pilot's day is left alone, and a newer flight keeps its own attempt and best. The device's all-time
+ * records are everyone's, so there every flight since counts, whoever flew it.
  */
 function dropCappedRun(run: FinishedRun, flight: typeof activeFlight): void {
   flight.capped = true;
-  if (!run.countsToday) return;
+  if (!run.countsToday || !flight.dayBest) return;
   catchUpDays(flight);
-  const { score, time, maxMultiplier } = run;
-  cappedRuns.push({ date: run.day, run: { score, time, maxMultiplier }, before: flight.before ?? null });
-  const refused = cappedRuns.filter((r) => r.date === run.day);
-  const without = (day: DailyAttempts): DailyAttempts => withoutCappedRun(day, refused, rankedDailyCap(run.day));
+  const since = pageFlights.slice(pageFlights.indexOf(flight) + 1).filter((f) => !f.capped);
   const its = (day: DailyAttempts | undefined): day is DailyAttempts => !!day && day.date === run.day && ownsDay(day, flight);
   // whose each copy is, before any of them changes
-  const newer = activeFlight !== flight && its(activeFlight.day) ? activeFlight : null;
+  const newer = since.filter((f) => its(f.day) || (!!f.early && f.early === flight.early));
   const onPage = its(pageDay?.day);
   const stored = its(loadDailyDay(run.day));
-  if (stored) changeDailyDay(run.day, without);
+  const bestLeft = dayBestWithout(flight.dayBest, newer.flatMap((f) => f.dayBest ?? []));
+  // its attempt was not one of the day's, which are all used (`cap`)
+  const without = <T extends Pick<DailyAttempts, "used" | "best">>(day: T, cap = rankedDailyCap(run.day)): T => ({
+    ...day,
+    used: Math.max(cap, day.used - 1),
+    best: bestLeft(day.best),
+  });
+  if (stored) changeDailyDay(run.day, (day) => without(day));
   if (pageDay && onPage) pageDay = { ...pageDay, day: without(pageDay.day) };
-  if (newer?.day) newer.day = without(newer.day);
+  for (const f of newer) if (f.day) f.day = without(f.day);
   if (flight.day) flight.day = without(flight.day);
   if (flight.early?.day) flight.early.day = flight.day;
   // still waiting for its pilot's name: there it is only this session's launches, not a whole day
-  else if (flight.early) Object.assign(flight.early, withoutCappedRun(flight.early, refused, 0));
+  else if (flight.early) Object.assign(flight.early, without(flight.early, 0));
+  if (flight.records) {
+    dropRecords(flight.records, since.flatMap((f) => f.records ?? []));
+    // what this page shows and compares with, also for a flight under way
+    bestScore = loadBestScore(runGameMode);
+    bestTime = loadBestTime(runGameMode);
+    const { records, capped } = activeFlight;
+    if (records) {
+      prevBestScore = records.score.before;
+      prevBestTime = records.time.before;
+      lastRunWasBest = !capped && records.score.own > prevBestScore;
+      lastRunWasBestTime = !capped && records.time.own > prevBestTime;
+    }
+  }
   // a redraw made a second share of the same flight
   if (flight === activeFlight || lastRunShare === run.share) lastRunShare = null;
 }
