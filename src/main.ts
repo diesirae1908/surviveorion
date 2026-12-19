@@ -51,10 +51,9 @@ import {
   eventStoreScope,
   firstFlightLine,
   loadChallengeContext,
-  loadMintedUrl,
+  mintedUrl,
   paceTargetFor,
   parseChallengePath,
-  saveMintedUrl,
   shouldMint,
   storeChallengeContext,
   targetFromResolve,
@@ -471,9 +470,8 @@ function isArchiveRun(): boolean {
 
 /** The resolved link the pilot arrived on (null: none, off, self or dropped). */
 let challengeTarget: ChallengeTarget | null = null;
-/** Both are keyed by patrol date and pilot, so one pilot's mint never answers for or blocks another's. */
-let mintInFlight: { key: string; done: Promise<void> } | null = null;
-let mintTriedKey = "";
+/** The latest mint: a record means it was tried. Memory only, so a reload or a new sign-in asks the server again. */
+let mintRecord: { signIn: object; date: string; url: string | null; pending: Promise<void> | null } | null = null;
 /** How long the result-screen send-back button waits for the mint before falling back to the plain share. */
 const MINT_HOLD_MAX_MS = 3000;
 
@@ -555,57 +553,55 @@ function challengeResultFor(runScore: number, unnamed: boolean): ChallengeResult
   });
 }
 
-/** The signed-in pilot that owns a minted link (same form as the local day owner), or null. */
-function challengePilot(): string | null {
-  return (api.signedIn && api.user?.callsign.trim().toLowerCase()) || null;
+/** The mint of this sign-in for today's patrol, or null. */
+function currentChallengeMint(): typeof mintRecord {
+  const m = mintRecord;
+  return m && api.signedIn && m.signIn === api.signIn && m.date === patrolDateStr() ? m : null;
 }
 
 /**
  * Own link for today, minted in the background so a share never waits on the network.
- * Returns this pilot's in-flight (or new) request, which never rejects; `force` (after a score
+ * Returns this sign-in's in-flight (or new) request, which never rejects; `force` (after a score
  * submit) ignores the one-try-per-day guard so a failed lobby mint does not block the retry.
  */
 function prefetchChallengeMint(force = false): Promise<void> {
   const today = patrolDateStr();
-  const pilot = challengePilot();
-  const key = `${today} ${pilot}`;
-  if (mintInFlight?.key === key) return mintInFlight.done;
+  const own = currentChallengeMint();
+  if (own?.pending) return own.pending;
   if (
-    !pilot ||
     !shouldMint({
       allowed: challengeAllowed(),
       signedIn: api.signedIn,
       params: challengeParams(),
       today,
-      triedDate: mintTriedKey === key ? today : "",
-      cachedUrl: loadMintedUrl(sessionStorage, today, pilot),
+      triedDate: own ? today : "",
+      cachedUrl: own?.url ?? null,
       hasDayBest: !!loadDailyAttempts().best,
       force,
     })
   ) {
     return Promise.resolve();
   }
-  mintTriedKey = key;
-  const p: Promise<void> = api
+  // the answer only ever writes to its own record, so a late one cannot reach another sign-in
+  const m: NonNullable<typeof mintRecord> = { signIn: api.signIn, date: today, url: null, pending: null };
+  mintRecord = m;
+  m.pending = api
     .mintChallenge()
     .then((r) => {
-      // a late answer never replaces the link of another pilot who signed in meanwhile
-      if (loadMintedUrl(sessionStorage, today, challengePilot())) return;
-      if (r.active && r.url && r.patrolDate === today) saveMintedUrl(sessionStorage, today, pilot, r.url);
+      m.url = mintedUrl(r, today);
     })
     .catch(() => {})
     .finally(() => {
-      if (mintInFlight?.done === p) mintInFlight = null;
+      m.pending = null;
     });
-  mintInFlight = { key, done: p };
-  return p;
+  return m.pending;
 }
 
 /** Extra share fields for this share, or {} (switch off, no cached link, or not a challenge context). */
 function challengeShareExtras(runScore: number | null): { challengeUrl?: string; versus?: ShareStats["versus"] } {
   if (!challengeAllowed()) return {};
   const params = challengeParams();
-  const url = loadMintedUrl(sessionStorage, patrolDateStr(), challengePilot());
+  const url = currentChallengeMint()?.url;
   if (!url || params?.mint !== true) return {};
   const t = activeChallengeTarget();
   const v =

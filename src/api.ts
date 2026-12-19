@@ -208,6 +208,8 @@ const GUEST_SECRET_KEY = "orion.guestSecret";
 export class Api {
   private token: string | null = localStorage.getItem(TOKEN_KEY);
   user: UserInfo | null = null;
+  /** Replaced each time a session token is taken. Compare by identity only: it holds no data, and a callsign can change hands. */
+  signIn: object = {};
   googleClientId = "";
   /** Incoming friend requests awaiting an answer (menu badge). */
   pendingFriends = 0;
@@ -280,6 +282,7 @@ export class Api {
 
   private setSession(token: string, user: UserInfo): void {
     this.token = token;
+    this.signIn = {};
     this.user = user;
     localStorage.setItem(TOKEN_KEY, token);
   }
@@ -552,6 +555,7 @@ export class Api {
     }
     if (stored !== this.token) {
       this.token = stored;
+      this.signIn = {};
       this.user = null;
     }
     await this.refreshAccount();

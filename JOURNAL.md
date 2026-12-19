@@ -4,6 +4,20 @@ Newest first. Every substantive change gets a dated entry here (what changed,
 why, commit hash, follow-ups), committed together with the work. See
 `AGENTS.md` -> "Recording your work".
 
+## 2026-12-19 PT | A challenge link belongs to the sign-in, not to a callsign
+
+The fix below kept the challenge link by callsign, and a callsign can move. A pilot shared 12000 and signed out, then renamed on another device. A different account took the old callsign, signed in on the same tab and shared 47000. The link still opened the 12000 run, because the cache saw the same name and skipped the new request. The same happened when the answer for the first account came late.
+
+The link now lives in memory only, in one record for the current sign-in and patrol in `src/main.ts`. `Api.signIn` in `src/api.ts` is an empty object that is replaced each time a session token is taken. It holds no token, name or id and is never stored, sent or logged. A late answer writes only to its own record, so it cannot reach another sign-in. The session storage helpers are gone, and links stored by older bundles are never read.
+
+Within one sign-in there is still one open request, one lobby try and one reused link, and a pilot who renames keeps the link. After a reload or a new sign-in the lobby asks for the link again in the background. The server returns the same code for the same account and patrol. A share sent before that answer uses the plain site address.
+
+There is no new switch. `ui.challenge` still turns the whole feature off. The server, sign in, game rules, scores and tracking are unchanged.
+
+`npm run test:challenge-pilots` covers the moved callsign, the late answer, the app session change and the rename. The old test expected the link to survive a reload and now expects one new request.
+
+One gap stays open. The local attempt record in `src/save.ts` is still kept by callsign, so the second account can see the attempts and best of the first on that device. The server keeps its own count. See `git log` for the commit.
+
 ## 2026-12-19 PT | A challenge link belongs to the pilot who minted it
 
 When two pilots used the same browser tab on one patrol, the second pilot could share the link of the first. The link stayed there after sign out and the second pilot never got a link of their own. The cached link, the open mint request and the one lobby try were kept by date only.

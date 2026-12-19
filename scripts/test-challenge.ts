@@ -14,10 +14,9 @@ import {
   eventStoreScope,
   firstFlightLine,
   loadChallengeContext,
-  loadMintedUrl,
+  mintedUrl,
   paceTargetFor,
   parseChallengePath,
-  saveMintedUrl,
   shouldMint,
   storeChallengeContext,
   targetFromResolve,
@@ -96,18 +95,14 @@ check("parse root", parseChallengePath("/") === null);
   check("storage that throws never throws out", loadChallengeContext(throwing) === null);
 }
 
-// --- mint cache per patrol date and pilot ---
+// --- link from a mint answer ---
 {
-  const s = memStore();
-  check("mint cache empty", loadMintedUrl(s, "2026-11-12", "glint") === null);
-  saveMintedUrl(s, "2026-11-12", "glint", "https://surviveorion.com/c/9P4RTVW");
-  check("mint cache hit", loadMintedUrl(s, "2026-11-12", "glint") === "https://surviveorion.com/c/9P4RTVW");
-  check("mint cache is per date", loadMintedUrl(s, "2026-11-13", "glint") === null);
-  check("mint cache is per pilot", loadMintedUrl(s, "2026-11-12", "nova") === null && loadMintedUrl(s, "2026-11-12", null) === null);
-  saveMintedUrl(s, "2026-11-14", "glint", "javascript:alert(1)");
-  check("mint cache rejects a non-link value", loadMintedUrl(s, "2026-11-14", "glint") === null);
-  s.setItem("orion.challenge.mint.2026-11-15", "https://surviveorion.com/c/9P4RTVW");
-  check("mint cache ignores an entry without an owner", loadMintedUrl(s, "2026-11-15", "glint") === null && loadMintedUrl(s, "2026-11-15", null) === null);
+  const url = "https://surviveorion.com/c/9P4RTVW";
+  const r = { active: true, url, patrolDate: "2026-11-12" };
+  check("mint answer gives the link", mintedUrl(r, "2026-11-12") === url);
+  check("mint answer for another patrol is dropped", mintedUrl(r, "2026-11-13") === null);
+  check("mint answer with the switch off is dropped", mintedUrl({ active: false }, "2026-11-12") === null && mintedUrl({ ...r, active: false }, "2026-11-12") === null);
+  check("mint answer rejects a non-link value", mintedUrl({ ...r, url: "javascript:alert(1)" }, "2026-11-12") === null && mintedUrl({ ...r, url: undefined }, "2026-11-12") === null);
 }
 
 // --- event dedupe ---

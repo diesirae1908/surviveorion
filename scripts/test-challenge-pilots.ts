@@ -36,13 +36,16 @@ g.Date = class extends RealDate {
 const TODAY = "2026-12-18";
 const TOMORROW = "2026-12-19";
 
-// --- fake service: answers by bearer token, like the real one ---
+// --- fake service: answers by bearer token, like the real one. The token names the account, whose callsign can change ---
 const PLAIN = "surviveorion.com";
 const CODES: Record<string, string> = {
   [`Alpha ${TODAY}`]: "AAAAAAA", [`Bravo ${TODAY}`]: "BBBBBBB",
   [`Alpha ${TOMORROW}`]: "AAAAAA2", [`Bravo ${TOMORROW}`]: "BBBBBB2",
 };
 const link = (pilot: string, date = TODAY): string => `https://surviveorion.com/c/${CODES[`${pilot} ${date}`]}`;
+/** Current callsign -> account, for names that moved. Any other callsign is its own account. */
+let owners: Record<string, string> = {};
+const callsignOf = (account: string): string => Object.keys(owners).find((c) => owners[c] === account) ?? account;
 interface Mint { pilot: string; answer: (over?: object) => Promise<void>; fail: () => Promise<void> }
 let mints: Mint[] = [];
 /** Hold mint answers until the test gives them. */
@@ -68,8 +71,12 @@ g.fetch = (url: string, init: any) =>
       if (down?.test(url)) void m.fail();
       else if (!holdMints) void m.answer();
     } else if (down?.test(url)) rej(new TypeError("offline"));
-    else if (url === "/api/auth/login") ok({ token: `token-${body.callsign}`, user: { callsign: body.callsign, country: "CA" } });
-    else if (url === "/api/me") ok({ user: { callsign: pilot, country: "CA" }, dailyToday: { date: patrolDateStr(), used: 1, best: 100 } });
+    else if (url === "/api/auth/login")
+      ok({ token: `token-${owners[body.callsign] ?? body.callsign}`, user: { callsign: body.callsign, country: "CA" } });
+    else if (url === "/api/me" && init.method === "PATCH") {
+      owners[body.callsign] = pilot;
+      ok({ user: { callsign: body.callsign, country: "CA" } });
+    } else if (url === "/api/me") ok({ user: { callsign: callsignOf(pilot), country: "CA" }, dailyToday: { date: patrolDateStr(), used: 1, best: 100 } });
     else if (/^\/api\/challenge\/\w{7}$/.test(url))
       ok({ active: true, status: "live", self: false, callsign: "Ace", score: 900, patrolDate: patrolDateStr(), patrolNumber: 1 });
     else ok({});
@@ -101,6 +108,7 @@ function load(fresh = true): { env: any; call: Call } {
     clock = NOON;
   }
   mints = [];
+  owners = {};
   holdMints = false;
   down = null;
   const noop = (): void => {};
@@ -203,6 +211,74 @@ await test("late answer for the first pilot never blocks or replaces the second 
   }
 });
 
+/** On another device Alpha takes the name Comet, then Bravo's account takes the name Alpha. */
+const moveName = (): void => void (owners = { Comet: "Alpha", Alpha: "Bravo" });
+
+await test("another account with the same callsign mints and shares its own link", async () => {
+  const t = load();
+  await t.env.api.login("Alpha", "x");
+  await saveScore(t);
+  sharesOwn(t, "Alpha");
+  await t.env.api.logout();
+  moveName();
+  await t.env.api.login("Alpha", "x");
+  sharesPlain(t);
+  await saveScore(t, 900);
+  assert.equal(pilots(), "Alpha Bravo");
+  sharesOwn(t, "Bravo");
+});
+
+await test("late answer for an account never reaches another account with the same callsign", async () => {
+  for (const oldFirst of [true, false]) {
+    const t = load();
+    holdMints = true;
+    await t.env.api.login("Alpha", "x");
+    await saveScore(t);
+    await t.env.api.logout();
+    moveName();
+    await t.env.api.login("Alpha", "x");
+    if (oldFirst) {
+      await mints[0].answer();
+      sharesPlain(t);
+    }
+    await saveScore(t, 900);
+    await saveScore(t, 950);
+    assert.equal(pilots(), "Alpha Bravo", "one request for the new account");
+    sharesPlain(t);
+    await mints[1].answer();
+    if (!oldFirst) await mints[0].answer();
+    sharesOwn(t, "Bravo");
+  }
+});
+
+await test("the app shell adopts another account with the same callsign: its own link", async () => {
+  const t = load();
+  await t.env.api.login("Alpha", "x");
+  await saveScore(t);
+  moveName();
+  g.localStorage.setItem("orion.session", "token-Alpha");
+  await t.env.api.adoptStoredSession();
+  sharesOwn(t, "Alpha");
+  g.localStorage.setItem("orion.session", "token-Bravo");
+  await t.env.api.adoptStoredSession();
+  assert.equal(t.env.api.user.callsign, "Alpha");
+  sharesPlain(t);
+  await saveScore(t, 900);
+  sharesOwn(t, "Bravo");
+});
+
+await test("a pilot who renames keeps the link, with no new request", async () => {
+  const t = load();
+  await t.env.api.login("Alpha", "x");
+  await saveScore(t);
+  await t.env.api.updateProfile({ callsign: "Comet" });
+  sharesOwn(t, "Alpha");
+  await t.env.api.refreshAccount();
+  await lobby(t);
+  sharesOwn(t, "Alpha");
+  assert.equal(mints.length, 1);
+});
+
 await test("the one lobby try belongs to one pilot", async () => {
   const t = load();
   await t.env.api.login("Alpha", "x");
@@ -218,7 +294,7 @@ await test("the one lobby try belongs to one pilot", async () => {
   sharesOwn(t, "Bravo");
 });
 
-await test("same pilot: one request, kept across a reload and a new sign in", async () => {
+await test("same pilot: one request per sign-in, asked again after a reload or a new sign-in", async () => {
   let t = load();
   holdMints = true;
   await t.env.api.login("Alpha", "x");
@@ -230,13 +306,18 @@ await test("same pilot: one request, kept across a reload and a new sign in", as
   assert.equal(mints.length, 1, "the cached link is reused");
   t = load(false);
   await t.env.api.init();
+  sharesPlain(t);
+  await lobby(t);
   await lobby(t);
   sharesOwn(t, "Alpha");
+  assert.equal(mints.length, 1, "the reloaded page asks once");
   await t.env.api.logout();
   await t.env.api.login("Alpha", "x");
+  sharesPlain(t);
   await saveScore(t);
+  await lobby(t);
   sharesOwn(t, "Alpha");
-  assert.equal(mints.length, 0, "nothing to mint again");
+  assert.equal(mints.length, 2, "the new sign-in asks once");
 });
 
 await test("same pilot: a saved score retries after a failed lobby try", async () => {
@@ -273,14 +354,17 @@ await test("reset: yesterday's link and open request are left behind", async () 
   sharesPlain(u);
 });
 
-await test("a cached link without an owner (older bundle) is ignored and replaced", async () => {
-  const t = load();
-  g.sessionStorage.setItem(`orion.challenge.mint.${TODAY}`, link("Alpha"));
-  sharesPlain(t);
-  await t.env.api.login("Bravo", "x");
-  sharesPlain(t);
-  await lobby(t);
-  sharesOwn(t, "Bravo");
+await test("a link stored by an older bundle is never shared, and none is stored now", async () => {
+  for (const old of [link("Alpha"), JSON.stringify({ pilot: "bravo", url: link("Alpha") })]) {
+    const t = load();
+    const key = `orion.challenge.mint.${TODAY}`;
+    g.sessionStorage.setItem(key, old);
+    await t.env.api.login("Bravo", "x");
+    sharesPlain(t);
+    await lobby(t);
+    sharesOwn(t, "Bravo");
+    assert.equal(g.sessionStorage.getItem(key), old);
+  }
 });
 
 await test("a failed challenge request leaves the Daily open", async () => {

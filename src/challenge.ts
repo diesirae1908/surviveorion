@@ -143,24 +143,10 @@ export function loadChallengeContext(store: KV, now = Date.now()): string | null
   }, null);
 }
 
-const MINT_KEY_PREFIX = "orion.challenge.mint.";
-
-/**
- * Cached own link URL for a patrol date (prefetched so share never waits). One slot per date,
- * readable only by the pilot it was minted for. A value without an owner (older bundles) is ignored.
- */
-export function loadMintedUrl(store: KV, patrolDate: string, pilot: string | null): string | null {
-  return safe(() => {
-    const raw = pilot && store.getItem(MINT_KEY_PREFIX + patrolDate);
-    if (!raw) return null;
-    const v = JSON.parse(raw) as { pilot?: unknown; url?: unknown };
-    if (v.pilot !== pilot || typeof v.url !== "string") return null;
-    return /^https:\/\/[^\s]+\/c\/[0-9A-Za-z]{7}$/.test(v.url) ? v.url : null;
-  }, null);
-}
-
-export function saveMintedUrl(store: KV, patrolDate: string, pilot: string, url: string): void {
-  safe(() => store.setItem(MINT_KEY_PREFIX + patrolDate, JSON.stringify({ pilot, url })), undefined);
+/** The pilot's own link from a mint answer, or null (switch off, another patrol, or not a link). */
+export function mintedUrl(r: ChallengeMintResponse, patrolDate: string): string | null {
+  if (!r.active || r.patrolDate !== patrolDate || typeof r.url !== "string") return null;
+  return /^https:\/\/[^\s]+\/c\/[0-9A-Za-z]{7}$/.test(r.url) ? r.url : null;
 }
 
 // --- event dedupe ---
