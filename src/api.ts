@@ -247,7 +247,8 @@ export class Api {
     return this.premiumActive || this.tier === "premium" || this.tier === "admin";
   }
 
-  private async request<T>(method: string, path: string, body?: unknown): Promise<T> {
+  /** `optional`: a background read whose failure must not mark the server offline (that gates score submission). */
+  private async request<T>(method: string, path: string, body?: unknown, optional = false): Promise<T> {
     const headers: Record<string, string> = {};
     if (body !== undefined) headers["Content-Type"] = "application/json";
     if (this.token) headers.Authorization = `Bearer ${this.token}`;
@@ -261,7 +262,7 @@ export class Api {
       });
       this.online = true;
     } catch {
-      this.online = false;
+      if (!optional) this.online = false;
       throw new ApiError("can't reach the community server", 0);
     }
 
@@ -775,8 +776,8 @@ export class Api {
    * Combined daily board: every device merged into one ranking (the
    * daily-only lobby's inline leaderboard).
    */
-  dailyLeaderboardCombined(limit = 50): Promise<DailyCombinedResponse> {
-    return this.request("GET", `/api/leaderboard/daily?mode=all&limit=${limit}`);
+  dailyLeaderboardCombined(limit = 50, optional = false): Promise<DailyCombinedResponse> {
+    return this.request("GET", `/api/leaderboard/daily?mode=all&limit=${limit}`, undefined, optional);
   }
 
   createArena(name: string): Promise<{ arena: ArenaInfo }> {

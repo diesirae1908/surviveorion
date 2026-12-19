@@ -49,6 +49,7 @@ const main = await transformWithOxc(fs.readFileSync(path.join(ROOT, "src/main.ts
 const LIFTED = [
   "playArchiveDay", "beginLaunch", "archivePatrolDate", "isArchiveRun", "currentPatrolDateStr", "unrankedDailyUnlocked", "dailyLaunchBlocked",
   "todaysMutators", "dailySeed", "startRun", "quitToMenu", "onGameOver", "showGameOverUi", "renderRankResult", "submitRun", "shareCurrent",
+  "datedBoard", "rivalsOn", "readCombinedDaily", "comparesWithToday", "refreshResultBoard",
 ];
 const constant = (name: string): string => {
   const line = main.code.match(new RegExp(`^const ${name} = [\\s\\S]*?;$`, "m"));
@@ -114,7 +115,7 @@ function boot(over: Env = {}): { env: Env; pending: Pending[]; ui: Record<string
     // the real schedule picks the day's mutators; `flown` keeps what each run was given
     getActiveMutators: () => env.flown.at(-1)?.mutators ?? [],
     medalThresholdsFor: () => ({ copper: 100, silver: 500, gold: 1000 }),
-    rivalsOn: () => [], loadRivalsOn: async () => [],
+    cachedCombinedDaily: null, boardReadSeq: 0, cachedBoardSeq: 0, sanitizeCallsignForDisplay: (s: string) => s,
     resolveRunRules: () => ({ preview: false, overdrive: null }), rulesetStamp: () => "base", ordersParamsFor: () => null,
     createWorld: newWorld, mutatorViewScale: () => 1, clamp01: (n: number) => n,
     // drawing, sound, recording
@@ -607,7 +608,7 @@ await scenario("rollover guest", async () => {
     const can = token !== null && lateOn;
     check(`guest token=${token} switch=${lateOn}: ${can ? "asked for a name" : "told it closed, no signup"}`, !!t.ui.showGameOverGuestPrompt === can && !!t.ui.showGameOverPatrolClosed === !can, t.ui);
     if (!can) continue;
-    check("guest over midnight sees no provisional rank", last(t, "showGameOverGuestPrompt").provisionalRankLine === null);
+    check("guest over midnight sees no provisional rank", last(t, "showGameOverGuestPrompt").awaitingRank === false && !t.ui.setGameOverGuestRank);
     const saving = last(t, "showGameOverGuestPrompt").onSave("New");
     await flush();
     t.pending[0].fail(closedError("PATROL_EXPIRED"));

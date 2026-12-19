@@ -75,7 +75,7 @@ import { sanitizeCallsignForDisplay, sanitizePinnedRow } from "./nickname";
 import { patrolDateStr } from "./patrolDate";
 import { clamp01, hashString, setRunSeed } from "./math";
 import { medalForScore, medalThresholdsFor, nextMedalHint } from "./medals";
-import { goalLine, goalRivals, guestRankLine, type DatedGoalBoard, type GoalBoardEntry } from "./gameOverGoal";
+import { goalLine, goalRivals, goalUsesBoard, guestRankLine, type DatedGoalBoard, type GoalBoardEntry } from "./gameOverGoal";
 import {
   buildClipSidecar,
   clipSidecarBasename,
@@ -865,6 +865,9 @@ let runIsFirstFlight = false;
 let lastFirstFlightHint = "";
 /** Combined daily board as the server sent it, cached from the lobby fetch. Read through `rivalsOn`. */
 let cachedCombinedDaily: DatedGoalBoard | null = null;
+/** Request order of board reads, so an older answer landing late never replaces a newer board. */
+let boardReadSeq = 0;
+let cachedBoardSeq = 0;
 /** Daily death inside the free-death window: the attempt was returned. */
 let runRefunded = false;
 /** Server-signed run token requested asynchronously on run launch (never blocks start). */
@@ -1538,10 +1541,8 @@ function fillDailyHint(): void {
  */
 function fillDailyBoard(): void {
   if (!api.online) return;
-  void api
-    .dailyLeaderboardCombined(200)
+  void readCombinedDaily()
     .then((d) => {
-      cachedCombinedDaily = datedBoard(d);
       const myCallsign = api.user?.callsign;
       const entries = d.entries.map((e, i) => ({
         rank: i + 1,
@@ -2276,17 +2277,48 @@ function rivalsOn(patrolDate: string): GoalBoardEntry[] {
   return goalRivals(cachedCombinedDaily, patrolDate, own ? sanitizeCallsignForDisplay(own) : null);
 }
 
-/** Same, fetching first when the cached board is missing or from another day (tab open over midnight). */
-async function loadRivalsOn(patrolDate: string): Promise<GoalBoardEntry[]> {
-  // the server only serves today's board: an archive or rehearsal date has none to fetch
-  if (cachedCombinedDaily?.date !== patrolDate && patrolDate === patrolDateStr()) {
-    try {
-      cachedCombinedDaily = datedBoard(await api.dailyLeaderboardCombined(200));
-    } catch {
-      return [];
-    }
+/** Read today's combined board and cache it for `rivalsOn`. `optional`: see `Api.request`. */
+async function readCombinedDaily(optional = false): Promise<DailyCombinedResponse> {
+  const seq = ++boardReadSeq;
+  const d = await api.dailyLeaderboardCombined(200, optional);
+  const board = datedBoard(d);
+  if (seq > cachedBoardSeq) {
+    cachedBoardSeq = seq;
+    cachedCombinedDaily = board;
   }
-  return rivalsOn(patrolDate);
+  return d;
+}
+
+/** The run on screen is compared with today's live board (never archive, closed patrol, preview, unranked or refunded). */
+function comparesWithToday(run: FinishedRun): boolean {
+  if (!run.daily || run.day !== patrolDateStr() || isArchiveRun()) return false;
+  return !PREVIEW_ACTIVE && shouldSubmit(world.rules) && !runIsUnranked && !runRefunded;
+}
+
+/**
+ * One fresh board read per result, shared by the goal line and the guest rank: other
+ * pilots may have posted since the lobby loaded. Nothing waits for it. The answer is
+ * dropped when it fails, the result is gone, the pilot changed (guest signup included)
+ * or the patrol day turned.
+ */
+async function refreshResultBoard(
+  run: FinishedRun,
+  goal: { thresholds: import("./medals").MedalThresholds; bestToday: number } | null,
+): Promise<void> {
+  if (!comparesWithToday(run)) return;
+  const guest = !api.signedIn;
+  if (!goal && !guest) return;
+  const pilot = api.user?.callsign;
+  try {
+    await readCombinedDaily(true);
+  } catch {
+    return;
+  }
+  if (finishedRun !== run || !api.signedIn !== guest || api.user?.callsign !== pilot) return;
+  if (cachedCombinedDaily?.date !== run.day || patrolDateStr() !== run.day) return;
+  const board = rivalsOn(run.day);
+  if (goal) ui.setGameOverGoalLine(goalLine(run.score, goal.thresholds, board, goal.bestToday));
+  if (guest) ui.setGameOverGuestRank(guestRankLine({ score: run.score, board, signedIn: false, refunded: false }));
 }
 
 function startTutorial(): void {
@@ -2554,6 +2586,8 @@ function showGameOverUi(): void {
   let runShare: RunShare | null = null;
   let dailyMedal: { tier: import("./medals").MedalTier | null; hint: string | null } | undefined;
   let resultThresholds: import("./medals").MedalThresholds | undefined;
+  /** Set when the goal line names a pilot to chase, so a fresh board can change it. */
+  let boardGoal: Parameters<typeof refreshResultBoard>[1] = null;
   // best-of-day before this run lands, for the review prompt's "first medal / upgrade" test
   const dayBestBefore = cappedDaily && !PREVIEW_ACTIVE && !runIsUnranked && !archive ? (loadDailyDay(runPatrolDate).best?.score ?? 0) : 0;
   if (cappedDaily && !runRefunded && !runIsUnranked) {
@@ -2581,12 +2615,7 @@ function showGameOverUi(): void {
           ? nextMedalHint(bestScoreToday, thresholds)
           : goalLine(scoreNow, thresholds, rivalsOn(runPatrolDate), bestScoreToday),
       };
-      if (!medalTier && !archive && !closed) {
-        void loadRivalsOn(runPatrolDate).then((board) => {
-          if (finishedRun !== finished) return;
-          ui.setGameOverGoalLine(goalLine(scoreNow, thresholds, board, bestScoreToday));
-        });
-      }
+      if (!medalTier && goalUsesBoard(scoreNow, thresholds)) boardGoal = { thresholds, bestToday: bestScoreToday };
     }
     runShare = lastRunShare = {
       dayNumber: PREVIEW_ACTIVE ? dailyNumber() : dailyNumber(new Date(`${runPatrolDate}T20:00:00Z`)),
@@ -2687,6 +2716,8 @@ function showGameOverUi(): void {
     showAnalyticsLink: (IS_NATIVE_PLAY || isShellHost()) && gold,
   });
   submitRun(finished);
+  // result v2 has no goal line
+  void refreshResultBoard(finished, resultFlags?.resultV2 ? null : boardGoal);
   // shell: keep Swift's Keychain copy and the SwiftUI fallback's attempts in step after every run
   if (isShellHost()) exportNativeSession();
   if (!runIsUnranked) {
@@ -2878,26 +2909,9 @@ function submitRun(finished: FinishedRun): void {
         if (reusedName && finishedRun === finished) ui.appendGameOverRankNote(`Welcome back, “${name.trim()}”: this run counts for your existing pilot.`);
       },
       onSignIn: () => community.showAuth(showGameOverUi),
-      provisionalRankLine: null as string | null,
+      awaitingRank: comparesWithToday(finished),
     };
-    if (runIsDaily && !runRefunded && !closed) {
-      void loadRivalsOn(runPatrolDate)
-        .then((board) => {
-          if (finishedRun !== finished) return;
-          guestHandlers.provisionalRankLine = guestRankLine({
-            score: finished.score,
-            board,
-            signedIn: false,
-            refunded: false,
-          });
-          ui.showGameOverGuestPrompt(guestHandlers);
-        })
-        .catch(() => {
-          if (finishedRun === finished) ui.showGameOverGuestPrompt(guestHandlers);
-        });
-    } else {
-      ui.showGameOverGuestPrompt(guestHandlers);
-    }
+    ui.showGameOverGuestPrompt(guestHandlers);
     return;
   }
   // retry bypasses the api.online gate — a transient failure marks us offline

@@ -46,10 +46,15 @@ export function goalRivals(
   return ownCallsign === null ? board.entries : board.entries.filter((e) => e.callsign !== ownCallsign);
 }
 
+/** Most rows the server returns for one board (limit clamp on `GET /api/leaderboard/daily`). */
+export const BOARD_MAX_ROWS = 100;
+
 /**
  * Unsigned, non-refunded daily: "Would be #N of M today". Else null. Also null
  * with nobody else on the board: "#1 of 1" says nothing, and the medal or
  * personal-best goal line is already on the screen.
+ * A full board may be cut short: the total is then unknown and left out, and a
+ * score below every row has no known place, so no line.
  */
 export function guestRankLine(opts: {
   score: number;
@@ -59,7 +64,15 @@ export function guestRankLine(opts: {
 }): string | null {
   if (opts.signedIn || opts.refunded || opts.board.length === 0) return null;
   const { rank, total } = provisionalRank(opts.score, opts.board);
+  if (opts.board.length >= BOARD_MAX_ROWS) {
+    return rank > opts.board.length ? null : `Would be #${rank} today`;
+  }
   return `Would be #${rank} of ${total} today`;
+}
+
+/** True while the goal line names a pilot to chase instead of the next medal. */
+export function goalUsesBoard(score: number, thresholds: MedalThresholds): boolean {
+  return score < thresholds.gold && score < 0.4 * thresholds.copper;
 }
 
 /**
@@ -74,7 +87,7 @@ export function goalLine(
   ownBestToday: number,
 ): string | null {
   if (score >= thresholds.gold) return null;
-  if (score < 0.4 * thresholds.copper) {
+  if (goalUsesBoard(score, thresholds)) {
     let nearest: GoalBoardEntry | null = null;
     for (const row of board) {
       if (row.score <= score) continue;

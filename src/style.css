@@ -2069,7 +2069,13 @@ button.link-btn:active {
   color: var(--orion-flare);
 }
 
-/* game-over guest save: name field + save button in the rank-line slot */
+/* game-over guest save: name field + save button in the rank-line slot.
+   The provisional rank arrives later: its line is reserved so nothing moves. */
+.rank-provisional {
+  line-height: 20px;
+  min-height: 20px;
+}
+
 .guest-save-title {
   color: var(--orion-flare);
   font-size: 14px;

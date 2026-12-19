@@ -4595,16 +4595,14 @@ export class Ui {
     /** Rejects with a user-readable message shown under the field. */
     onSave: (name: string) => Promise<void>;
     onSignIn: () => void;
-    /** Guest daily: "Would be #N of M today" above the name prompt. */
-    provisionalRankLine?: string | null;
+    /** Guest daily: keep a line above the name prompt for `setGameOverGuestRank`. */
+    awaitingRank?: boolean;
   }): void {
     const line = document.getElementById("rank-line");
     if (!line) return;
     line.innerHTML = "";
 
-    if (handlers.provisionalRankLine) {
-      line.appendChild(this.el("div", "rank-provisional", handlers.provisionalRankLine));
-    }
+    if (handlers.awaitingRank) line.appendChild(this.el("div", "rank-provisional", ""));
 
     line.appendChild(
       this.el("div", "guest-save-title", "Enter a name to save your score to the leaderboard"),
@@ -4649,6 +4647,16 @@ export class Ui {
     name.addEventListener("keydown", (e) => {
       if (e.key === "Enter") void submit();
     });
+  }
+
+  /**
+   * Fill "Would be #N of M today" in the guest form already on screen. Writes only
+   * its own reserved line: the form keeps its text and focus and does not move, and
+   * once a saved rank has replaced the form there is nothing left to write to.
+   */
+  setGameOverGuestRank(text: string | null): void {
+    const slot = document.querySelector<HTMLElement>("#rank-line .rank-provisional");
+    if (slot) slot.textContent = text ?? "";
   }
 
   /** Update the Daily Patrol menu hint once today's board loads. */

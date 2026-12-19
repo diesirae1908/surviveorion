@@ -3,7 +3,7 @@
  * Run: npx tsx scripts/test-gameover-goal.ts
  */
 import assert from "node:assert/strict";
-import { goalLine, goalRivals, guestRankLine, provisionalRank } from "../src/gameOverGoal.ts";
+import { BOARD_MAX_ROWS, goalLine, goalRivals, goalUsesBoard, guestRankLine, provisionalRank } from "../src/gameOverGoal.ts";
 import type { MedalThresholds } from "../src/medals.ts";
 
 const copper45k: MedalThresholds = { copper: 45_000, silver: 100_000, gold: 200_000 };
@@ -50,6 +50,18 @@ assert.equal(
   "Would be #2 of 2 today",
   "one opponent: rank shown, a tie ranks below",
 );
+
+// --- a full board may be cut short: no total, and no place below its last row ---
+{
+  const full = Array.from({ length: BOARD_MAX_ROWS }, (_, i) => ({ callsign: `P${i}`, score: 1000 - i }));
+  const line = (score: number, board = full) => guestRankLine({ score, board, signedIn: false, refunded: false });
+  assert.equal(line(2000), "Would be #1 today");
+  assert.equal(line(901.5), "Would be #100 today", "still above the last row: the place is known");
+  assert.equal(line(901), null, "tied with the last row: the place is unknown");
+  assert.equal(line(10, full.slice(1)), "Would be #100 of 100 today", "99 rows: the board is complete");
+}
+
+assert.ok(goalUsesBoard(17_999, copper45k) && !goalUsesBoard(18_000, copper45k), "under 40% of copper chases a pilot");
 
 // --- goalRivals: right day only, never yourself ---
 {
