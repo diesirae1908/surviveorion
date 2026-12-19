@@ -4,6 +4,16 @@ Newest first. Every substantive change gets a dated entry here (what changed,
 why, commit hash, follow-ups), committed together with the work. See
 `AGENTS.md` -> "Recording your work".
 
+## 2026-12-19 PT | Keep a newly saved guest and the spent attempt through a retry
+
+Local SQLite checks on `e4284ab` found two gaps. A newly named guest could retry under a different pilot after the first score request failed. Signing in as another pilot and switching back to save could also leave the attempt count at zero.
+
+Guest signup now hands the score to the same retry path as a signed-in finish. Reopening a guest sends only the previous name in `reopenCallsign` and omits the signup field. A missing name cannot create another account and replace the original guest's secret. Older servers reject that request. Ship the server before a new app bundle.
+
+The original pilot keeps at least the spent attempt on returning, including when another device has filed more. A result share keeps that pilot's name without attaching the new pilot's challenge. Enter and Space on a button or link and inside PILOT LOGIN no longer launch a flight.
+
+Tests cover both layouts, the shortcut, the share and guest recovery. No schema, scoring or cap change. A lost response after the server commits still needs a separate fix. Check both routes on an iPhone before release. See git log for the commit.
+
 ## 2026-12-19 PT | A score refused for an expired session waits for the pilot who flew it
 
 When `POST /api/scores` itself returned 401, the result offered Retry forever. Once the app confirmed the expiry, each retry went out with no session. After an account switch, Retry filed the first pilot's score under the new account. A slow success could also show the first pilot's rank under the new name.

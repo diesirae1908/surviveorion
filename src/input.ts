@@ -44,8 +44,9 @@ const STICK_DEADZONE_PX = 10;
 export const EDGE_SWIPE_GUARD_PX = 16;
 
 /** True when the key event is headed for a text field (input/textarea/etc.). */
-export function isTypingTarget(target: EventTarget | null): boolean {
+export function isTypingTarget(target: EventTarget | null, code?: string): boolean {
   if (!(target instanceof HTMLElement)) return false;
+  if ((code === "Enter" || code === "Space") && target.closest("button, a[href], [role=button]")) return true;
   return (
     target instanceof HTMLInputElement ||
     target instanceof HTMLTextAreaElement ||
@@ -88,7 +89,7 @@ export class Input {
       if (e.repeat) return;
       // typing in a form field (e.g. callsign) must not be swallowed by
       // flight keys — preventDefault on WASD would block those letters
-      if (isTypingTarget(e.target)) return;
+      if (isTypingTarget(e.target, e.code)) return;
       this.keys.add(e.code);
       if (this.pressed("pause")) this.onPause?.();
       // stop arrows/space (and any rebound equivalents) from scrolling the page

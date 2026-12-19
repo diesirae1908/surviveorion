@@ -453,22 +453,28 @@ export class Api {
    * already existed as this device's guest pilot (scores merge into it).
    * A name owned by another device rejects with a 409.
    */
-  async guestSignup(callsign: string, country: string): Promise<boolean> {
+  async guestSignup(callsign: string, country: string, mode: "save" | "reopen" = "save"): Promise<boolean> {
+    const viewer = this.signIn;
     const r = await this.request<{
       token: string;
       user: UserInfo;
       existing?: boolean;
       guestSecret?: string;
     }>("POST", "/api/auth/guest", {
-      callsign,
+      ...(mode === "reopen" ? { reopenCallsign: callsign } : { callsign }),
       country,
       guestSecret: localStorage.getItem(GUEST_SECRET_KEY) ?? undefined,
     });
+    if (mode === "reopen" && (viewer !== this.signIn || !r.existing)) {
+      throw new ApiError("could not reopen this guest pilot", 409);
+    }
     this.setSession(r.token, r.user);
+    const guestSession = this.signIn;
     if (r.guestSecret) localStorage.setItem(GUEST_SECRET_KEY, r.guestSecret);
     this.hasPassword = false;
     this.isGuest = true;
     await this.refreshClipInbox();
+    if (guestSession !== this.signIn) throw new ApiError("pilot changed while saving", 409);
     return !!r.existing;
   }
 

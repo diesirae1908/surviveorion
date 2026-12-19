@@ -881,6 +881,56 @@ for (const v2 of [false, true]) {
     });
   }
 
+  await test(`${tag}: a guest's first failed score stays with the name already claimed`, async () => {
+    for (const expired of [false, true]) {
+      const { env, call } = boot({}, v2);
+      call.showGameOverUi();
+      input()!.value = "Alpha";
+      await tap("Save score");
+      assert.ok(button("Already a pilot? Sign in")?.disabled);
+      reqs.at(-1)!.ok({ token: "a", user: ALPHA.user, guestSecret: "s" });
+      await flush();
+      accounts().at(-1)!.ok({ ...ALPHA, guest: true });
+      await flush();
+      if (expired) scores()[0].ok({}, 401);
+      else scores()[0].fail();
+      await flush();
+      assert.ok(!button("Save score") && !button("Already a pilot? Sign in"));
+      store.set("orion.session", "b");
+      const adopted = env.api.adoptStoredSession();
+      accounts().at(-1)!.ok(BRAVO);
+      await adopted;
+      if (expired) assert.ok(button("Sign back in"));
+      else {
+        await tap("Retry");
+        assert.match(line(), /Alpha flew this run/);
+      }
+      assert.equal(scores().length, 1);
+    }
+  });
+
+  await test(`${tag}: switching back to recover a score keeps the spent attempt`, async () => {
+    for (const serverUsed of [0, 3]) {
+      const { send, settings, refuse } = await shellResult(v2);
+      const spent = save.loadDailyAttempts().used;
+      assert.equal(spent, 1);
+      await refuse();
+      await send("expireSession", "a");
+      await tap("Sign back in");
+      const noScores = { date: TODAY, used: 0, best: 0 };
+      await settings("b", { ...BRAVO, dailyToday: noScores });
+      assert.equal(save.loadDailyAttempts().used, 0, "Bravo owes no attempt");
+      await tap("Switch pilot");
+      await settings("c", { ...ALPHA, dailyToday: { ...noScores, used: serverUsed } });
+      assert.equal(scores().length, 2);
+      scores()[1].ok(SAVED);
+      await flush();
+      const local = save.loadDailyAttempts();
+      assert.equal(local.used, Math.max(spent, serverUsed), "keep a higher count from another device");
+      assert.equal(local.best?.attempt, spent);
+    }
+  });
+
   await test(`${tag}: a rank that lands after a change of pilot stays with the first one`, async () => {
     for (const me of [BRAVO, { ...ALPHA, joinedAt: 2 }]) {
       const { env, seen, settings } = await shellResult(v2);
@@ -987,7 +1037,8 @@ for (const v2 of [false, true]) {
     await tap("Sign back in");
     await tap("Sign back in");
     assert.equal(signups().length, 1);
-    assert.deepEqual([signups()[0].body.callsign, signups()[0].body.guestSecret], ["Alpha", "s"]);
+    assert.deepEqual([signups()[0].body.reopenCallsign, signups()[0].body.guestSecret], ["Alpha", "s"]);
+    assert.ok(!("callsign" in signups()[0].body), "older servers must reject a reopen instead of creating the name");
     signups()[0].fail();
     await flush();
     assert.match(line(), /Couldn't reach the leaderboard/);
@@ -1101,6 +1152,38 @@ await test("a full board (100 rows) never claims a total or a place below it", a
   boards()[0].ok(full);
   await flush();
   assert.equal(goalText(), "Beat your best today: 500");
+});
+
+await test("Enter and Space activate focused controls and never fly from PILOT LOGIN", async () => {
+  const { isTypingTarget } = await import("../src/input");
+  const handler = main.code.match(/window\.addEventListener\("keydown", [\s\S]*?^}\);/m)?.[0];
+  assert.ok(handler);
+  const { env } = boot();
+  const community = pilotLogin(env);
+  let key: (e: any) => void = noop;
+  let flights = 0;
+  const scope = {
+    window: { addEventListener: (_: string, fn: typeof key) => { key = fn; } },
+    isTypingTarget, armLazyWebAudio: noop, state: "gameover", gameOverUiShown: true,
+    ui: { hasPatrolComplete: () => false }, community, doLaunch: () => flights++,
+  };
+  new Function("scope", `with (scope) { ${handler} }`)(scope);
+  g.HTMLElement = El;
+  g.HTMLInputElement = g.HTMLTextAreaElement = g.HTMLSelectElement = class extends El {};
+  for (const code of ["Enter", "Space"]) {
+    body.innerHTML = "";
+    flights = 0;
+    for (const tag of ["button", "a"]) {
+      const target = Object.assign(new El(tag), { closest: (s: string) => s.includes(tag === "a" ? "a[href]" : "button") });
+      key({ code, target });
+    }
+    assert.equal(flights, 0);
+    key({ code, target: null });
+    assert.equal(flights, 1, "shortcut stays available on the result");
+    community.showAuth(noop);
+    key({ code, target: null });
+    assert.equal(flights, 1, "no new launch behind a login");
+  }
 });
 
 if (!process.exitCode) console.log("\nAll result-board checks passed.");

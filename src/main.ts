@@ -137,6 +137,7 @@ import {
   markFirstFlightDone,
   recordDailyResult,
   refundDailyAttempt,
+  restoreSpentAttempt,
   sameDailyOwner,
   shouldStartFirstFlight,
   useDailyAttempt,
@@ -1224,8 +1225,9 @@ function shareCurrent(format: ShareFormat): Promise<ShareOutcome> {
         ? medalForScore(dailyBestScoreToday(), medalThresholdsFor(mutatorsToday, currentPatrolDateStr(), PREVIEW_FLAGS))
         : undefined;
   // ui.challenge: {} unless the switch is on and the pilot's own link is already cached
-  const extras = closed ? {} : challengeShareExtras(runShare ? runShare.score : null);
-  const sendBackCode = challengeSendBackCode(runShare !== null);
+  const otherPilot = runShare && finishedRun && !pilotStillOn(finishedRun) ? finishedRun.pilot : null;
+  const extras = closed || otherPilot ? {} : challengeShareExtras(runShare ? runShare.score : null);
+  const sendBackCode = otherPilot ? null : challengeSendBackCode(runShare !== null);
   return sharePatrol(
     {
       dayNumber: dailyNumber(),
@@ -1235,7 +1237,7 @@ function shareCurrent(format: ShareFormat): Promise<ShareOutcome> {
       mutatorNames: sourceMutatorNames ?? todaysMutatorNames,
       medal,
       preview: PREVIEW_ACTIVE,
-      callsign: api.user?.callsign || undefined,
+      callsign: (otherPilot ?? api.user)?.callsign || undefined,
       resultParams: clientFlagsSnapshot(PREVIEW_FLAGS).result,
       ...extras,
     },
@@ -3010,11 +3012,14 @@ function submitRun(finished: FinishedRun): void {
    */
   const syncDayRecord = (): void => {
     if (!finished.countsToday || finished !== latestDailyResult || finished.day !== patrolDateStr()) return;
+    // Only a returning pilot has a confirmed attempt to restore. A first guest save has none.
+    if (finished.pilot?.joinedAt != null) restoreSpentAttempt(finished.day, finished.pilot.joinedAt, finished.attempt);
     const local = loadDailyAttempts();
     finished.dayOwner = local;
     finished.dayBest = local.best?.score ?? 0;
   };
-  if (!api.signedIn) {
+  let pilot = (finished.pilot = currentPilot());
+  const promptGuest = (): void => {
     if (api.online) void api.logRun(run).catch(() => {}); // analytics only, fire-and-forget
     // past midnight a guest can only be filed with launch proof and the switch on: without
     // them, do not ask for a name the score cannot use
@@ -3026,8 +3031,7 @@ function submitRun(finished: FinishedRun): void {
     }
     const guestHandlers = {
       onSave: async (name: string) => {
-        // skip signup on a retry where the account was created but the score
-        // submit failed — the session is already live
+        if (finished.pilot) return;
         let reusedName = false;
         if (!api.signedIn) {
           // The patrol may have rolled over while the name form was open.
@@ -3050,43 +3054,40 @@ function submitRun(finished: FinishedRun): void {
         // shell: the guest session now exists, hand it to the Keychain before anything else can fail
         if (isShellHost()) shellSignedOutPosted = false;
         if (isShellHost()) exportNativeSession();
-        finished.pilot = currentPilot();
-        let filed: SubmitResult;
-        try {
-          filed = await api.submitScore(run);
-        } catch (e) {
-          if (!handlePatrolRefusal(e)) throw e;
-          return;
-        }
-        renderRankResult(filed, finished);
+        // Once signup succeeds the name form must never be used to retry under another account.
+        pilot = finished.pilot = currentPilot();
+        if (finishedRun === finished) ui.showGameOverScoring();
+        await trySubmit();
         // the name matched this device's existing guest pilot: scores merge
-        if (reusedName && finishedRun === finished) ui.appendGameOverRankNote(`Welcome back, “${name.trim()}”: this run counts for your existing pilot.`);
+        if (reusedName && saved && finishedRun === finished && pilotStillOn(finished)) ui.appendGameOverRankNote(`Welcome back, “${name.trim()}”: this run counts for your existing pilot.`);
       },
       onSignIn: () => community.showAuth(showGameOverUi),
       awaitingRank: comparesWithToday(finished),
     };
     ui.showGameOverGuestPrompt(guestHandlers);
-    return;
-  }
+  };
   // From here the run belongs to this pilot: no other account may file it.
-  const pilot = (finished.pilot = currentPilot());
+  let saved = false;
   let sent = false; // in flight or filed; only a failure opens it again
   // retry bypasses the api.online gate: a transient failure marks us offline
-  const trySubmit = (): void => {
+  const trySubmit = async (): Promise<void> => {
     if (sent) return;
     if (!pilotStillOn(finished)) return askForPilot();
     sent = true;
     const session = api.signIn;
-    api
-      .submitScore(run)
-      .then((r) => renderRankResult(r, finished))
-      .catch((e) => {
-        sent = false;
-        if (finishedRun !== finished || handlePatrolRefusal(e)) return;
-        if (!(e instanceof ApiError) || e.status !== 401) ui.showGameOverSubmitError(trySubmit);
-        else if (session === api.signIn) askForPilot();
-        else trySubmit(); // refused for a session already replaced: the new one decides
-      });
+    let result: SubmitResult;
+    try {
+      result = await api.submitScore(run);
+    } catch (e) {
+      sent = false;
+      if (finishedRun !== finished || handlePatrolRefusal(e)) return;
+      if (!(e instanceof ApiError) || e.status !== 401) ui.showGameOverSubmitError(trySubmit);
+      else if (session === api.signIn) askForPilot();
+      else void trySubmit(); // refused for a session already replaced: the new one decides
+      return;
+    }
+    saved = true;
+    renderRankResult(result, finished);
   };
   /** The session was refused or replaced. Say the score is not saved and who can save it. */
   const askForPilot = (): void => {
@@ -3120,7 +3121,7 @@ function submitRun(finished: FinishedRun): void {
       // a guest has no password: this device's secret reopens the account, as in the save form
       reclaiming = true;
       try {
-        await api.guestSignup(pilot.callsign, pilot.country);
+        await api.guestSignup(pilot.callsign, pilot.country, "reopen");
         if (isShellHost()) shellSignedOutPosted = false;
         if (isShellHost()) exportNativeSession();
         return await afterSignIn();
@@ -3154,7 +3155,8 @@ function submitRun(finished: FinishedRun): void {
     ui.showGameOverScoring();
     trySubmit();
   };
-  trySubmit();
+  if (api.signedIn) void trySubmit();
+  else promptGuest();
 }
 
 input.onPause = () => {
@@ -3716,7 +3718,7 @@ if (!IS_NATIVE_PLAY) {
 // keyboard players can enter with any key; any input after a short beat skips
 window.addEventListener("keydown", (e) => {
   if (e.repeat) return;
-  if (isTypingTarget(e.target)) return; // don't hijack keys typed into a form field
+  if (isTypingTarget(e.target, e.code)) return;
   armLazyWebAudio();
   if (state === "gate" && !PHONE_LANDING) {
     ui.clearScreens();
@@ -3724,7 +3726,7 @@ window.addEventListener("keydown", (e) => {
   } else if (state === "intro" && fx && fx.t * INTRO_SECONDS > INTRO_SKIP_AFTER) {
     endIntro();
   } else if (state === "gameover" && gameOverUiShown && (e.code === "Space" || e.code === "Enter")) {
-    if (ui.hasPatrolComplete()) return;
+    if (community.isOpen || ui.hasPatrolComplete()) return;
     doLaunch(true); // instant retry without reaching for the mouse
   } else {
     skipDeathCinematic();

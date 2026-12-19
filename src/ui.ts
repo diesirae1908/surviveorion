@@ -4667,7 +4667,7 @@ export class Ui {
     line.appendChild(row);
     const error = this.el("div", "form-error", "");
     line.appendChild(error);
-    const signIn = this.el("button", "link-btn", "Already a pilot? Sign in");
+    const signIn = this.el("button", "link-btn", "Already a pilot? Sign in") as HTMLButtonElement;
     signIn.addEventListener("click", () => handlers.onSignIn());
     line.appendChild(signIn);
 
@@ -4686,12 +4686,14 @@ export class Ui {
       }
       error.textContent = "";
       save.disabled = true;
+      signIn.disabled = true;
       save.textContent = "Saving…";
       try {
         await handlers.onSave(value);
       } catch (e) {
         error.textContent = e instanceof Error ? e.message : "couldn't save, try again";
         save.disabled = false;
+        signIn.disabled = false;
         save.textContent = "Save score";
       }
     };

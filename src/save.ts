@@ -478,6 +478,14 @@ export function useDailyAttempt(date = patrolDayString()): DailyAttempts {
   return state;
 }
 
+/** Signing back in can replace this device's count with just the scores already filed. */
+export function restoreSpentAttempt(date: string, ownerSince: number, attempt: number): void {
+  const state = loadDailyAttempts();
+  if (state.date !== date || state.ownerSince !== ownerSince || state.used >= attempt) return;
+  state.used = attempt;
+  saveDailyAttempts(state);
+}
+
 /** Return an attempt (death inside the free-death window: the run is free) to the day it was spent on. */
 export function refundDailyAttempt(date = patrolDayString()): void {
   const state = loadDailyDay(date);

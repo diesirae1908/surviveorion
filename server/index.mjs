@@ -925,7 +925,10 @@ const routes = {
   // owner as before.
   "POST /api/auth/guest": async (req, res, user) => {
     if (!authRateLimitOk(clientIp(req), "guest", 10)) return json(res, 429, { error: "slow down" });
-    const { callsign, country = "", guestSecret } = await readBody(req);
+    const { callsign: newName, reopenCallsign, country = "", guestSecret } = await readBody(req);
+    // Recovery deliberately omits the signup field so even an older server cannot create a replacement.
+    const reopening = reopenCallsign !== undefined;
+    const callsign = reopening ? reopenCallsign : newName;
     if (typeof callsign !== "string" || !CALLSIGN_RE.test(callsign.trim()))
       return json(res, 400, { error: "callsign must be 3-20 letters, digits, - or _" });
     if (typeof country !== "string" || !COUNTRY_RE.test(country))
@@ -964,6 +967,7 @@ const routes = {
       });
     }
 
+    if (reopening) return json(res, 409, { error: "could not reopen this guest pilot" });
     // New account: this IS a callsign creation, so the filter applies here.
     if (isNicknameBlocked(callsign.trim())) return json(res, 400, { error: pickRejectionMessage() });
     const secret = newGuestSecret();

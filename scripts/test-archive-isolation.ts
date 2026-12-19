@@ -379,6 +379,21 @@ await scenario("late rank after pilot change", async () => {
   check("equal score on another pilot never inherits the late rank", same(today(), other), today());
 });
 
+await scenario("sharing a result after switching accounts", async () => {
+  seed();
+  const t = boot({ challengeShareExtras: () => ({ challengeUrl: "wrong-link" }) });
+  Object.assign(t.env.api, { signIn: {}, joinedAt: 1 });
+  launch(t, "daily");
+  die(t, 30, 500);
+  t.pending[0].ok(answer(2));
+  await flush();
+  Object.assign(t.env.api, { signIn: {}, joinedAt: 2, user: { callsign: "Other", country: "CA" } });
+  await t.call.shareCurrent("square");
+  const card = t.env.shared.at(-1);
+  check("result keeps the original name and rank without the new pilot's link",
+    card.callsign === "Pilot" && card.rank === 2 && !card.challengeUrl, card);
+});
+
 await scenario("late rank when a callsign moves", async () => {
   const cases: [string, object, string, number, number | null][] = [
     ["another account with the same callsign never inherits it", { owner: "pilot", ownerSince: 1 }, "Pilot", 2, null],

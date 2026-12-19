@@ -428,10 +428,18 @@ process.channel?.unref();`;
       return { status: res.status, body: await res.json().catch(() => ({})) };
     };
 
+    // Reopening an old name must never create it or issue a replacement device secret.
+    const missing = await call("POST", "/api/auth/guest", { body: { reopenCallsign: "GuestPilotS4", country: "CA" } });
+    check("a missing guest stays missing", missing.status === 409 && !missing.body.token && !missing.body.guestSecret);
     // Create passwordless guest account
     const guestRes = await call("POST", "/api/auth/guest", { body: { callsign: "GuestPilotS4", country: "CA" } });
     check("created passwordless guest pilot", guestRes.status === 200 && !!guestRes.body.token);
     const guestToken: string = guestRes.body.token;
+    const reopened = await call("POST", "/api/auth/guest", {
+      body: { reopenCallsign: "GuestPilotS4", country: "CA", guestSecret: guestRes.body.guestSecret },
+    });
+    check("reopening returns the same guest without changing the device secret",
+      reopened.status === 200 && reopened.body.existing === true && !!reopened.body.token && !reopened.body.guestSecret);
 
     // Server rejects passwordless guest from Stripe checkout with 403 RECOVERABLE_ACCOUNT_REQUIRED
     const guestCheckout = await call("POST", "/api/billing/checkout", {

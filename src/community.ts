@@ -72,6 +72,9 @@ export class CommunityUi {
   private backAction: (() => void) | null = null;
   /** The screen element we last rendered (stale-check for popstate). */
   private currentScreen: HTMLElement | null = null;
+  get isOpen(): boolean {
+    return !!this.currentScreen && this.root.contains(this.currentScreen);
+  }
   /** 1 while our sentinel history entry is pushed (system back support). */
   private navDepth = 0;
   /** Tab bar for the WINGMATES tab screen (null = ui.lobby.tabBar is off). Set by main.ts. */
