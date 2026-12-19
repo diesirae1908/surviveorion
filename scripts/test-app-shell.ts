@@ -200,13 +200,13 @@ check("swift: PremiumContext maps web paywall sources safely with generic fallba
 check("ui: showCustomScreen passes this.lobbyParams into tabBar", /showCustomScreen[\s\S]{0,300}tabBar\(opts\.tab, this\.tabCallbacks\(\), this\.lobbyParams\)/.test(ui));
 check("main: the app never logs a web visit", /if \(!isAppBinary\(\)\) api\.logVisit/.test(main));
 check("main: community sign in / profile route to native Settings in the shell", /community\.nativeAccountRoute = /.test(main) && /type: "openSettings", section/.test(main));
-check("main: session export after runs, guest signup and auth change (shell only)", (main.match(/if \(isShellHost\(\)\) exportNativeSession\(\)/g) ?? []).length === 3);
+check("main: session export after runs, guest signup, guest reopening and auth change (shell only)", (main.match(/if \(isShellHost\(\)\) exportNativeSession\(\)/g) ?? []).length === 4);
 check("native: chrome{playing} goes to the bridge in the shell", /isShellHost\(\)\) \{[^}]*type: "chrome", playing/.test(native));
 check("native: shell-only messages are no-ops elsewhere", /export function postShell\(msg: ShellMessage\): void \{\s*if \(!isShellHost\(\)\) return;/.test(native));
 {
   const comm = src("src/community.ts");
   const profile = comm.slice(comm.indexOf("showProfile(): void {"), comm.indexOf("showPilot(callsign"));
-  check("community: sign in routes to native Settings in the shell", /showAuth\(onDone: \(\) => void\): void \{\s*if \(this\.nativeAccountRoute\?\.\("pilot", onDone\)\) return;/.test(comm));
+  check("community: sign in routes to native Settings in the shell", /showAuth\(onDone: \(\) => void, onBack\?: \(\) => void\): void \{\s*if \(this\.nativeAccountRoute\?\.\("pilot", onDone\)\) return;/.test(comm));
   check("community: the web profile stays in the shell (no early native route)", !/showProfile\(\): void \{\s*if \(this\.nativeAccountRoute/.test(comm));
   check("community: in the shell the profile swaps sign out and delete for one native Account button", /const route = this\.nativeAccountRoute;\s*if \(route\) \{[\s\S]*?Account \(sign out, delete\)[\s\S]*?\} else \{[\s\S]*?this\.api\.logout\(\)/.test(profile) && /if \(!route\) danger\.appendChild\(/.test(profile) && /if \(!route\) body\.appendChild\(danger\)/.test(profile));
 }

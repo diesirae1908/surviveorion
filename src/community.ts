@@ -283,9 +283,10 @@ export class CommunityUi {
 
   // --- auth ---
 
-  showAuth(onDone: () => void): void {
+  /** `onBack`: where Back goes on the web form (default: the menu). */
+  showAuth(onDone: () => void, onBack?: () => void): void {
     if (this.nativeAccountRoute?.("pilot", onDone)) return;
-    const { screen, body, error } = this.screen("PILOT LOGIN");
+    const { screen, body, error } = this.screen("PILOT LOGIN", onBack);
     body.appendChild(
       this.el("div", "field-hint center", "Enter the ranks. Your scores join the leaderboard."),
     );

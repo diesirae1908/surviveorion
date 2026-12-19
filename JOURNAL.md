@@ -4,6 +4,18 @@ Newest first. Every substantive change gets a dated entry here (what changed,
 why, commit hash, follow-ups), committed together with the work. See
 `AGENTS.md` -> "Recording your work".
 
+## 2026-12-19 PT | A score refused for an expired session waits for the pilot who flew it
+
+When `POST /api/scores` itself returned 401, the result offered Retry forever. Once the app confirmed the expiry, each retry went out with no session. After an account switch, Retry filed the first pilot's score under the new account. A slow success could also show the first pilot's rank under the new name.
+
+A submitted run now keeps its pilot. A 401 replaces Retry with a sign-in prompt that says the score is not saved and names the pilot. When the same account returns, the frozen run is sent once, with the same score, date and run token. Any other account is told the score is not saved and can switch back. Retry after a lost connection makes the same check. A late rank stays under the name of the pilot who flew, with no share rank, challenge link, badges or orders for the new session.
+
+The account creation time from `/api/me` decides who is who, so a rename still matches and a reused callsign does not. If it cannot be read, nothing is sent and the pilot can try again. The API client kept the previous account's time after a sign-in. It now clears it and takes the new one. The patrol calendar reads the same value, so its first day is also right before a reload.
+
+A guest pilot has no password, so the button reopens the account with this device's secret, like the save form. On the website PILOT LOGIN replaces the result, so the result is painted again once without recording or sending anything else, and Back returns to it. In the app a late expiry notice no longer cancels a sign-in that is still open.
+
+`test:result-board` runs both layouts against the real client, sign-in screen and the scripts in `WebPlay.swift`. The 32 new checks fail on `e278db3`. No server, Swift, storage, cap, date or entitlement change, and no switch for a correction. Check an expired session on a device before release: same pilot, another pilot and a guest. See `git log` for the commit.
+
 ## 2026-12-19 PT | The iPhone shell keeps its newest state when iOS ends its page
 
 iOS can end the shell's page process to free memory. The app then reloaded the page with the start script built at launch. That script could put back the earlier account, a signed-out token, an old guest secret and a lower attempt count. The address also kept the Gold hint from launch.

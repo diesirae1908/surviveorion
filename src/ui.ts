@@ -4618,6 +4618,21 @@ export class Ui {
     line.appendChild(retry);
   }
 
+  /** The score is on its way again: take the old message and its button down. */
+  showGameOverScoring(): void {
+    const line = document.getElementById("rank-line");
+    if (line) line.innerHTML = `<div class="field-hint center dim">Scoring…</div>`;
+  }
+
+  /** A score only the pilot who flew it can save. `text` is plain; no action when nothing can save it. */
+  showGameOverSignIn(text: string, action: { label: string; onClick: () => void } | null): void {
+    const line = document.getElementById("rank-line");
+    if (!line) return;
+    line.innerHTML = "";
+    line.appendChild(this.el("div", "form-error", escapeHtml(text)));
+    if (action) line.appendChild(this.button(action.label, true, action.onClick));
+  }
+
   /**
    * Unsigned players: inline save-score form in the rank-line slot.
    * A name is enough — the save handler creates the account and files the run.

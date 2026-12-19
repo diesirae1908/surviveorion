@@ -285,6 +285,7 @@ export class Api {
     this.token = token;
     this.signIn = {};
     this.user = user;
+    this.joinedAt = null; // the previous account's, until /api/me answers for this one
     localStorage.setItem(TOKEN_KEY, token);
   }
 
@@ -306,6 +307,7 @@ export class Api {
     ordersToday?: { date: string; done: string[] };
     dailyToday?: DailyTodayInfo;
   }): void {
+    if (me.joinedAt !== undefined) this.joinedAt = me.joinedAt;
     this.clipInbox = !!me.clipInbox;
     // Switch registry creator preview: only the allowlisted account ever gets one.
     try {
@@ -565,6 +567,7 @@ export class Api {
       this.token = stored;
       this.signIn = {};
       this.user = null;
+      this.joinedAt = null;
     }
     await this.refreshAccount();
   }
@@ -583,6 +586,7 @@ export class Api {
     const signIn = this.signIn;
     try {
       const me = await this.request<{
+        joinedAt?: number;
         clipInbox?: boolean;
         tier?: "free" | "premium" | "admin";
         premiumActive?: boolean;

@@ -92,6 +92,9 @@ class El {
   focus(): void {
     doc.activeElement = this;
   }
+  contains(e: El): boolean {
+    return this.all().includes(e);
+  }
   all(): El[] {
     return this.children.flatMap((c) => [c, ...c.all()]);
   }
@@ -169,6 +172,7 @@ const { shouldSubmit } = await import("../src/flags");
 const { sanitizeCallsignForDisplay } = await import("../src/nickname");
 const { Api, ApiError } = await import("../src/api");
 const { Ui, deriveGameOverRank } = await import("../src/ui");
+const { CommunityUi } = await import("../src/community");
 const { parseSessionEvent, parseTierEvent, shellForceRequested } = await import("../src/appShell");
 
 const ROOT = path.resolve(new URL(".", import.meta.url).pathname, "..");
@@ -177,7 +181,7 @@ const LIFTED = [
   "archivePatrolDate", "isArchiveRun", "currentPatrolDateStr", "datedBoard", "rivalsOn", "readCombinedDaily",
   "fillDailyBoard", "fillLobbyWeek",
   "renderPatrolCalendar", "monthKeyStr", "bootShellHost", "shellRepaint",
-  "comparesWithToday", "refreshResultBoard", "showGameOverUi", "renderRankResult", "submitRun", "fillDailyBoard",
+  "comparesWithToday", "refreshResultBoard", "showGameOverUi", "currentPilot", "pilotStillOn", "renderRankResult", "submitRun", "fillDailyBoard",
 ];
 const js = LIFTED.map((name) => {
   const fn = main.code.match(new RegExp(`^(?:async )?function ${name}\\([\\s\\S]*?^}`, "m"));
@@ -340,6 +344,16 @@ function swiftScript(name: string, literals: (string | null)[]): string {
   if (!js) throw new Error(`WebPlay.swift no longer has ${name}()`);
   return js.replace(/\\\(Self\.jsLiteral\([\w.]+\)\)/g, () => JSON.stringify(literals.shift()));
 }
+/** The real sign-in screen. Back runs the popstate the browser would send. */
+function pilotLogin(env: Env): any {
+  const listen = g.window.addEventListener;
+  let pop = noop;
+  g.window.addEventListener = (type: string, f: () => void) => type === "popstate" && (pop = f);
+  const ui = new CommunityUi(body as any, env.api, () => env.showMenu(), noop);
+  g.window.addEventListener = listen;
+  g.history = { pushState: noop, back: () => pop() };
+  return ui;
+}
 /** The app shell with Alpha signed in and 12,000 cached for today in an open calendar. */
 async function shellCalendar() {
   const t = boot();
@@ -350,7 +364,7 @@ async function shellCalendar() {
   g.window.addEventListener = (type: string, f: (e: Event) => void) => (on[type] = f);
   g.window.dispatchEvent = (e: Event) => on[e.type]?.(e);
   Object.assign(env, {
-    parseSessionEvent, parseTierEvent, shellForceRequested, location: g.window.location, community: {}, menus: 0,
+    parseSessionEvent, parseTierEvent, shellForceRequested, location: g.window.location, community: pilotLogin(env), menus: 0,
     postShell: (m: any) => posts.push(m), flagsReady: async () => {}, decideShell: () => ({ on: true }), SHELL_FLAGS_WAIT_MS: 1,
     syncLobbyFlags: noop, applyCreatorAccess: noop, setNativeGold: noop, showMenu: () => env.menus++,
     shellSignedOutPosted: false, pendingNativeAuth: null, shellState: { on: false },
@@ -359,7 +373,7 @@ async function shellCalendar() {
   env.ui.showPatrolCalendar = (best: number | null) => painted.push(best);
   store.set("orion.session", "a");
   const adopted = env.api.adoptStoredSession();
-  reqs.at(-1)!.ok({ user: { callsign: "Alpha", country: "CA" } });
+  reqs.at(-1)!.ok({ user: { callsign: "Alpha", country: "CA" }, joinedAt: 1, dailyToday: { date: TODAY, used: 1, best: 0 } });
   await adopted;
   await call.bootShellHost();
   call.renderPatrolCalendar();
@@ -732,6 +746,342 @@ await test("archive, preview, unranked and refunded runs read no board", async (
   }
   boot({ runRefunded: true }).call.showGameOverUi();
   assert.ok(input(), "a refunded guest run keeps its form");
+});
+
+// --- a refused score waits for the pilot who flew it ---
+
+const line = (): string => (body.querySelector("#rank-line")?.text() ?? "").replaceAll("&#39;", "'");
+const tap = async (label: string): Promise<void> => {
+  const b = button(label);
+  assert.ok(b, `no "${label}" button in: ${body.text()}`);
+  b.on.click[0]({});
+  await flush();
+};
+const accounts = (): Req[] => reqs.filter((r) => r.url.endsWith("/api/me"));
+const SAVED = { best: 500, worldRank: null, countryRank: null, dailyRank: 3 };
+const DAY = { dailyToday: { date: TODAY, used: 1, best: 0 } };
+const ALPHA = { user: { callsign: "Alpha", country: "CA" }, joinedAt: 1, ...DAY };
+const BRAVO = { user: { callsign: "Bravo", country: "FR" }, joinedAt: 2, ...DAY };
+/** Counts what a second pass through the result must not repeat. */
+function watch(env: Env): { paints: number; reviews: number; mints: number } {
+  const seen = { paints: 0, reviews: 0, mints: 0 };
+  const paint = env.ui.showGameOver.bind(env.ui);
+  env.ui.showGameOver = (stats: any) => (seen.paints++, paint(stats));
+  env.recordReviewCandidate = () => seen.reviews++;
+  env.challengeAllowed = () => true;
+  env.MINT_HOLD_MAX_MS = 0;
+  env.prefetchChallengeMint = async () => seen.mints++;
+  return seen;
+}
+/** Alpha's result in the app shell, with the score sent and not answered. */
+async function shellResult(v2: boolean, guest = false) {
+  const t = await shellCalendar();
+  t.api.isGuest = guest;
+  Object.assign(t.env, {
+    state: "gameover", isShellHost: () => true, exports: 0, exportNativeSession: () => t.env.exports++,
+    clientFlagsSnapshot: () => ({ result: { resultV2: v2 }, funnel: null }),
+  });
+  const seen = watch(t.env);
+  t.call.showGameOverUi();
+  await flush();
+  assert.equal(scores().length, 1);
+  /** Settings closes with this session in the Keychain. `me` null: /api/me cannot be reached. */
+  const settings = async (token: string, me: object | null) => {
+    await t.send("pushSession", token, null);
+    g.window.dispatchEvent(new Event("shellSettingsClosed"));
+    const check = accounts().at(-1)!;
+    if (me) check.ok(me);
+    else check.fail();
+    await flush();
+  };
+  const refuse = async () => {
+    scores().at(-1)!.ok({ error: "not signed in" }, 401);
+    await flush();
+  };
+  return { ...t, seen, settings, refuse };
+}
+/** Alpha's result on the website, refused. Login goes through the real PILOT LOGIN screen. */
+async function webResult(v2: boolean) {
+  const t = boot({}, v2);
+  const { env, call } = t;
+  env.community = pilotLogin(env);
+  const entry = env.api.login("Alpha", "x");
+  reqs.at(-1)!.ok({ token: "a", user: ALPHA.user });
+  await flush();
+  accounts().at(-1)!.ok(ALPHA);
+  await entry;
+  const seen = watch(env);
+  call.showGameOverUi();
+  scores()[0].ok({ error: "not signed in" }, 401);
+  await flush();
+  const login = async (token: string, me: any, reachable = true) => {
+    const [name, password] = body.all().filter((e) => e.tag === "input");
+    name.value = me.user.callsign;
+    password.value = "x";
+    body.all().filter((e) => e.text() === "Sign in" && e.on.click).at(-1)!.on.click[0]({});
+    await flush();
+    reqs.at(-1)!.ok({ token, user: me.user });
+    await flush();
+    if (reachable) accounts().at(-1)!.ok(me);
+    else accounts().at(-1)!.fail();
+    await flush();
+  };
+  return { ...t, seen, login };
+}
+
+for (const v2 of [false, true]) {
+  const tag = v2 ? "result v2" : "old layout";
+
+  await test(`${tag}: shell, a refused score is filed once after the same pilot signs back in`, async () => {
+    const { env, seen, posts, send, settings, refuse } = await shellResult(v2);
+    const used = save.loadDailyAttempts().used;
+    await refuse();
+    assert.match(line(), /Score not saved.*Sign back in as Alpha/);
+    assert.ok(!button("Retry") && posts.filter((p) => p.type === "signedOut").length === 1);
+    const prompt = button("Sign back in");
+    await send("expireSession", "a");
+    assert.ok(button("Sign back in") === prompt && env.menus === 0, "the confirmed expiry redraws nothing");
+    await tap("Sign back in");
+    assert.equal(posts.at(-1).type, "openSettings");
+    assert.equal(scores().length, 1, "nothing is sent without a session");
+    await settings("b", ALPHA);
+    assert.equal(scores().length, 2);
+    assert.equal(scores()[1].headers.Authorization, "Bearer b");
+    assert.deepEqual(scores()[1].body, scores()[0].body, "the same frozen run");
+    assert.ok(/Scoring/.test(line()) && !button("Sign back in"));
+    scores()[1].ok(SAVED);
+    await flush();
+    assert.match(line(), /#3.*Alpha/);
+    assert.equal(save.loadDailyAttempts().best?.rank, 3);
+    assert.equal(save.loadDailyAttempts().used, used);
+    await settings("b", ALPHA);
+    await settings("c", ALPHA);
+    assert.equal(scores().length, 2, "later handovers send nothing");
+    assert.deepEqual(seen, { paints: 1, reviews: 1, mints: 1 });
+    assert.equal(reqs.filter((r) => r.url.endsWith("/api/runs")).length, 0);
+  });
+
+  for (const [who, me, says] of [
+    ["another pilot", BRAVO, /Score not saved\. Alpha flew this run and you are signed in as Bravo/],
+    ["another account reusing the callsign", { ...ALPHA, joinedAt: 2 }, /Score not saved\. You are signed in to a different Alpha account/],
+  ] as const) {
+    await test(`${tag}: shell, ${who} cannot file the score; switching back can`, async () => {
+      const { env, send, settings, refuse } = await shellResult(v2);
+      await refuse();
+      await send("expireSession", "a");
+      await tap("Sign back in");
+      await settings("b", me);
+      assert.equal(scores().length, 1);
+      assert.match(line(), says);
+      assert.equal(env.lastRunShare.rank, null);
+      await tap("Switch pilot");
+      await settings("c", ALPHA);
+      assert.equal(scores().length, 2);
+      assert.equal(scores()[1].headers.Authorization, "Bearer c");
+    });
+  }
+
+  await test(`${tag}: a rank that lands after a change of pilot stays with the first one`, async () => {
+    for (const me of [BRAVO, { ...ALPHA, joinedAt: 2 }]) {
+      const { env, seen, settings } = await shellResult(v2);
+      await settings("b", me);
+      scores()[0].ok({ ...SAVED, newBadges: ["x"] });
+      await flush();
+      assert.match(line(), /#3.*Alpha.*Saved for the pilot who flew this run/);
+      assert.doesNotMatch(line(), /Bravo/);
+      assert.ok(env.lastRunShare.rank === null && seen.mints === 0, "no share rank and no link for the new pilot");
+      assert.notEqual(save.loadDailyAttempts().best?.rank, 3);
+    }
+  });
+
+  await test(`${tag}: a late refusal answers to whoever is signed in by then`, async () => {
+    const other = await shellResult(v2);
+    await other.settings("b", BRAVO);
+    await other.refuse();
+    assert.equal(scores().length, 1);
+    assert.match(line(), /Alpha flew this run/);
+    const same = await shellResult(v2);
+    await same.settings("b", ALPHA);
+    await same.refuse();
+    assert.equal(scores().length, 2, "already back: filed without asking");
+    await same.refuse();
+    assert.equal(scores().length, 2, "a refusal of the current session asks, it never loops");
+    assert.match(line(), /Sign back in as Alpha/);
+  });
+
+  await test(`${tag}: a late expiry notice does not cancel a sign-in still open`, async () => {
+    const { send, settings, refuse } = await shellResult(v2);
+    await refuse();
+    await tap("Sign back in");
+    await send("expireSession", "a");
+    await settings("b", ALPHA);
+    assert.equal(scores().length, 2);
+  });
+
+  await test(`${tag}: closing Settings without signing in keeps the prompt and sends nothing`, async () => {
+    const { send, refuse, env } = await shellResult(v2);
+    await refuse();
+    await send("expireSession", "a");
+    await tap("Sign back in");
+    await send("pushSession", null, null);
+    g.window.dispatchEvent(new Event("shellSettingsClosed"));
+    assert.ok(button("Sign back in") && env.pendingNativeAuth === null);
+    assert.equal(scores().length, 1);
+  });
+
+  await test(`${tag}: Retry after a lost connection resends for the same pilot only`, async () => {
+    const { settings } = await shellResult(v2);
+    scores()[0].fail();
+    await flush();
+    const retry = button("Retry")!;
+    retry.on.click[0]({});
+    retry.on.click[0]({});
+    assert.equal(scores().length, 2, "a double tap sends one request");
+    scores()[1].fail();
+    await flush();
+    await settings("b", BRAVO);
+    await tap("Retry");
+    assert.equal(scores().length, 2);
+    assert.match(line(), /Alpha flew this run and you are signed in as Bravo/);
+  });
+
+  await test(`${tag}: an account check that fails can be tried again`, async () => {
+    const { send, settings, refuse } = await shellResult(v2);
+    await refuse();
+    await send("expireSession", "a");
+    await tap("Sign back in");
+    await settings("b", null);
+    accounts().at(-1)!.fail();
+    await flush();
+    assert.equal(scores().length, 1);
+    assert.match(line(), /Couldn't check which pilot is signed in/);
+    await tap("Try again");
+    accounts().at(-1)!.ok(ALPHA);
+    await flush();
+    assert.equal(scores().length, 2);
+  });
+
+  await test(`${tag}: a sign-in that ends after the result is gone changes nothing`, async () => {
+    for (const next of ["lobby", "newer result"]) {
+      const { env, call, send, settings, refuse } = await shellResult(v2);
+      await refuse();
+      await send("expireSession", "a");
+      await tap("Sign back in");
+      env.finishedRun = null;
+      if (next === "lobby") body.innerHTML = "";
+      else call.showGameOverUi(); // signed out, so a guest form
+      const [shown, sent] = [body.children.slice(), scores().length];
+      await settings("b", ALPHA);
+      assert.deepEqual(body.children, shown);
+      assert.equal(scores().length, sent, next);
+      if (next === "newer result") assert.ok(input());
+    }
+  });
+
+  await test(`${tag}: a guest pilot is reopened with this device's secret, then filed`, async () => {
+    const { api, send, refuse } = await shellResult(v2, true);
+    store.set("orion.guestSecret", "s");
+    await refuse();
+    await send("expireSession", "a");
+    const signups = () => reqs.filter((r) => r.url.endsWith("/api/auth/guest"));
+    await tap("Sign back in");
+    await tap("Sign back in");
+    assert.equal(signups().length, 1);
+    assert.deepEqual([signups()[0].body.callsign, signups()[0].body.guestSecret], ["Alpha", "s"]);
+    signups()[0].fail();
+    await flush();
+    assert.match(line(), /Couldn't reach the leaderboard/);
+    await tap("Try again");
+    signups()[1].ok({ token: "g", user: ALPHA.user, existing: true });
+    await flush();
+    accounts().at(-1)!.ok({ ...ALPHA, guest: true });
+    await flush();
+    assert.equal(scores().length, 2);
+    assert.equal(scores()[1].headers.Authorization, "Bearer g");
+    await send("expireSession", "a");
+    assert.ok(api.signedIn, "the old token's expiry leaves the new session alone");
+  });
+
+  await test(`${tag}: a guest name that now needs a login goes to the sign-in screen`, async () => {
+    const { posts, refuse } = await shellResult(v2, true);
+    await refuse();
+    await tap("Sign back in");
+    reqs.at(-1)!.ok({ error: "that callsign belongs to a registered pilot" }, 409);
+    await flush();
+    assert.equal(posts.at(-1).type, "openSettings");
+  });
+
+  await test(`${tag}: web, PILOT LOGIN returns to the same result and files it once`, async () => {
+    const { env, seen, login } = await webResult(v2);
+    await tap("Sign back in");
+    assert.ok(!body.querySelector("#rank-line") && /PILOT LOGIN/.test(body.text()));
+    await login("b", ALPHA);
+    assert.ok(body.querySelector("#rank-line"), "the result is back");
+    assert.equal(scores().length, 2);
+    assert.deepEqual(scores()[1].body, scores()[0].body);
+    scores()[1].ok(SAVED);
+    await flush();
+    assert.match(line(), /#3.*Alpha/);
+    assert.equal(env.lastRunShare.rank, 3);
+    assert.deepEqual(seen, { paints: 2, reviews: 1, mints: 1 }, "one repaint, nothing recorded twice");
+    assert.equal(reqs.filter((r) => r.url.endsWith("/api/runs")).length, 0);
+  });
+
+  await test(`${tag}: web, another pilot or an unconfirmed one files nothing`, async () => {
+    const other = await webResult(v2);
+    await tap("Sign back in");
+    await other.login("b", BRAVO);
+    assert.equal(scores().length, 1);
+    assert.match(line(), /Alpha flew this run and you are signed in as Bravo/);
+    const unknown = await webResult(v2);
+    await tap("Sign back in");
+    await unknown.login("b", { ...ALPHA, joinedAt: 2 }, false);
+    accounts().at(-1)!.fail();
+    await flush();
+    assert.equal(unknown.env.api.joinedAt, null, "the first account's creation time is not kept");
+    assert.equal(scores().length, 1);
+    assert.match(line(), /Couldn't check which pilot is signed in/);
+  });
+
+  await test(`${tag}: web, Back from PILOT LOGIN returns to the unsaved result, or to the lobby once it is gone`, async () => {
+    const { env } = await webResult(v2);
+    await tap("Sign back in");
+    await tap("Back");
+    assert.match(line(), /Sign back in as Alpha/);
+    await tap("Sign back in");
+    env.finishedRun = null;
+    let menus = 0;
+    env.showMenu = () => menus++;
+    await tap("Back");
+    assert.equal(menus, 1);
+    assert.equal(scores().length, 1);
+  });
+}
+
+await test("a patrol that closed before the sign-in says so instead of asking again", async () => {
+  const { env, send, settings, refuse } = await shellResult(false);
+  env.PATROL_CLOSED_CODES.add("PATROL_EXPIRED");
+  await refuse();
+  await send("expireSession", "a");
+  await tap("Sign back in");
+  await settings("b", ALPHA);
+  scores()[1].ok({ error: "closed", code: "PATROL_EXPIRED" }, 403);
+  await flush();
+  assert.match(line(), /patrol has closed/);
+  assert.ok(!button("Retry") && !button("Sign back in"));
+});
+
+await test("a renamed pilot is still the same pilot; an account never confirmed is not", async () => {
+  const renamed = await shellResult(false);
+  await renamed.refuse();
+  await tap("Sign back in");
+  await renamed.settings("b", { ...ALPHA, user: { callsign: "Apex", country: "CA" } });
+  assert.equal(scores().length, 2);
+  const unknown = await shellResult(false);
+  unknown.env.finishedRun.pilot.joinedAt = null;
+  await unknown.refuse();
+  assert.match(line(), /couldn't confirm which account/);
+  assert.ok(!button("Sign back in") && !button("Retry"));
 });
 
 await test("a full board (100 rows) never claims a total or a place below it", async () => {

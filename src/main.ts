@@ -1032,6 +1032,14 @@ interface RunShare {
   causeLabel?: string;
 }
 let lastRunShare: RunShare | null = null;
+/** The account a run was submitted under. `joinedAt` identifies it: a callsign can be renamed or change hands. */
+interface RunPilot {
+  signIn: object;
+  joinedAt: number | null;
+  callsign: string;
+  country: string;
+  guest: boolean;
+}
 /**
  * A finished run, frozen when its result screen opens. Score responses are applied
  * to this, never to the live globals: by the time one lands the pilot may be in the
@@ -1051,6 +1059,10 @@ interface FinishedRun {
   dayOwner: DailyOwner;
   dayBest: number;
   share: RunShare | null;
+  /** Set at submission. Null for a guest who has not saved yet. */
+  pilot: RunPilot | null;
+  /** Put this result back after PILOT LOGIN replaced it. Display only: records and sends nothing. */
+  repaint: () => void;
 }
 /** The run whose result screen is up; null once the pilot leaves it. */
 let finishedRun: FinishedRun | null = null;
@@ -2750,6 +2762,11 @@ function showGameOverUi(): void {
     dayOwner: countsToday ? loadDailyDay(runPatrolDate) : {},
     dayBest: countsToday ? (loadDailyDay(runPatrolDate).best?.score ?? 0) : 0,
     share: runShare,
+    pilot: null,
+    repaint: () => {
+      ui.showGameOver(resultStats());
+      if (challengeResult && ownsChallenge()) ui.hideChallengeResult(true);
+    },
   };
   finishedRun = finished;
   if (countsToday) latestDailyResult = finished;
@@ -2764,7 +2781,7 @@ function showGameOverUi(): void {
   if (challengeEligible) refreshChallengeTarget();
   const gold = isGoldPatrol();
   const cap = rankedDailyCap();
-  ui.showGameOver({
+  const resultStats = (): Parameters<typeof ui.showGameOver>[0] => ({
     challenge: challengeResult,
     resultV2: !!resultFlags?.resultV2,
     deathMoment: !!resultFlags?.deathMoment,
@@ -2820,6 +2837,7 @@ function showGameOverUi(): void {
     }),
     showAnalyticsLink: (IS_NATIVE_PLAY || isShellHost()) && gold,
   });
+  ui.showGameOver(resultStats());
   if (hideOpponent) ui.hideChallengeResult(true);
   submitRun(finished);
   // result v2 has no goal line
@@ -2854,18 +2872,33 @@ function maybeShowPatrolComplete(fromGameOver: boolean): void {
   });
 }
 
+function currentPilot(): RunPilot | null {
+  if (!api.user) return null;
+  return { signIn: api.signIn, joinedAt: api.joinedAt, callsign: api.user.callsign, country: api.user.country, guest: api.isGuest };
+}
+
+/** The account that submitted this run is the one signed in now. An unconfirmed account is not. */
+function pilotStillOn(run: FinishedRun): boolean {
+  const p = run.pilot;
+  if (!p || p.signIn === api.signIn) return true;
+  return api.signedIn && p.joinedAt !== null && p.joinedAt === api.joinedAt;
+}
+
 /**
  * Apply a score-submit response to the run it belongs to: today's stored rank, then
- * the rank line + badge celebration if that run's result screen is still up.
+ * the rank line + badge celebration if that run's result screen is still up. A rank
+ * that lands after a change of pilot stays with the pilot who flew it.
  */
 function renderRankResult(r: SubmitResult, run: FinishedRun): void {
   const onScreen = finishedRun === run;
+  const ownRun = pilotStillOn(run);
+  const pilot = ownRun ? api.user : run.pilot;
   // daily-only site: the submit response carries the rank for the share card. An
   // archive rank belongs to another day's board, so it never reaches today's state.
   if (DAILY_ONLY && run.countsToday && r.dailyRank) {
     const closed = run.day !== patrolDateStr();
     // the share line reads "#N today", so a closed patrol leaves it out
-    if (run.share && !closed) run.share.rank = r.dailyRank;
+    if (run.share && !closed && ownRun) run.share.rank = r.dailyRank;
     // A late rank is stored only while it still describes its own day's best: no
     // better run recorded since.
     const local = loadDailyDay(run.day);
@@ -2883,7 +2916,7 @@ function renderRankResult(r: SubmitResult, run: FinishedRun): void {
     // The send-back button is held disabled until the mint settles (capped at 3 s, then the
     // plain share), so a tap cannot go out without the link. The share never awaits in its handler.
     // A link always points at today's board, so a closed patrol mints none.
-    if (closed) {
+    if (closed || !ownRun) {
       // nothing to send back
     } else if (challengeAllowed() && !onScreen) {
       void prefetchChallengeMint(true);
@@ -2910,12 +2943,16 @@ function renderRankResult(r: SubmitResult, run: FinishedRun): void {
     // board row), so this call site doesn't need to do it itself.
     deriveGameOverRank(r, {
       isDaily: run.daily,
-      callsign: api.user?.callsign ?? "You",
-      country: api.user?.country ?? "",
+      callsign: pilot?.callsign ?? "You",
+      country: pilot?.country ?? "",
       runScore: run.score,
       archiveDate: run.daily ? run.day : null,
     }),
   );
+  if (!ownRun) {
+    ui.appendGameOverRankNote("Saved for the pilot who flew this run.");
+    return; // badges and orders belong to that pilot's session
+  }
   const earned = (r.newBadges ?? [])
     .map((id) => badgeInfo(id))
     .filter((b): b is NonNullable<typeof b> => !!b);
@@ -2967,6 +3004,16 @@ function submitRun(finished: FinishedRun): void {
     if (finishedRun === finished) ui.showGameOverPatrolClosed(finished.day, e.code === "CREW_REQUIRED");
     return true;
   };
+  /**
+   * A sign-in syncs that pilot's own day record. Compare the reply against that snapshot
+   * so a successful save can restore this run or rank a higher best.
+   */
+  const syncDayRecord = (): void => {
+    if (!finished.countsToday || finished !== latestDailyResult || finished.day !== patrolDateStr()) return;
+    const local = loadDailyAttempts();
+    finished.dayOwner = local;
+    finished.dayBest = local.best?.score ?? 0;
+  };
   if (!api.signedIn) {
     if (api.online) void api.logRun(run).catch(() => {}); // analytics only, fire-and-forget
     // past midnight a guest can only be filed with launch proof and the switch on: without
@@ -2990,13 +3037,7 @@ function submitRun(finished: FinishedRun): void {
           }
           try {
             reusedName = await api.guestSignup(name, guessCountry());
-            // Signup syncs the chosen pilot's own state. Compare the reply against
-            // that snapshot so a successful save can restore this run or rank a higher best.
-            if (finished.countsToday && finished === latestDailyResult && finished.day === patrolDateStr()) {
-              const local = loadDailyAttempts();
-              finished.dayOwner = local;
-              finished.dayBest = local.best?.score ?? 0;
-            }
+            syncDayRecord();
           } catch (e) {
             // 409 = the name is locked to a registered pilot or another
             // device's guest — the server's message says which
@@ -3009,6 +3050,7 @@ function submitRun(finished: FinishedRun): void {
         // shell: the guest session now exists, hand it to the Keychain before anything else can fail
         if (isShellHost()) shellSignedOutPosted = false;
         if (isShellHost()) exportNativeSession();
+        finished.pilot = currentPilot();
         let filed: SubmitResult;
         try {
           filed = await api.submitScore(run);
@@ -3026,15 +3068,91 @@ function submitRun(finished: FinishedRun): void {
     ui.showGameOverGuestPrompt(guestHandlers);
     return;
   }
-  // retry bypasses the api.online gate — a transient failure marks us offline
+  // From here the run belongs to this pilot: no other account may file it.
+  const pilot = (finished.pilot = currentPilot());
+  let sent = false; // in flight or filed; only a failure opens it again
+  // retry bypasses the api.online gate: a transient failure marks us offline
   const trySubmit = (): void => {
+    if (sent) return;
+    if (!pilotStillOn(finished)) return askForPilot();
+    sent = true;
+    const session = api.signIn;
     api
       .submitScore(run)
       .then((r) => renderRankResult(r, finished))
       .catch((e) => {
-        if (finishedRun !== finished) return;
-        if (!handlePatrolRefusal(e)) ui.showGameOverSubmitError(trySubmit);
+        sent = false;
+        if (finishedRun !== finished || handlePatrolRefusal(e)) return;
+        if (!(e instanceof ApiError) || e.status !== 401) ui.showGameOverSubmitError(trySubmit);
+        else if (session === api.signIn) askForPilot();
+        else trySubmit(); // refused for a session already replaced: the new one decides
       });
+  };
+  /** The session was refused or replaced. Say the score is not saved and who can save it. */
+  const askForPilot = (): void => {
+    const flownBy = sanitizeCallsignForDisplay(pilot?.callsign ?? "");
+    const other = api.signedIn && !pilotStillOn(finished);
+    if (!pilot || pilot.joinedAt === null) {
+      ui.showGameOverSignIn("Score not saved. Your session ended and we couldn't confirm which account flew this run.", null);
+    } else if (other && api.joinedAt === null) {
+      askAgain("Score not saved. Couldn't check which pilot is signed in.", afterSignIn);
+    } else if (other) {
+      const now = sanitizeCallsignForDisplay(api.user?.callsign ?? "");
+      ui.showGameOverSignIn(
+        now === flownBy
+          ? `Score not saved. You are signed in to a different ${now} account from the one that flew this run.`
+          : `Score not saved. ${flownBy} flew this run and you are signed in as ${now}.`,
+        { label: "Switch pilot", onClick: () => void signBackIn() },
+      );
+    } else {
+      ui.showGameOverSignIn(`Score not saved. Your session ended. Sign back in as ${flownBy} to save this run.`, {
+        label: "Sign back in",
+        onClick: () => void signBackIn(),
+      });
+    }
+  };
+  const askAgain = (text: string, again: () => Promise<void>): void =>
+    ui.showGameOverSignIn(text, { label: "Try again", onClick: () => void again() });
+  let reclaiming = false;
+  const signBackIn = async (): Promise<void> => {
+    if (reclaiming || finishedRun !== finished) return;
+    if (pilot?.guest) {
+      // a guest has no password: this device's secret reopens the account, as in the save form
+      reclaiming = true;
+      try {
+        await api.guestSignup(pilot.callsign, pilot.country);
+        if (isShellHost()) shellSignedOutPosted = false;
+        if (isShellHost()) exportNativeSession();
+        return await afterSignIn();
+      } catch (e) {
+        if (finishedRun !== finished) return;
+        if (!(e instanceof ApiError) || e.status !== 409) {
+          return askAgain("Score not saved. Couldn't reach the leaderboard.", signBackIn);
+        }
+        // 409: the name now needs a real sign-in
+      } finally {
+        reclaiming = false;
+      }
+    }
+    community.showAuth(
+      () => void afterSignIn(),
+      () => {
+        if (finishedRun !== finished) return showMenu();
+        finished.repaint();
+        askForPilot();
+      },
+    );
+  };
+  /** Runs once per completed sign-in: file the frozen run for its own pilot, or say why not. */
+  const afterSignIn = async (): Promise<void> => {
+    if (finishedRun === finished && api.joinedAt === null) await api.refreshAccount();
+    if (finishedRun !== finished || sent) return;
+    if (!document.getElementById("rank-line")) finished.repaint(); // PILOT LOGIN took the screen
+    if (api.joinedAt === null) return askAgain("Score not saved. Couldn't check which pilot is signed in.", afterSignIn);
+    if (!pilotStillOn(finished)) return askForPilot();
+    syncDayRecord();
+    ui.showGameOverScoring();
+    trySubmit();
   };
   trySubmit();
 }
@@ -3538,8 +3656,9 @@ async function bootShellHost(): Promise<void> {
     const signedIn = parseSessionEvent(e);
     if (signedIn === null) return;
     if (signedIn) shellSignedOutPosted = false;
-    const pending = pendingNativeAuth;
-    pendingNativeAuth = null;
+    // a late expiry notice does not answer a sign-in still open; shellSettingsClosed ends that one
+    const pending = signedIn ? pendingNativeAuth : null;
+    if (signedIn) pendingNativeAuth = null;
     void api.adoptStoredSession().then(() => {
       applyCreatorAccess(api.clipInbox);
       if (signedIn && !shellSignedOutPosted && pending && pending.state === state) pending.done();
