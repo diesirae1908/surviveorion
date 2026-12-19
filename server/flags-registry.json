@@ -317,7 +317,7 @@
     "scores.safeRetry": {
       "kind": "client",
       "area": "ops",
-      "description": "Helps prevent duplicate Daily scores after a lost reply. The server uses a signed launch nonce or a random flight ID to recognise a saved score for three days. Receipts go with the score and expired rows are swept daily. Off stops receipt checks on the server immediately. Open tabs keep their last setting. A retry without a token can count twice if settings differ or change. Keep off for players pending a fix and privacy approval.",
+      "description": "Helps prevent duplicate Daily scores after a lost reply. The server uses a signed launch nonce or a random flight ID to recognise a saved score for three days. Receipts go with the score and expired rows are swept daily. Protected saves use their own route, which refuses them without filing while this is off. Off stops receipt checks on the server immediately. Open tabs keep their last setting: an updated page never resends an unprotected score whose reply was lost, an older page still can. Keep off for players pending privacy approval.",
       "default": {
         "enabled": false,
         "params": {}

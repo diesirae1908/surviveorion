@@ -418,6 +418,8 @@ function verifyRunTokenSignature(token, secret) {
 const RETRY_KEY_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/;
 /** One answer for every flight that cannot be filed again, so it says nothing about who filed it. */
 const RUN_ALREADY_FILED = { error: "this run was already filed", code: "RUN_ALREADY_FILED" };
+/** The protected route files nothing it cannot recognise again. The client may then send the run unprotected. */
+const SAFE_RETRY_OFF = { error: "protected saves are off", code: "SAFE_RETRY_OFF" };
 
 /** `scores.safeRetry` (an ops switch, read for today so off works at once). */
 function safeRetryOn() {
@@ -1351,8 +1353,14 @@ const routes = {
     json(res, 200, { ok: true });
   },
 
-  "POST /api/scores": async (req, res, user) => {
+  // scores.safeRetry: a save is linked to its flight or refused, never filed without a receipt.
+  // Its own path, so a server that predates it answers 404 instead of filing.
+  "POST /api/scores/protected": (req, res, user, url) => routes["POST /api/scores"](req, res, user, url, true),
+
+  "POST /api/scores": async (req, res, user, _url, protectedSave = false) => {
     if (!user) return json(res, 401, { error: "not signed in" });
+    // before the rate limit: the same run follows on the plain route
+    if (protectedSave && !safeRetryOn()) return json(res, 409, SAFE_RETRY_OFF);
     if (!rateLimit(`score:${user.id}`, 6)) return json(res, 429, { error: "too many submissions" });
     const body = await readBody(req);
     // Daily Patrol is always Classic: the server enforces it.
@@ -1368,6 +1376,7 @@ const routes = {
     // A Daily already filed is answered before any filing rule: the patrol may have closed,
     // the cap filled or the token aged since. Null with the switch off, so nothing is read or kept.
     const retryKey = body.daily === true && safeRetryOn() ? scoreRetryKey(body) : null;
+    if (protectedSave && !retryKey) return json(res, 409, SAFE_RETRY_OFF);
     const receipt = retryKey ? store.getScoreReceipt(retryKey) : undefined;
     if (receipt) return replyFromReceipt(res, receipt, user, run, body);
 

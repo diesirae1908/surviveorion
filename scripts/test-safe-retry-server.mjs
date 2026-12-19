@@ -48,6 +48,8 @@ async function fly(p, over = {}) {
   };
 }
 const send = (p, run, to = server) => to.call("POST", "/api/scores", run, p.token);
+const sendProtected = (p, run, to = server) => to.call("POST", "/api/scores/protected", run, p.token);
+const refusedUnfiled = (r) => r.status === 409 && r.body.code === "SAFE_RETRY_OFF";
 const count = (q, ...a) => Number(sql(`SELECT COUNT(*) AS c FROM ${q}`, ...a)[0].c);
 const ledgerHash = (p) => crypto.createHash("sha256").update(p.callsign.toLowerCase()).digest("hex");
 /** Everything a filed score writes for one pilot. */
@@ -236,6 +238,53 @@ try {
     check("switched on again: the receipt still answers", (await send(p, run)).status === 200 && scores(p) === 1);
     const config = (await server.call("GET", "/api/config")).body;
     check("the client is told about the switch", JSON.stringify(config).includes(`"scores.safeRetry"`));
+  }
+
+  // ---- the protected route: linked to its flight, or refused with nothing written ----
+  for (const tokenless of [false, true]) {
+    const tag = `protected, ${tokenless ? "random id" : "token"}`;
+    const launch = (p) => fly(p, tokenless ? { runToken: undefined, retryKey: retryKey() } : {});
+    await at(clock + 61_000);
+    const p = await pilot();
+    const run = await launch(p);
+    const clean = trace(p);
+    const spent = nonces();
+    await safe(false);
+    const off = [];
+    for (let i = 0; i < 8; i++) off.push(await sendProtected(p, run));
+    check(`${tag}: off, it is refused and nothing is written`, off.every(refusedUnfiled) && trace(p) === clean && nonces() === spent, off);
+    check(`${tag}: off, the refusals leave the rate limit to the plain save`, (await send(p, run)).status === 200 && scores(p) === 1);
+
+    await safe(true);
+    const q = await pilot();
+    const kept = await launch(q);
+    const first = await sendProtected(q, kept);
+    const filed = trace(q);
+    await safe(false);
+    const between = await sendProtected(q, kept);
+    await safe(true);
+    const again = await sendProtected(q, kept);
+    check(`${tag}: on, off, on: one score, refused while off, then its rank`, first.status === 200 && refusedUnfiled(between) && again.status === 200 && again.body.dailyRank === first.body.dailyRank && JSON.parse(filed).scores === 1 && trace(q) === filed, [first, between, again]);
+    const twin = await sendProtected(q, await launch(q));
+    const third = await sendProtected(q, await launch(q));
+    const full = trace(q);
+    await at(clock + 61_000);
+    const fourth = await sendProtected(q, await launch(q));
+    check(`${tag}: identical flights count and the cap is the same`, twin.status === 200 && third.status === 200 && scores(q) === 3 && fourth.status === 429 && fourth.body.code === "DAILY_LIMIT" && trace(q) === full, [twin, third, fourth]);
+  }
+  {
+    const p = await pilot();
+    const run = await fly(p);
+    const clean = trace(p);
+    const unnamed = [];
+    for (const over of [{ runToken: undefined }, { runToken: undefined, retryKey: "x" }, { daily: undefined }]) unnamed.push(await sendProtected(p, { ...run, ...over }));
+    check("protected: a run the server can't recognise again is refused, not filed", unnamed.every(refusedUnfiled) && trace(p) === clean, unnamed);
+    const signedOut = await server.call("POST", "/api/scores/protected", run);
+    check("protected: signed out is 401", signedOut.status === 401, signedOut);
+    await boot("");
+    const noSecret = await sendProtected(p, run);
+    await boot(SECRET);
+    check("protected: a token the server can't check is refused, not filed", refusedUnfiled(noSecret) && trace(p) === clean, noSecret);
   }
 
   // ---- account deletion ----

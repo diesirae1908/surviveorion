@@ -224,10 +224,16 @@ await scenario("scores.safeRetry: one id per launch", async () => {
   t.env.activeRunToken = "late"; // the token answer lands after the first submit
   last(t, "showGameOverSubmitError")();
   t.call.showGameOverUi();
+  check("a redraw waits for the Retry already out", t.pending.length === 2, t.pending.length);
+  t.pending[1].fail();
+  await flush();
+  t.call.showGameOverUi();
   check("Retry and a redraw keep the id of the first submit", /^[0-9a-f-]{36}$/.test(t.pending[0].run.retryKey) && id(1) === id(0) && id(2) === id(0), t.pending.map((p) => p.run));
-  t.pending[1].ok(answer(7));
   t.pending[2].ok(answer(7));
   await flush();
+  t.call.showGameOverUi();
+  await flush();
+  check("a redraw of a saved run shows its rank and sends nothing", t.pending.length === 3 && t.ui.setGameOverRank?.length === 2, t.ui.setGameOverRank?.length);
   launch(t, "daily");
   await flush();
   die(t, 60, 800);
@@ -500,7 +506,7 @@ await scenario("late daily answers", async () => {
   f.pending[0].fail();
   await flush();
   check("a late failure does not paint on the next result", !f.ui.showGameOverSubmitError);
-  f.pending[1].fail();
+  f.pending[1].fail(new ApiError("slow down", 429));
   await flush();
   check("its own failure still offers a retry", f.ui.showGameOverSubmitError?.length === 1);
 
@@ -601,7 +607,7 @@ await scenario("rollover refusals", async () => {
     seed();
     const t = boot({ gold: false });
     overMidnight(t, "daily", 30, 500);
-    t.pending[0].fail();
+    t.pending[0].fail(new ApiError("slow down", 429));
     await flush();
     last(t, "showGameOverSubmitError")();
     check(`${code}: a retry sends the same run to the same board`, t.pending[1].run === t.pending[0].run && t.pending[1].run.dailyDate === TODAY);

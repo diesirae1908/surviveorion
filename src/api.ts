@@ -195,6 +195,14 @@ export class ApiError extends Error {
   ) {
     super(message);
   }
+
+  /**
+   * A score submit the server refused without storing anything. No reply, a 5xx and a 400 prove
+   * nothing: the server also answers 400 when it fails after the score is stored.
+   */
+  get refused(): boolean {
+    return [401, 403, 404, 405, 409, 413, 422, 429].includes(this.status);
+  }
 }
 
 const TOKEN_KEY = "orion.session";
@@ -251,7 +259,7 @@ export class Api {
 
   /**
    * `optional`: a background request whose failure must not mark the server offline (that gates launch and score submission).
-   * `whole`: a success whose body was cut off counts as a lost reply. Only for a request that is safe to repeat.
+   * `whole`: a success whose body was cut off counts as a lost reply.
    */
   private async request<T>(method: string, path: string, body?: unknown, optional = false, whole = false): Promise<T> {
     const viewer = this.signIn;
@@ -717,6 +725,10 @@ export class Api {
     }
   }
 
+  /**
+   * `safeRetry` files on the protected route: the server links the score to the flight or refuses
+   * without storing it (409 SAFE_RETRY_OFF, or 404 from an older server).
+   */
   submitScore(run: {
     score: number;
     timeSurvived: number;
@@ -746,13 +758,13 @@ export class Api {
     retryKey?: string;
   }, safeRetry = false): Promise<SubmitResult> {
     const viewer = this.signIn;
-    return this.request<SubmitResult>("POST", "/api/scores", {
+    return this.request<SubmitResult>("POST", safeRetry ? "/api/scores/protected" : "/api/scores", {
       ...run,
       fairnessAware: true,
       deviceId: loadDeviceId(),
       // 0-based index of the run just finished. onGameOver bumps the count first.
       runIndex: Math.max(0, loadRunCount() - 1),
-    }, false, safeRetry).then((r) => {
+    }, false, true).then((r) => {
       if (viewer === this.signIn) this.applyOrdersResult(r.orders, run.dailyDate);
       return r;
     });

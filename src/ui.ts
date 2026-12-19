@@ -4605,13 +4605,15 @@ export class Ui {
     );
   }
 
-  /** Offer a retry after a transient submission failure. */
-  showGameOverSubmitError(onRetry: () => void): void {
+  /** Offer a retry after a submission failure. `unsure`: an earlier send may have been saved, and a retry can't count twice. */
+  showGameOverSubmitError(onRetry: () => void, unsure = false): void {
     const line = document.getElementById("rank-line");
     if (!line) return;
     line.innerHTML = "";
     line.appendChild(
-      this.el("div", "form-error", "Score not saved. Couldn't reach the leaderboard."),
+      this.el("div", "form-error", unsure
+        ? "Score not confirmed. It may already be saved. Retry to check."
+        : "Score not saved. Couldn't reach the leaderboard."),
     );
     const retry = this.button("Retry", false, onRetry);
     retry.classList.add("small-btn");

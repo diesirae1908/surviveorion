@@ -4,6 +4,18 @@ Newest first. Every substantive change gets a dated entry here (what changed,
 why, commit hash, follow-ups), committed together with the work. See
 `AGENTS.md` -> "Recording your work".
 
+## 2026-12-19 PT | A score that may already be saved is never sent again without protection
+
+Follow-up to `scores.safeRetry` (still off, no row). On `e17a90f` a run without a checked token was filed twice when a saved score's reply was lost and the page and server disagreed on the switch, or it changed before Retry. All eight cases (two layouts, page on or off, server the other way or switched in between) failed.
+
+A page that loaded the switch on now files through `POST /api/scores/protected`. That route links the score to its flight or answers 409 `SAFE_RETRY_OFF` with nothing filed and no receipt read. An older server answers 404. Either way the page sends the run once on the old route, without the id. If a protected reply is lost, Retry only uses the protected route: refused while the switch is off, answered with the rank once it is on again.
+
+An unprotected save with no clear answer is not sent again. The result says the score is not confirmed and may already be saved, and offers no Retry. No reply, a cut-off 200, a 5xx and a 400 all count as unclear, because the server also answers 400 when it fails after storing. A 401, 429 or other clear refusal keeps its Retry or sign-in. The flight remembers its pilot, request and answer, so a redraw sends nothing while a save is out, done or unclear, and cannot file the run under another pilot. A protected run is not resent after two days, before its receipt can expire.
+
+This part applies with the switch off too. **Cost: a pilot who loses the connection as the score is sent can no longer resend it, even if it never arrived.** The page cannot tell the two apart without protection. Lucas should see this before release.
+
+Other limits: pages and apps loaded before this change keep the old Retry. Reloading drops the flight, as before. No schema, cap, scoring or date change. `test:safe-retry-server` and `test:result-board` cover every page and server mix against local SQLite with synthetic pilots. Phone and browser checks remain pending. See git log for the commit.
+
 ## 2026-12-19 PT | A retry after a lost reply can return the saved score (prototype, off)
 
 Reproduced on `05faeb7` in both result layouts. When the server saves a Daily but its reply is lost, Retry sends the run again. Without a checked run token the flight counts twice and uses a second attempt. With `anticheat` on, the signed token is already spent, so every Retry gets 422 and the result offers Retry forever.
