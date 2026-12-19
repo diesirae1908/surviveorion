@@ -4,6 +4,26 @@ Newest first. Every substantive change gets a dated entry here (what changed,
 why, commit hash, follow-ups), committed together with the work. See
 `AGENTS.md` -> "Recording your work".
 
+## 2026-12-19 PT | The pilot to chase after a Daily comes from that Daily's board
+
+Sam's first-loss probe found two wrong comparisons on the result, on desktop and touch. After a refunded flight (under 15 s) of 400, the Daily result said "11 points to pass Older", who is only on the all-time board. After a refunded 500 or 600, a full Daily of 300 showed "#2 TODAY" with nobody to chase, although the server had returned the next pilot, Today at 500.
+
+Cause: `deriveGameOverRank` compared the opponent with the reply's `best`. That is the pilot's all-time best for the device, refunded flights included, while a Daily's opponents come from its date's board.
+
+- Daily and archive: the opponent only has to be above the run. The server already picks the nearest one above the pilot's best of that date, all devices together, also when Retry is answered from a receipt.
+- No Daily rank (a refunded flight): nobody to chase, not even a wingmate. The card keeps the run's own score.
+- A wingmate still comes first. Non-Daily results compare as before.
+
+Client only, one function, shared by both result layouts. No server, API, request, text, storage, scoring, cap or switch change. Short flights are still saved to the all-time board as before.
+
+Checks: `test:gameover-rank` has the comparison itself; `test:result-board` has the reported flights plus wingmate, other device, tie, lead, Retry, archive and Classic, against the real server on both layouts and both inputs. Expectations that changed: none.
+
+Known limits:
+- Synthetic pilots and a simulated page. Not tried in a browser or on a phone.
+- A refunded flight shows no target at all, so nothing on it says how far today's board is.
+
+Local QA only. Find this commit with `git log -1 --format=%h --grep="Keep Daily rivals on their own patrol board"`.
+
 ## 2026-12-19 PT | A launch waiting for the switch rows belongs to its press too
 
 Follow-up to `23afe7c`, which listed this as a known limit. The first launch of a page waits up to 1.5 s for the switch rows (`flagsReady`), and launched afterwards whatever had happened meanwhile. Sam's settings probe failed 6 of 16 cases: after going to another screen it still spent an attempt, and after a sign-in the flight was spent by, and filed for, the new pilot. The delay is modeled; nothing says how often it happens.

@@ -121,6 +121,32 @@ function baseInput(overrides: Partial<GameOverRankInput> = {}): GameOverRankInpu
   check("no target on an exact tie (nothing left to catch)", tied.target === null);
 }
 
+// --- Daily target: the reply's `best` is the all-time one, also counting refunded
+// flights, while its opponents come from that date's board. So a ranked Daily compares
+// them with the run, and a flight with no Daily rank (refunded) has nobody to chase. ---
+{
+  const daily = (over: Partial<GameOverRankInput>, runScore = 300, archiveDate?: string) =>
+    deriveGameOverRank(baseInput({ best: 600, worldRank: null, dailyRank: 2, ...over }), { ...rankOpts({ isDaily: true, runScore }), archiveDate });
+  const today = { callsign: "Today", score: 500 };
+  const buddy = { callsign: "Buddy", score: 550 };
+  const over = daily({ nextAbove: today });
+  check("daily: a rival above the run is kept under a higher all-time best", over.target?.callsign === "Today" && over.target.score === 500);
+  check("daily: the card keeps the run's own score", over.me.score === 300);
+  const wing = daily({ nextAbove: today, nextWingmate: buddy });
+  check("daily: a wingmate still comes first", wing.target?.callsign === "Buddy" && wing.target.isWingmate);
+  check("archive: same comparison on its own date", daily({ nextAbove: today }, 300, "2026-09-08").target?.callsign === "Today");
+  check("daily: no target on a tie", daily({ nextAbove: today }, 500).target === null);
+  check("daily: no target below the run", daily({ nextAbove: today }, 501).target === null);
+  check("daily: no target for the leader", daily({ dailyRank: 1 }).target === null);
+  for (const dailyRank of [null, undefined]) {
+    const refunded = daily({ best: 400, worldRank: 3, dailyRank, nextAbove: today, nextWingmate: buddy }, 400);
+    check(`refunded (${dailyRank}): nobody to chase, not even a wingmate`, refunded.target === null && refunded.primaryRank === null);
+  }
+  const classic = (best: number) =>
+    deriveGameOverRank(baseInput({ best, nextAbove: today }), rankOpts({ runScore: 300 })).target?.callsign;
+  check("non-daily: still compared with the all-time best", classic(400) === "Today" && classic(600) === undefined);
+}
+
 // --- me: carries this run's score (not the board best) plus callsign/country
 // for the pinned own-row. Callsign is masked if blocked. ---
 {

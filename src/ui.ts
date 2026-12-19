@@ -323,10 +323,13 @@ export function deriveGameOverRank(
       ? `${formatPatrolShort(archive)} Patrol`
       : "Daily Patrol";
   const primaryRank = opts.isDaily ? (r.dailyRank ?? null) : r.worldRank;
-  // gap-to-goal: the next pilot to hunt (a wingmate beats a stranger)
-  const nextUp = r.nextWingmate ?? r.nextAbove;
+  // gap-to-goal: the next pilot to hunt (a wingmate beats a stranger). For a ranked
+  // Daily the server picked both above this pilot's best on that date's board, and
+  // `best` is the all-time one, so only the run itself is compared. With no Daily rank
+  // (a refunded flight) they come from the all-time board: nobody to chase here.
+  const nextUp = opts.isDaily && primaryRank === null ? null : (r.nextWingmate ?? r.nextAbove);
   const target =
-    nextUp && nextUp.score > r.best
+    nextUp && nextUp.score > (opts.isDaily ? opts.runScore : r.best)
       ? { callsign: nextUp.callsign, score: nextUp.score, isWingmate: !!r.nextWingmate }
       : null;
   return {

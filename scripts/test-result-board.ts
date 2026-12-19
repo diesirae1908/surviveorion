@@ -3402,7 +3402,187 @@ async function flightOwners(): Promise<void> {
   await server.stop();
 }
 
+/**
+ * Who the result offers to chase. The reply's `best` is the pilot's all-time one, short refunded
+ * flights included, while a Daily's opponents come from its own date's board (every device). Only
+ * the run and that board may decide, and a refunded flight has no place on any Daily.
+ */
+async function dailyRivals(): Promise<void> {
+  type Rival = { name: string; score: number; day?: string; mode?: string };
+  /** A fresh server holding only these pilots, and a guest's page. */
+  const open = async (v2: boolean, mode: string, rivals: Rival[], over: Env = {}) => {
+    const own = scoreLab();
+    try {
+      let at = NOON;
+      const server = await own.start({ now: at });
+      await server.setFlag("board.realOnly", true, TODAY);
+      await server.setFlag("scores.safeRetry", true, TODAY);
+      const post = async (url: string, data: object, token?: string): Promise<any> => {
+        const r = await server.call("POST", url, data, token);
+        assert.equal(r.status, 200, JSON.stringify(r.body));
+        return r.body;
+      };
+      const gold = (name: string) => own.sql("UPDATE users SET premium_until = ? WHERE callsign = ?", NOON + 86_400_000, name);
+      const tokens = new Map<string, string>();
+      /** Another pilot files a run: on a patrol's board, or without `day` on the all-time one only. */
+      const file = async ({ name, score, day, mode: device = mode }: Rival): Promise<void> => {
+        if (!tokens.has(name)) tokens.set(name, (await post("/api/auth/guest", { callsign: name, country: "CA" })).token);
+        if (day && day !== TODAY) gold(name);
+        await post("/api/scores", {
+          score, timeSurvived: 31, kills: 1, maxMultiplier: 2, mode: device, gameMode: "classic", fairnessAware: true,
+          ...(day ? { daily: true, dailyDate: day, liveLaunch: day === TODAY || undefined } : {}),
+        }, tokens.get(name));
+      };
+      for (const r of rivals) await file(r);
+      const t = boot({
+        runMode: mode, isTouchDevice: () => mode === "touch", shouldRecordLocalBest, safeRetryOn, fx: null, setPlayChrome: async () => {},
+        audio: { setThrustLevel: noop, playTrack: noop }, activeRecording: null, ...over,
+      }, v2);
+      const { env, call } = t;
+      env.api.online = true;
+      const served = new WeakSet<Req>();
+      const serve = async (): Promise<void> => {
+        for (;;) {
+          await flush();
+          const waiting = reqs.filter((r) => !served.has(r));
+          if (!waiting.length) return;
+          for (const r of waiting) {
+            served.add(r);
+            await relay(server, r);
+          }
+        }
+      };
+      /** Real death and result. A guest saves the run as NewPilot. `lose` drops the first reply to the score. */
+      const fly = async (seconds: number, points: number, lose = false): Promise<void> => {
+        await server.at((clock = at += 61_000));
+        env.activeFlight = {};
+        Object.assign(env.world, { time: seconds, score: points });
+        call.onGameOver();
+        call.showGameOverUi();
+        if (lose) {
+          const out = scores().at(-1)!;
+          served.add(out);
+          assert.equal((await relay(server, out, "lost")).status, 200);
+        }
+        await serve();
+        if (input()) {
+          input()!.value = "NewPilot";
+          await tap("Save score");
+          await serve();
+        }
+      };
+      const befriend = async (name: string): Promise<void> => {
+        await post("/api/friends/request", { callsign: name }, store.get("orion.session"));
+        await post("/api/friends/accept", { callsign: "NewPilot" }, tokens.get(name));
+      };
+      /** The sentence, if any, then the rows: the pilot to chase above this run. */
+      const shows = (gap: string | null, ...rows: string[]): void => {
+        const slot = body.querySelector("#rank-line")!;
+        assert.equal(slot.querySelector(".rank-gap")?.text() ?? null, gap);
+        const cells = (e: El): string => e.innerHTML.replace(/<[^>]+>/g, " ").replace(/[^\w#–\s]/gu, "").replace(/\s+/g, " ").trim(); // no flags
+        assert.deepEqual(slot.all().filter((e) => e.classList.contains("board-row")).map(cells), rows);
+      };
+      const tagged = (text: string): void => {
+        if (v2) assert.equal(body.querySelector("#result-rank-tag")?.textContent, text);
+      };
+      setRemoteFeatures((await server.call("GET", "/api/config")).body.features);
+      return { env, call, server, file, fly, serve, befriend, shows, tagged, gold, close: own.close };
+    } catch (e) {
+      await own.close();
+      throw e;
+    }
+  };
+  type Page = Awaited<ReturnType<typeof open>>;
+  const OLDER = { name: "Older", score: 410 };
+  const ACE = { name: "Today", score: 500, day: TODAY };
+
+  for (const v2 of [false, true]) {
+    for (const mode of ["desktop", "touch"]) {
+      const other = mode === "touch" ? "desktop" : "touch";
+      const rivals = (name: string, pilots: Rival[], run: (t: Page) => Promise<void>, over: Env = {}): Promise<void> =>
+        test(`rivals, ${v2 ? "result v2" : "old layout"}, ${mode}: ${name}`, async () => {
+          const t = await open(v2, mode, pilots, over);
+          try {
+            await run(t);
+          } finally {
+            await t.close();
+          }
+        });
+
+      for (const short of [400, 500, 600]) {
+        await rivals(`a refunded ${short} chases nobody, then a full Daily of 300 chases today's next pilot`, [OLDER, ACE], async (t) => {
+          await t.fly(14.99, short);
+          assert.equal(scores().length, 1);
+          t.shows(null, `– NewPilot ${short}`);
+          t.tagged("");
+          await t.fly(15, 300);
+          t.shows("201 points to pass Today", "– Today 500", "#2 NewPilot 300");
+          t.tagged("#2 TODAY");
+        });
+      }
+
+      await rivals("a first Daily saved under a new name chases today's next pilot, from any device", [OLDER, { ...ACE, mode: other }], async (t) => {
+        await t.fly(15, 300);
+        t.shows("201 points to pass Today", "– Today 500", "#2 NewPilot 300");
+      });
+
+      await rivals("a wingmate comes first on the Daily, and not at all on a refund", [
+        ACE, { name: "Buddy", score: 700 }, { name: "Buddy", score: 550, day: TODAY, mode: other },
+      ], async (t) => {
+        await t.fly(14.99, 600);
+        await t.befriend("Buddy");
+        await t.fly(14.99, 650);
+        t.shows(null, "– NewPilot 650");
+        await t.fly(15, 300);
+        t.shows("251 points to pass your wingmate Buddy", "– Buddy 550", "#3 NewPilot 300");
+      });
+
+      await rivals("a lower run chases whoever is above today's best; a tie or the lead leaves nobody", [ACE, { name: "Top", score: 650, day: TODAY }], async (t) => {
+        await t.fly(14.99, 700);
+        await t.fly(15, 500);
+        t.shows("151 points to pass Top", "– Top 650", "#3 NewPilot 500");
+        await t.fly(15, 300);
+        t.shows("351 points to pass Top", "– Top 650", "#3 NewPilot 300");
+        await t.fly(15, 650);
+        t.shows(null, "#2 NewPilot 650");
+      });
+
+      await rivals("Retry after a lost reply chases the pilot who is next by then", [ACE], async (t) => {
+        await t.fly(14.99, 600);
+        await t.fly(15, 300, true);
+        assert.match(line(), /Score not confirmed/);
+        await t.file({ name: "Mid", score: 350, day: TODAY, mode: other });
+        await tap("Retry");
+        await t.serve();
+        t.shows("51 points to pass Mid", "– Mid 350", "#3 NewPilot 300");
+      });
+
+      await rivals("an archive run chases its own date's pilots, a refunded one nobody", [
+        { name: "Older", score: 900 }, { name: "Today", score: 320, day: TODAY }, { name: "Past", score: 500, day: YESTERDAY, mode: other },
+      ], async (t) => {
+        await t.fly(14.99, 600);
+        t.gold("NewPilot");
+        t.env.webArchiveDate = t.env.runPatrolDate = YESTERDAY;
+        await t.fly(14.99, 650);
+        t.shows(null, "– NewPilot 650");
+        await t.fly(15, 300);
+        assert.match(line(), /^Dec 17 board/);
+        assert.equal(body.querySelector("#rank-line .rank-gap")?.text(), "201 points to pass Past");
+        t.tagged("");
+      });
+
+      await rivals("a Classic run keeps the all-time comparison", [ACE, { name: "Older", score: 650 }], async (t) => {
+        await t.fly(14.99, 600);
+        t.env.runIsDaily = false;
+        await t.fly(30, 300);
+        t.shows("351 points to pass Older", "– Older 650", "#2 NewPilot 300");
+      });
+    }
+  }
+}
+
 try {
+  await dailyRivals();
   await flightOwners();
   for (const { name, secret, strict, signed } of LAYOUTS) {
     const server = await lab.start({ now: hour, secret });
