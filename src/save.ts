@@ -262,6 +262,8 @@ const DAILY_HISTORY_MAX_DAYS = 120;
 /** One patrol day's local Daily Patrol record, archived once that day is over. */
 export interface DailyDayLog {
   date: string;
+  /** Only the newest archived day needs its local owner to check a pending rank. */
+  owner?: string;
   /** Attempts spent that day, whether or not any of them finished. */
   attemptsUsed: number;
   /** Best completed result that day, if any run actually finished. */
@@ -294,10 +296,12 @@ export function loadDailyHistory(): DailyDayLog[] {
 /** Archive a day's final attempt state (called when loadDailyAttempts()
  * below detects the patrol day has rolled over). Upserts by date and keeps
  * the log capped to the most recent DAILY_HISTORY_MAX_DAYS entries. */
-function archiveDailyDay(entry: { date: string; used: number; best: DailyBestResult | null }): void {
+function archiveDailyDay(entry: DailyAttempts): void {
   const list = loadDailyHistoryRaw().filter((d) => d.date !== entry.date);
-  list.push({ date: entry.date, attemptsUsed: entry.used, best: entry.best });
+  list.push({ date: entry.date, attemptsUsed: entry.used, best: entry.best, owner: entry.owner });
   list.sort((a, b) => (a.date < b.date ? 1 : -1));
+  // Never accumulate a history of callsigns on shared devices.
+  for (let i = 1; i < list.length; i++) delete list[i].owner;
   localStorage.setItem(DAILY_HISTORY_KEY, JSON.stringify(list.slice(0, DAILY_HISTORY_MAX_DAYS)));
 }
 
@@ -315,6 +319,7 @@ export function loadDailyAttempts(): DailyAttempts {
           date: parsed.date,
           used: Math.max(0, Math.floor(parsed.used)),
           best: parsed.best ?? null,
+          owner: typeof parsed.owner === "string" && parsed.owner.length > 0 ? parsed.owner : undefined,
         });
       }
       return fresh;
@@ -338,7 +343,7 @@ export function loadDailyDay(date: string): DailyAttempts {
   const today = loadDailyAttempts(); // also archives a day that just ended
   if (today.date === date) return today;
   const past = loadDailyHistoryRaw().find((d) => d.date === date);
-  return { date, used: past?.attemptsUsed ?? 0, best: past?.best ?? null };
+  return { date, used: past?.attemptsUsed ?? 0, best: past?.best ?? null, owner: past?.owner };
 }
 
 function saveDailyDay(state: DailyAttempts): void {

@@ -638,7 +638,8 @@ export function botsV2ParamsFor(
 
 /** `daily.lateFinish` as the server last sent it. The server decides; this only words the guest result. */
 export function dailyLateFinishOn(): boolean {
-  return effectiveFlag("daily.lateFinish", patrolToday(), undefined)?.flag.enabled === true;
+  return effectiveFlag("daily.lateFinish", patrolToday(), undefined)?.flag.enabled === true &&
+    anticheatParams()?.runToken === true;
 }
 
 /** `anticheat` params for today (same-day ops/client switch), or null when off. */

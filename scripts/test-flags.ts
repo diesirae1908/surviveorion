@@ -16,6 +16,7 @@ import {
   audioParams,
   botsV2ParamsFor,
   dailyFairnessParamsFor,
+  dailyLateFinishOn,
   funnelParams,
   medalsV2ParamsFor,
   ordersParamsFor,
@@ -447,6 +448,18 @@ check("new growth switches all default null/off", (() => {
     snap.funnel === null
   );
 })());
+for (const [enabled, runToken] of [[false, true], [true, false], [true, true]]) {
+  resetFlagsForTest();
+  setRemoteFeatures({
+    schema: 1, today: "2026-12-18",
+    flags: {
+      "daily.lateFinish": { kind: "client", versions: [row(1, "2026-01-01", true, {}, "late0001")] },
+      anticheat: { kind: "client", versions: [row(2, "2026-01-01", enabled, { runToken }, "anti0001")] },
+    },
+  });
+  check("late guest filing requires active run tokens " + [enabled, runToken], dailyLateFinishOn() === (enabled && runToken));
+}
+resetFlagsForTest();
 check("medals.v2, daily.fairness, bots.v2 resolve strictly by patrolDate (past days keep historical values)", (() => {
   resetFlagsForTest();
   setRemoteFeatures({

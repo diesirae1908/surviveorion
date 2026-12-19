@@ -4562,17 +4562,19 @@ export class Ui {
     if (line) line.appendChild(this.el("div", "rank-note", text));
   }
 
-  /** Submission failed: say so loudly and offer a retry (daily runs especially). */
-  /** The run's patrol closed before it could be filed: no retry and no other board to send it to. */
-  showGameOverPatrolClosed(patrolDate: string): void {
+  /** The server cannot rank a live launch outside its patrol window. */
+  showGameOverPatrolClosed(patrolDate: string, ahead = false): void {
     const line = document.getElementById("rank-line");
     if (!line) return;
     line.innerHTML = "";
     line.appendChild(
-      this.el("div", "form-error", `The ${formatPatrolShort(patrolDate)} patrol has closed. This run is not ranked.`),
+      this.el("div", "form-error", ahead
+        ? `The ${formatPatrolShort(patrolDate)} patrol hasn't opened yet. Check your device clock. This run is not ranked.`
+        : `The ${formatPatrolShort(patrolDate)} patrol has closed. This run is not ranked.`),
     );
   }
 
+  /** Offer a retry after a transient submission failure. */
   showGameOverSubmitError(onRetry: () => void): void {
     const line = document.getElementById("rank-line");
     if (!line) return;

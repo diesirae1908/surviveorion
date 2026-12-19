@@ -2785,7 +2785,7 @@ function renderRankResult(r: SubmitResult, run: FinishedRun): void {
 }
 
 /** Refusals that mean the run's own patrol is over (PREMIUM_REQUIRED: a server without daily.lateFinish). */
-const PATROL_CLOSED_CODES = new Set(["PATROL_EXPIRED", "RUN_TOKEN_EXPIRED", "PREMIUM_REQUIRED"]);
+const PATROL_CLOSED_CODES = new Set(["PATROL_EXPIRED", "RUN_TOKEN_EXPIRED", "PREMIUM_REQUIRED", "CREW_REQUIRED"]);
 
 /** Push the finished run to the leaderboards and show the resulting ranks. */
 function submitRun(finished: FinishedRun): void {
@@ -2821,14 +2821,18 @@ function submitRun(finished: FinishedRun): void {
     return;
   }
   /** The server has no board left for this run: say so, and never offer a retry. */
-  const patrolClosed = (e: unknown): boolean =>
-    run.liveLaunch === true && e instanceof ApiError && !!e.code && PATROL_CLOSED_CODES.has(e.code);
+  const handlePatrolRefusal = (e: unknown): boolean => {
+    if (!run.liveLaunch || !(e instanceof ApiError) || !e.code || !PATROL_CLOSED_CODES.has(e.code)) return false;
+    if (finishedRun === finished) ui.showGameOverPatrolClosed(finished.day, e.code === "CREW_REQUIRED");
+    return true;
+  };
   if (!api.signedIn) {
     void api.logRun(run).catch(() => {}); // analytics only, fire-and-forget
     // past midnight a guest can only be filed with launch proof and the switch on: without
     // them, do not ask for a name the score cannot use
     const closed = run.liveLaunch === true && finished.day !== patrolDateStr();
-    if (closed && (!run.runToken || !dailyLateFinishOn())) {
+    const cannotFileLate = () => !run.runToken || !dailyLateFinishOn();
+    if (closed && cannotFileLate()) {
       ui.showGameOverPatrolClosed(finished.day);
       return;
     }
@@ -2838,6 +2842,11 @@ function submitRun(finished: FinishedRun): void {
         // submit failed — the session is already live
         let reusedName = false;
         if (!api.signedIn) {
+          // The patrol may have rolled over while the name form was open.
+          if (run.liveLaunch && finished.day !== patrolDateStr() && cannotFileLate()) {
+            if (finishedRun === finished) ui.showGameOverPatrolClosed(finished.day);
+            return;
+          }
           try {
             reusedName = await api.guestSignup(name, guessCountry());
             // Signup syncs the chosen pilot's own state. Compare the reply against
@@ -2861,8 +2870,7 @@ function submitRun(finished: FinishedRun): void {
         try {
           filed = await api.submitScore(run);
         } catch (e) {
-          if (!patrolClosed(e)) throw e;
-          if (finishedRun === finished) ui.showGameOverPatrolClosed(finished.day);
+          if (!handlePatrolRefusal(e)) throw e;
           return;
         }
         renderRankResult(filed, finished);
@@ -2899,8 +2907,7 @@ function submitRun(finished: FinishedRun): void {
       .then((r) => renderRankResult(r, finished))
       .catch((e) => {
         if (finishedRun !== finished) return;
-        if (patrolClosed(e)) ui.showGameOverPatrolClosed(finished.day);
-        else ui.showGameOverSubmitError(trySubmit);
+        if (!handlePatrolRefusal(e)) ui.showGameOverSubmitError(trySubmit);
       });
   };
   trySubmit();

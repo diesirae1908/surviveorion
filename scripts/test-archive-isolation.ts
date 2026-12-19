@@ -542,6 +542,57 @@ await scenario("rollover with the result already up", async () => {
   check("a delayed answer ranks the launch day, not the new one", t.pending[0].run.dailyDate === TODAY && history(TODAY)?.best?.rank === 3 && save.loadDailyAttempts().best === null, history(TODAY));
 });
 
+await scenario("delayed rank with a stored owner", async () => {
+  for (const switched of [false, true]) {
+    seed({ ...SEED, owner: "pilot", used: 1 });
+    const t = boot({ gold: false });
+    clock = MIDNIGHT - 61_000;
+    launch(t, "daily");
+    clock = MIDNIGHT - 1000;
+    die(t, 60, 750);
+    if (switched) save.syncDailyAttemptsFromServer({ date: TODAY, used: 1, best: 750 }, "Other");
+    clock = MIDNIGHT + 2000;
+    save.useDailyAttempt();
+    const next = today();
+    t.pending[0].ok(answer(7));
+    await flush();
+    check("rank follows the same pilot across reset, switched=" + switched,
+      history(TODAY)?.best?.rank === (switched ? null : 7) && same(today(), next), history(TODAY));
+    clock += 86_400_000;
+    save.loadDailyAttempts();
+    check("older calendar days keep no owner", !history(TODAY)?.owner);
+  }
+});
+
+await scenario("device ahead of server", async () => {
+  seed();
+  const t = boot({ gold: false });
+  launch(t, "daily");
+  die(t, 30, 500);
+  t.pending[0].fail(closedError("CREW_REQUIRED"));
+  await flush();
+  check("a future patrol has a date warning without a network retry",
+    last(t, "showGameOverPatrolClosed") === TODAY && t.ui.showGameOverPatrolClosed[0][1] === true && !t.ui.showGameOverSubmitError);
+});
+
+await scenario("guest types a name across reset", async () => {
+  seed(null);
+  const t = boot({ gold: false, guessCountry: () => "CA" });
+  let signups = 0;
+  Object.assign(t.env.api, { signedIn: false, user: null, guestSignup: async () => { signups++; return false; } });
+  clock = MIDNIGHT - 31_000;
+  launch(t, "daily");
+  clock = MIDNIGHT - 1000;
+  die(t, 30, 500);
+  await flush();
+  clock = MIDNIGHT + 1000;
+  const saving = last(t, "showGameOverGuestPrompt").onSave("New");
+  await flush();
+  check("a stale form cannot create a guest for an ineligible result",
+    !signups && !t.pending.length && last(t, "showGameOverPatrolClosed") === TODAY);
+  if (!t.pending.length) await saving;
+});
+
 await scenario("rollover guest", async () => {
   for (const [token, lateOn] of [[null, true], ["tok", false], ["tok", true]] as const) {
     seed(null);
