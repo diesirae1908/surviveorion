@@ -4,6 +4,19 @@ Newest first. Every substantive change gets a dated entry here (what changed,
 why, commit hash, follow-ups), committed together with the work. See
 `AGENTS.md` -> "Recording your work".
 
+## 2026-12-20 PT: A launch chosen as a free preview never takes off ranked
+
+- Why: a crew preview can end while the lobby or a preview's result still offers it. Launch, Fly again and Space then refreshed the mode and flew a ranked patrol: a run token asked for, an attempt spent. The same happened when it ended while the launch waited for the switch rows, or when another pilot signed in during the warp.
+- What (`src/main.ts`): every new launch notes whether it was chosen as a free preview (`pendingPreview`) before the mode is refreshed: the lobby button said so, a preview's own result offered it, or the preview was still on as far as the page knew. `launchAllowed()` and the checks before the warp ask `previewChoiceOver()`. Over, the lobby comes up as it stands now, nothing spent, sent or launched by itself, and the next press flies ranked. The app's play page leaves once, as before. Nothing changed in Swift or the bridge.
+- What (briefing): its PREVIEW tag counts as the choice. An account event in the app's shell no longer paints the lobby over an open briefing: that left the briefing unanswered and every later press on Launch ignored, preview or not.
+- What (`src/ui.ts`): the lobby's Launch passes on whether it said PREVIEW. The mode can be refreshed under that button without a repaint, by a Training Ground press still waiting for the switch rows.
+- Past patrols follow the same rule: one chosen while the preview was on is not filed after it ended. Picked again, it flies.
+- Unchanged: a replay in a preview still on, ordinary live launches and results, practice, Training Ground, First Flight, Restart from Pause, sign-in, who gets a preview, the attempt rules.
+- Tests: one new case in `scripts/test-guest-save.ts`, both layouts: website and shell, lobby, result and Space, the wait, the warp, the briefing, past patrols, training, the play page, each with the next deliberate launch. It failed on the code before. No earlier expectation changed. Fake replies and simulated pages only, the account change is a simulated event: nothing here says when the real app sends it. Not checked in a browser or on a device. Full `npm test` not run here.
+- Limits: a preview whose time runs out during the warp or under the briefing, with nothing else refreshing the mode, still flies that one free, as before. Nothing says why the lobby came back, there is no copy for it. The warp sound of a refused takeoff plays to its end.
+- Correction: the entry "A paused Daily restarts only in the mode it was flown in" below says a result's challenge line, share and clip date read the mode the flight took off in. That is not fully covered: challenge links, clip details and the rating prompt still read the current mode in places. Not changed here.
+- No new copy, stored shape unchanged. Commit: `git log --grep "chosen as a free preview"`.
+
 ## 2026-12-20 PT: The briefing leaves the focus on Back
 
 - Why: a pilot who moved the focus to Back while the briefing was still animating lost it to Launch when the briefing became ready. Enter or Space then launched the ranked patrol and spent an attempt. The entry "A ranked Daily takes off only if chosen" below listed this as a limit.

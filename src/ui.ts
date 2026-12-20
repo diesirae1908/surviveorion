@@ -107,8 +107,8 @@ function appStoreCtaLive(): boolean {
 
 export interface UiCallbacks {
   onPlay: (gameMode: GameMode) => void;
-  /** Launch today's Daily Patrol (shared-seed run, daily board — always Classic). */
-  onDaily: () => void;
+  /** Launch today's Daily Patrol (shared-seed run, daily board — always Classic). `preview`: the button said so. */
+  onDaily: (preview?: boolean) => void;
   /** Launch an unranked practice replay of today's Daily Patrol (strictly after ranked cap). */
   onLaunchUnranked?: () => void;
   onResume: () => void;
@@ -2592,7 +2592,7 @@ export class Ui {
     const canLaunch = info.preview || info.unlimitedDaily || info.attemptsLeft > 0;
     if (canLaunch) {
       const launch = this.button(phase === "pre" && !info.best ? "LAUNCH PATROL" : "FLY AGAIN", true, () =>
-        this.cb.onDaily(),
+        this.cb.onDaily(info.preview),
       );
       launch.classList.add("launch", "chamfer");
       launch.appendChild(this.el("span", "lobby-launch-sub", this.launchSubHtml(info, phase)));

@@ -897,6 +897,8 @@ let pendingDaily = false;
 let runIsDaily = false;
 /** The flight took off as a preview. It stays one, or stays real, whatever PREVIEW_ACTIVE says later. */
 let runIsPreview = false;
+/** The launch under way was chosen as a free preview. Set anew by every launch, see previewChoiceOver(). */
+let pendingPreview = false;
 /** Unranked practice replay of today's Daily Patrol (strictly after ranked cap). */
 let pendingUnranked = false;
 let runIsUnranked = false;
@@ -1254,7 +1256,7 @@ function shareCurrent(format: ShareFormat): Promise<ShareOutcome> {
 
 const ui = new Ui(settings, {
   onPlay: (gameMode) => beginLaunch(false, gameMode),
-  onDaily: () => beginLaunch(true),
+  onDaily: (preview) => beginLaunch(true, "classic", false, false, null, preview),
   onLaunchUnranked: () => beginLaunch(true, "classic", false, true),
   onResume: resume,
   // restarts keep the mode chosen at launch (no picker friction) and use the
@@ -2035,6 +2037,7 @@ function cancelLaunch(): void {
  * Launch entry point: on touch devices with a motion sensor, first offer the
  * choice between the default touch stick and tilt mode.
  * Desktop has no sensor, so it goes straight in. `archive`: the past patrol picked, else none is flown.
+ * `preview`: the button pressed said so, even if PREVIEW_ACTIVE was refreshed under it since.
  */
 function beginLaunch(
   daily: boolean,
@@ -2042,6 +2045,7 @@ function beginLaunch(
   training = false,
   unranked = false,
   archive: string | null = null,
+  preview = false,
 ): void {
   ensureSessionRecording();
   if (state === "launching") return;
@@ -2054,6 +2058,12 @@ function beginLaunch(
   }
   const wantUnranked = unranked && daily && !training;
   if (wantUnranked && !unrankedDailyUnlocked()) {
+    quitToMenu();
+    return;
+  }
+  pendingPreview = daily && !training && !wantUnranked && (preview || PREVIEW_ACTIVE);
+  refreshPreviewActive(); // only now: it can erase what was offered
+  if (previewChoiceOver()) {
     quitToMenu();
     return;
   }
@@ -2170,11 +2180,20 @@ function restartAllowed(): boolean {
 }
 
 /**
- * The launch under way may still fly: its past patrol is still its pilot's, and a ranked Daily has an
- * attempt left. Another tab can spend the last one under the briefing or during the warp.
+ * The free preview this launch was chosen as is gone, by its expiry or with its pilot: it would take
+ * off ranked. The lobby then offers that flight, for another press.
+ */
+function previewChoiceOver(): boolean {
+  return pendingPreview && !PREVIEW_ACTIVE;
+}
+
+/**
+ * The launch under way may still fly: its past patrol is still its pilot's, a free preview is still
+ * one, and a ranked Daily has an attempt left. Another tab can spend the last one under the briefing
+ * or during the warp.
  */
 function launchAllowed(): boolean {
-  if (!webArchiveAllowed()) return false;
+  if (!webArchiveAllowed() || previewChoiceOver()) return false;
   return !pendingDaily || pendingTraining || pendingUnranked || !dailyLaunchBlocked();
 }
 
@@ -2190,13 +2209,21 @@ function flyAgain(): void {
 /** `request`: the launch this goes on with after a wait. Left out, it is a new one. */
 function doLaunch(quick = false, request?: number): void {
   if (state === "launching" || briefingOpen) return;
-  if (request === undefined) request = ++launchRequest;
-  else if (request !== launchRequest) return; // cancelled or replaced while it waited
+  if (request === undefined) {
+    request = ++launchRequest;
+    // a preview's result offers another preview, whoever is signed in by now
+    const offered = PREVIEW_ACTIVE || (state === "gameover" && runIsDaily && runIsPreview);
+    pendingPreview = pendingDaily && !pendingTraining && !pendingUnranked && offered;
+  } else if (request !== launchRequest) return; // cancelled or replaced while it waited
   // An expired creator preview must not keep sandboxing the next real run.
   refreshPreviewActive();
   const restart = state === "paused";
   if (restart && !restartAllowed()) {
     ui.showPause(); // drawn again: Restart is off and no button keeps the focus
+    return;
+  }
+  if (!restart && previewChoiceOver()) {
+    quitToMenu();
     return;
   }
   // First launch of a session with stale or no switch rows: give the server a
@@ -2226,6 +2253,7 @@ function doLaunch(quick = false, request?: number): void {
   if (briefing.shouldShow(briefingCtx)) {
     audio.unlock();
     briefingOpen = true;
+    pendingPreview ||= briefingCtx.preview; // its own PREVIEW tag is what LAUNCH answers
     void briefing.maybeShowBriefing(briefingCtx).then((go) => {
       briefingOpen = false;
       if (go && launchAllowed()) doLaunchAfterBriefing(quick);
@@ -3821,7 +3849,7 @@ function frame(now: number): void {
         fx = null;
         ui.showPause();
       } else {
-        // a past patrol whose pilot changed, or the last attempt spent elsewhere, with no flight to keep
+        // a past patrol whose pilot changed, a preview that ended, or the last attempt spent elsewhere, with no flight to keep
         fx = null; // the app's play page keeps its state on the way out: without this it would leave every frame
         quitToMenu();
       }
@@ -4019,9 +4047,12 @@ const arrivalChallengeCode = parseChallengePath(location.pathname, location.sear
 /** A native sign-in the web asked for (showAuth in the shell): run its follow-up once, on the same screen. */
 let pendingNativeAuth: { done: () => void; state: AppState } | null = null;
 
-/** Repaint the lobby after a native change (tier, session) when nothing else is on screen. */
+/**
+ * Repaint the lobby after a native change (tier, session) when nothing else is on screen. The briefing
+ * stays: painted over, it would never be answered and every later launch ignored.
+ */
 function shellRepaint(): void {
-  if (shellState.on && state === "menu") showMenu();
+  if (shellState.on && state === "menu" && !briefingOpen) showMenu();
 }
 
 /**

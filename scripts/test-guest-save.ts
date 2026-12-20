@@ -3234,6 +3234,180 @@ const cases: Record<string, Case> = {
       }
     }
   },
+  async "session: a launch chosen as a free preview never takes off ranked"(s, open) {
+    current(s);
+    const me = s.me.bind(s);
+    const rules = s.rules.bind(s);
+    let crew = true; // OrbitQA has a preview armed
+    let ends = 0;
+    let briefed = false;
+    let late = false; // the switch rows never answer: a launch waits for them
+    s.me = (pilot) => {
+      const armed = crew && pilot === "OrbitQA";
+      return { ...me(pilot), clipInbox: armed, creatorPreview: armed ? { expiresAt: ends, flags: { overdrive: { enabled: true, params: {} } } } : null };
+    };
+    s.rules = (c) => {
+      const reply = rules(c);
+      if (c.path !== "/api/config") return reply;
+      const { features, ...rest } = reply.body as any;
+      if (late) return { body: rest };
+      const on = (params: object) => ({ kind: "client", versions: [{ id: 1, from: "2026-01-01", hash: "t", enabled: true, params }] });
+      if (briefed) {
+        features.flags["ui.lobby"] = on({ tabBar: s.layout === "current", briefing: true, pilotTab: false });
+        features.flags["app.shell"] = on({ briefing: true, pilotTab: false, stories: true, minShell: 1 });
+      }
+      return reply;
+    };
+    const SHELL = "?shell=1&appv=1.2&sessions=1";
+    /** OrbitQA's page. `lasts`: how long the preview still has. `stale`: its switch rows just went old. */
+    const ready = async (o: { search?: string; lasts?: number; stale?: boolean; briefing?: boolean; native?: (m: any) => void } = {}): Promise<Pilot> => {
+      crew = true;
+      ends = NOON + (o.lasts ?? 60_000);
+      briefed = !!o.briefing;
+      late = false;
+      s.shell = o.search === SHELL;
+      s.calls = [];
+      s.filed = [];
+      const storage = new FakeStorage();
+      storage.setItem("orion.session", s.session("OrbitQA"));
+      if (o.stale) {
+        const { features } = s.rules({ path: "/api/config", body: {}, pilot: null, token: null, limit: null }).body as any;
+        storage.setItem("orion.flags.v1", JSON.stringify({ fetchedAt: NOON - 86_400_000, payload: features }));
+        late = true;
+      }
+      const p = await open(storage, NOON, o.search ? { search: o.search, native: o.native ?? (() => {}) } : {});
+      if (o.briefing) storage.removeItem("orion.briefing.v1");
+      return p;
+    };
+    const now = (p: Pilot) => [p.hook.state, p.flights, p.day.used, p.page.text().slice(0, 160)];
+    const free = (p: Pilot) => !p.flights && !p.day.used && !s.to("/api/scores").length;
+    const offersPreview = (p: Pilot) => /PREVIEW/.test(p.page.text());
+    const expire = (p: Pilot) => void (p.page.now += 61_000);
+    /** The app signs VegaQA in, who has no preview. */
+    const switchPilot = async (p: Pilot): Promise<void> => {
+      p.page.storage.setItem("orion.session", s.session("VegaQA"));
+      await p.tell("orion-native-session", { signedIn: true });
+    };
+    /** Back at the lobby as it stands now, and one press there flies the ranked patrol once. */
+    const cancelled = async (tag: string, p: Pilot, pilot = "OrbitQA"): Promise<void> => {
+      const { page } = p;
+      check(`${tag}: nothing flown or spent`, free(p), now(p));
+      check(`${tag}: at the live lobby, no dialog`, p.hook.state === "menu" && !!page.$(LOBBY) && !!page.$(".launch") && !offersPreview(p) && !page.$(".briefing") && !page.$(".fade-out"), now(p));
+      check(`${tag}: it shows ${pilot}`, page.text(LOBBY).toLowerCase().includes(pilot.toLowerCase()), now(p));
+      if (p.hook.state !== "menu") return;
+      await page.run(3000);
+      check(`${tag}: no launch follows by itself`, p.hook.state === "menu" && free(p), now(p));
+      page.$(".launch")!.click();
+      if (briefed) {
+        await page.run(4500);
+        page.$(".briefing-launch")!.click();
+      }
+      await p.airborne();
+      check(`${tag}: the next press flies ranked, once`, p.flights === 1 && p.day.used === 1, now(p));
+    };
+
+    for (const search of ["", SHELL]) {
+      const host = search ? "shell" : "web";
+      // The preview ends on screen, before the press.
+      for (const from of ["lobby", "result", "result, Space"]) {
+        const tag = `${host}, ${from}, ended before the press`;
+        const p = await ready({ search });
+        if (from !== "lobby") await p.fly(520);
+        await p.page.run(1500);
+        expire(p);
+        check(`${tag}: the screen still says preview`, offersPreview(p) && free(p), now(p));
+        if (from === "lobby") p.page.$(".launch")!.click();
+        else if (from === "result") p.page.tap(/^Fly again/i, ".gameover-actions");
+        else await p.pressSpace();
+        await p.page.run(1500);
+        await cancelled(tag, p);
+      }
+      // Still on: the first flight and the replay are both free.
+      const p = await ready({ search });
+      await p.fly(520);
+      await p.launch();
+      check(`${host}: a replay in a preview still on is free`, p.hook.state === "playing" && free(p), now(p));
+    }
+
+    // It ends while the launch waits for the switch rows.
+    const waiting = await ready({ lasts: 1000, stale: true });
+    waiting.page.$(".launch")!.click();
+    await waiting.page.run(400);
+    check("wait: chosen in time, not flown yet", waiting.hook.state === "menu" && offersPreview(waiting) && free(waiting), now(waiting));
+    await waiting.page.run(1500);
+    await cancelled("wait", waiting);
+
+    // Another launch, taken back, already noticed the end: the lobby in front still says preview.
+    const noticed = await ready({ stale: true });
+    expire(noticed);
+    noticed.page.tap(/training ground/i);
+    await settle();
+    check("noticed: the lobby still says preview", noticed.hook.state === "menu" && offersPreview(noticed), now(noticed));
+    noticed.page.$(".launch")!.click();
+    await noticed.page.run(1800);
+    await cancelled("noticed", noticed);
+
+    // Another pilot comes in during the warp, over the result, or under the briefing.
+    for (const from of ["lobby, warp", "result, warp", "result", "briefing"]) {
+      const tag = `another pilot, ${from}`;
+      const p = await ready({ search: SHELL, briefing: from === "briefing" });
+      const { page } = p;
+      if (from.startsWith("result")) await p.fly(520);
+      await page.run(900);
+      if (from === "result") await switchPilot(p);
+      if (from.startsWith("result")) page.tap(/^Fly again/i, ".gameover-actions");
+      else page.$(".launch")!.click();
+      if (from !== "result") {
+        await page.run(from === "briefing" ? 4500 : 100);
+        check(`${tag}: chosen in time`, (from === "briefing" ? !!page.$(".briefing-preview") : p.hook.state === "launching") && free(p), now(p));
+        await switchPilot(p);
+        if (from === "briefing") page.$(".briefing-launch")!.click();
+      }
+      await page.run(3000);
+      if (from === "briefing") check(`${tag}: the day is not marked as briefed`, !read(page.storage, "briefing.v1"));
+      await cancelled(tag, p, "VegaQA");
+    }
+
+    // Nothing of a preview flown before sticks to Training Ground, or to the live launch offered after it.
+    const after = await ready();
+    await after.fly(520);
+    expire(after);
+    after.page.tap(/^Fly again/i, ".gameover-actions");
+    await after.page.run(300);
+    after.page.tap(/training ground/i);
+    await after.airborne();
+    check("training after it flies", after.hook.world.training && free(after), now(after));
+    after.hook.world.phase = "dead";
+    await after.page.run(4000);
+    after.page.tap(/^Fly the Daily Patrol$/i);
+    await after.airborne();
+    check("the ranked patrol after training flies on the first press", !after.hook.world.training && after.flights === 1 && after.day.used === 1, now(after));
+    const { world } = after.hook;
+    after.page.key("Escape");
+    after.page.tap(/^Restart$/);
+    await after.page.run(1500);
+    check("and restarts from Pause", after.hook.state === "playing" && after.hook.world !== world && after.flights === 2 && after.day.used === 2, now(after));
+
+    // A past patrol flown as a preview files nothing on its replay either. Picked again, it flies for real.
+    const past = await ready();
+    await openPast(past);
+    await past.crash(520);
+    await past.page.run(1500);
+    check("past patrol: flown as a preview", past.onResult && offersPreview(past) && free(past), now(past));
+    expire(past);
+    past.page.tap(/^Fly again/i, ".gameover-actions");
+    await past.page.run(1500);
+    check("past patrol: at the live lobby, nothing flown", past.hook.state === "menu" && !offersPreview(past) && free(past), now(past));
+    await openPast(past);
+    check("past patrol: picked again, it flies on the first press", past.flights === 1 && !past.day.used, now(past));
+
+    // The app's play page leaves once, as it does for any launch it refuses.
+    const posts: any[] = [];
+    const play = await ready({ search: "?nativePlay=daily", lasts: 1000, stale: true, native: (m) => posts.push(m) });
+    check("play page: waiting", play.hook.state !== "playing" && !posts.some((m) => m.type === "leave"), now(play));
+    await play.page.run(4000);
+    check("play page: one leave, nothing flown", posts.filter((m) => m.type === "leave").length === 1 && play.hook.state !== "playing" && free(play), [...now(play), posts.map((m) => m.type)]);
+  },
   async "session: a checkout reply stays with its own paywall and pilot"(s, open) {
     current(s);
     const checkout = "/api/billing/checkout";
