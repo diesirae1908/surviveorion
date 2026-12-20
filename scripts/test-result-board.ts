@@ -3631,6 +3631,55 @@ async function flightOwners(): Promise<void> {
       });
     }
 
+    /** The server saves `r` now. Its reply reaches the page only when the returned function is called. */
+    const hold = async (r: Req) => {
+      served.add(r);
+      const answer = await server.call(r.method, r.url, r.body, r.headers.Authorization.slice(7));
+      assert.equal(answer.status, 200);
+      return async (): Promise<void> => {
+        r.ok(answer.body, answer.status);
+        await serve();
+      };
+    };
+
+    for (const [since, used] of [[["free"], 2], [["free", "free"], 2], [["quit"], 3], [["free", "quit"], 3]] as const) {
+      await test(`number, ${tag}: offline, then ${since.join(", ")} and a new launch before the first reply: ${used} used`, async () => {
+        const t = await returning([]);
+        t.env.ui.cb.onRestart = () => t.call.doLaunch(true); // as main.ts: it also flies offline
+        const reply = await hold(scores()[0]);
+        const board = t.api.dailyLeaderboardCombined().catch(() => null);
+        const read = reqs.at(-1)!;
+        served.add(read);
+        next()!.on.click[0]({});
+        await serve();
+        read.fail(); // so a free loss sends nothing, and only the page knows of it
+        await board;
+        assert.equal(t.api.online, false);
+        for (const [i, how] of since.entries()) {
+          if (i > 0) t.call.doLaunch(true);
+          await tick(5000);
+          if (how === "free") {
+            t.die(5, 10);
+            t.call.showGameOverUi();
+          } else t.call.quitToMenu();
+          await serve();
+        }
+        t.call.doLaunch(true);
+        await serve();
+        assert.equal(t.env.state, "playing");
+        assert.equal(scores().length, 1, "nothing else was sent");
+        t.mine(used, 500);
+        await reply();
+        t.mine(used, 500);
+        assert.deepEqual([t.exports.at(-1), t.call.pilotDay().used], [record(), used]);
+        await t.finish(600);
+        await serve();
+        t.mine(used, 600);
+        assert.deepEqual(filedScores(t), [500, 600]);
+        assert.match(next()!.text(), used === 2 ? left(1) : /^fly unranked/i);
+      });
+    }
+
     await test(`number, ${tag}: a better flight since keeps the best, and the older one's late reply keeps its own number`, async () => {
       const t = await returning([]);
       next()!.on.click[0]({});

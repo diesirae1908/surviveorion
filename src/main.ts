@@ -1186,6 +1186,8 @@ let activeFlight: {
   records?: RecordLanding;
   /** The server refused it for the cap. No copy is or will be stored, so it counts nowhere. */
   capped?: boolean;
+  /** A free loss: its attempt was handed back, whatever was launched since. */
+  refunded?: boolean;
 } = {};
 /** Every flight launched on this page, oldest first. In memory only, to undo one the server refuses. */
 let pageFlights: (typeof activeFlight)[] = [];
@@ -2941,6 +2943,7 @@ function onGameOver(): void {
   const recordLocal = shouldRecordLocalBest(world.rules, PREVIEW_ACTIVE) && !runIsUnranked;
   // Same for an archive run: it spent nothing, so today's count stays put.
   if (runRefunded && recordLocal && !isArchiveRun()) {
+    activeFlight.refunded = true;
     catchUpDays();
     const spent = activeFlight.day;
     if (spent) {
@@ -3458,7 +3461,7 @@ function renderRankResult(r: SubmitResult, run: FinishedRun, flight: typeof acti
     const known: DailyAttempts = { date: run.day, used: r.filed!, best, owner, ownerSince };
     // a flight launched while this reply was out, and not sent itself, comes on top of the server's count
     known.used += pageFlights.slice(pageFlights.indexOf(flight) + 1).filter((f) =>
-      f.day?.date === run.day && !!owner && sameDailyOwner(f.day, known) && !f.pilot && !(runRefunded && f === activeFlight)).length;
+      f.day?.date === run.day && !!owner && sameDailyOwner(f.day, known) && !f.pilot && !f.refunded).length;
     raiseDailyDay(known, was);
     if (ownRun && !pageDay && owner) pageDay = { signIn: api.signIn, day: known };
     else if (owner) keepPageDay(known, (day) => withKnownDay(day, known, was));

@@ -4,6 +4,25 @@ Newest first. Every substantive change gets a dated entry here (what changed,
 why, commit hash, follow-ups), committed together with the work. See
 `AGENTS.md` -> "Recording your work".
 
+## 2026-12-20 PT | A free loss stays free when an earlier score's reply lands after the next launch
+
+Independent review, reproduced by Sam: a guest's 500 is saved but its reply is held, the connection drops, the second flight is a free loss and the pilot launches again. The late reply then said three attempts used instead of two, on the device and in the app's copy, and the next save left only practice. Simulated; nothing says how often it happens.
+
+Cause: a confirmed score adds the flights launched since that were not sent. The refunded one was left out only while it was still the latest flight.
+
+- A refund is now noted on its own flight, in page memory, and that flight is never added back.
+- Unchanged: when a flight is free, quits and unsent flights stay counted, whose day it is, earlier dates, and no count is ever lowered.
+
+No server, app, storage, request, launch rule, switch, scoring or copy change. `scores.safeRetry` stays off.
+
+Checks: one new case in `test:result-board`, both layouts: offline with one or two free losses, a quit, or both before the next launch. The ones with a free loss fail on the old code; the quit alone passes on both. Expectations that changed: none.
+
+Known limits:
+- Simulated connection and screens. Not tried in a browser or on a phone.
+- In page memory only, like the flights themselves.
+
+Local QA only. Find this commit with `git log -1 --format=%h --grep="Keep a free loss free when an earlier reply lands late"`.
+
 ## 2026-12-20 PT | A sign-out that gets its reply brings the Daily back after a lost connection
 
 Sam's reconnect probe: a profile edit fails offline, the pilot signs out and the connection is back in time for that reply. The lobby still said offline and the guest could not fly the Daily. Simulated; nothing says how often it happens.
