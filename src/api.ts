@@ -310,8 +310,8 @@ export class Api {
     return localStorage.getItem(TOKEN_KEY) === this.token;
   }
 
-  /** Accounts deleted from this page, so a late guest reply never brings one's key back. */
-  private deletions = 0;
+  /** Sessions whose account was deleted here: a late guest reply to one never brings its key back. Never stored. */
+  private readonly deletedSessions = new Set<number>();
 
   /** Gold Patrol IAP or admin/CREW: Daily launch stays open after the free cap. */
   get goldPatrolUnlimited(): boolean {
@@ -537,7 +537,7 @@ export class Api {
     const token = this.token;
     const deviceToken = localStorage.getItem(TOKEN_KEY);
     const deviceKey = localStorage.getItem(GUEST_SECRET_KEY);
-    const deletions = this.deletions;
+    const session = this.session;
     const reply = await this.request<{
       token?: unknown;
       user?: { callsign?: unknown; country?: unknown } | null;
@@ -564,8 +564,8 @@ export class Api {
       !stillWanted()
     ) {
       // the server hands a key out once, to a new guest or to an older one that had none:
-      // keep it, never over another key and never after an account was deleted here
-      if (key && deviceKey === null && keyNow === null && this.deletions === deletions) {
+      // keep it, never over another key and never for a session whose own account was deleted
+      if (key && deviceKey === null && keyNow === null && !this.deletedSessions.has(session)) {
         localStorage.setItem(GUEST_SECRET_KEY, key);
       }
       throw new ApiError("couldn't save, try again", 0, SUPERSEDED);
@@ -638,7 +638,7 @@ export class Api {
     const token = this.token;
     const key = this.isGuest && this.ownsDevice ? localStorage.getItem(GUEST_SECRET_KEY) : null;
     await this.request("DELETE", "/api/me");
-    this.deletions += 1;
+    this.deletedSessions.add(session);
     const ended = this.session === session;
     if (ended) this.clearLocalSession(false);
     if (token && localStorage.getItem(TOKEN_KEY) === token) localStorage.removeItem(TOKEN_KEY);

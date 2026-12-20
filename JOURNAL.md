@@ -4,6 +4,15 @@ Newest first. Every substantive change gets a dated entry here (what changed,
 why, commit hash, follow-ups), committed together with the work. See
 `AGENTS.md` -> "Recording your work".
 
+## 2026-12-20 PT: A deletion holds back only its own guest's late key
+
+- Why: a guest who left the result before the signup reply came could lose the name for good. If any account was deleted from the page meanwhile, the late key was dropped, even when the deleted pilot was someone else. The server hands a new guest's key out once, so the next save under that name was refused.
+- What (`src/api.ts`): the page remembers the sessions whose account it deleted (their page numbers, in memory only) in place of one count of deletions. A late key is dropped only when the session that asked for it is one of them. Sign-out and refused deletions hold nothing back. Still never over another key, and the abandoned sign-in and score stay abandoned.
+- Tests (`scripts/test-guest-save.ts`, both layouts): the case that required the unrelated guest's key to be lost is renamed and now requires it to be kept, the later sign-in to stay, and one filing when the guest saves again. It fails on the code before. A new case covers a late startup repair: nothing comes back for a deleted guest, and the key is kept after a plain sign-out. In the late deletion case, the same name saved again is now a new account with a new key, as on the server.
+- Fake replies and simulated pages only: no account was deleted, not checked in a browser or on a device. Full `npm test` not run here.
+- Limits: one key slot per device, so a late key that finds another key there is still lost. A startup repair that answers before the deletion does still leaves its new sign-in and key behind, as before. A guest deleted under another session, or in another tab, can leave a dead key. Edits from a stale profile and a reopened profile are separate work.
+- No new copy, stored shape unchanged. Commit: `git log --grep "holds back only its own guest"`.
+
 ## 2026-12-20 PT: Delete account only ever deletes the pilot on screen
 
 - Why: a login that landed late could leave the earlier pilot's profile up while Delete account asked for, and deleted, the pilot signed in now. A deletion's reply also cleared whatever sign-in and guest key the device held by then, another tab's included, and put the menu over a later flight. Deleting a password pilot took an earlier guest's key, so that guest could never sign back in.

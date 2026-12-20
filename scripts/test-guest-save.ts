@@ -2350,6 +2350,11 @@ const cases: Record<string, Case> = {
           p.submitLogin(next, "password2");
           await settle();
         } else {
+          // the account was gone before its reply: the same name is a new pilot with a new key
+          s.on("/api/auth/guest", () => {
+            s.guests.set(next, "key-new");
+            return { body: { token: s.session(next), user: { callsign: next, country: "CA" }, existing: false, guestSecret: "key-new" } };
+          });
           await p.fly(450);
           await p.saveAs(next);
         }
@@ -2361,6 +2366,7 @@ const cases: Record<string, Case> = {
       await deletion.reply();
       check(`${tag}: the flight goes on`, p.hook.state === "playing" && p.page.text() === screen && !p.page.$(".launch"), p.page.text());
       check(`${tag}: the sign-in stored`, read(storage, "session") === (next ? held : null), read(storage, "session"));
+      if (next === "NovaQA") check(`${tag}: the new pilot's key stays`, read(storage, "guestSecret") === "key-new");
       await p.crash(520);
       await settle();
       const filed = s.filed.filter((f) => f.score === 520);
@@ -2368,9 +2374,10 @@ const cases: Record<string, Case> = {
       else check(`${tag}: the result asks for a name`, p.live && !filed.length, p.slot);
     }
   },
-  async "session: no late guest reply brings a key back after a deletion"(s, open) {
+  async "session: another pilot's deletion keeps a guest's late key"(s, open) {
     current(s);
     const p = await open();
+    const { storage } = p.page;
     await p.fly(400);
     const signup = s.hold("/api/auth/guest");
     await p.saveAs("NovaQA");
@@ -2389,10 +2396,57 @@ const cases: Record<string, Case> = {
     await openProfile(p);
     p.submitLogin("OrbitQA", "password1");
     await settle();
-    const held = read(p.page.storage, "session");
+    const held = read(storage, "session");
     await deletion.reply();
     await signup();
-    check("the pilot signed in since stays, no key stored", s.sessions.get(held ?? "") === "OrbitQA" && read(p.page.storage, "session") === held && !read(p.page.storage, "guestSecret"));
+    check("the pilot signed in since stays", s.sessions.get(held ?? "") === "OrbitQA" && read(storage, "session") === held);
+    check("the guest's only key is kept", read(storage, "guestSecret") === "key-NovaQA");
+    check("the flight left behind is not filed", !s.filed.length, s.filed);
+    await openProfile(p);
+    p.page.tap(/^Sign out$/);
+    await settle();
+    await p.fly(480);
+    await p.saveAs("NovaQA");
+    check("the guest is back and files once", s.sessions.get(read(storage, "session") ?? "") === "NovaQA" && s.to("/api/scores").length === 1 && s.filed.length === 1 && s.filed[0]!.pilot === "NovaQA" && s.filed[0]!.score === 480, s.filed);
+  },
+  async "session: a late startup repair never revives a deleted guest"(s, open) {
+    current(s);
+    // signing out is the control: that account still exists, so its first key is kept
+    for (const [ending, next] of [["delete", null], ["delete", "VegaQA"], ["sign out", null]] as const) {
+      const tag = `${ending}, then ${next ?? "nobody"}`;
+      const { storage } = (await open()).page; // flown here before: the lobby is up while startup runs
+      storage.setItem("orion.session", s.session("PriorQA"));
+      const repair = s.hold("/api/auth/guest", () => ({
+        body: { existing: true, user: { callsign: "PriorQA", country: "CA" }, token: s.session("PriorQA"), guestSecret: "first-key" },
+      }));
+      const asked = s.to("/api/auth/guest").length;
+      const p = await open(storage);
+      check(`${tag}: the repair is out`, s.to("/api/auth/guest").length === asked + 1 && !read(storage, "guestSecret"));
+      await openProfile(p); // the lobby was painted signed out: the way back names the pilot
+      p.back();
+      await p.page.run(200);
+      await openProfile(p);
+      if (ending === "delete") {
+        const deletion = pressDelete(p, s);
+        check(`${tag}: sent for the guest`, deletion.sent.length === 1 && deletion.sent[0]!.pilot === "PriorQA", deletion.sent);
+        await deletion.reply();
+      } else {
+        p.page.tap(/^Sign out$/);
+        await settle();
+      }
+      if (next) {
+        await openProfile(p);
+        p.submitLogin(next, "password2");
+        await settle();
+      }
+      const held = read(storage, "session");
+      check(`${tag}: signed in before the repair`, (s.sessions.get(held ?? "") ?? null) === next);
+      await repair();
+      check(`${tag}: the sign-in stored`, read(storage, "session") === held, read(storage, "session"));
+      check(`${tag}: the key`, read(storage, "guestSecret") === (ending === "delete" ? null : "first-key"), read(storage, "guestSecret"));
+      await openProfile(p);
+      check(`${tag}: the pilot on this page`, next ? p.page.$("#ui input")?.value === next : /PILOT LOGIN/.test(p.page.text()), p.page.text());
+    }
   },
 };
 
