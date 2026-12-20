@@ -4003,6 +4003,46 @@ async function flightOwners(): Promise<void> {
       assert.deepEqual(exports.at(-1), record(), "the app gets the day as stored, and nothing else");
     });
 
+    await test(`number, ${tag}: a 500 saved by typing the name, whose profile read then fails, counts once and leaves the third flight`, async () => {
+      assert.equal(safeRetryOn(), false, "an ordinary save, no receipts");
+      const t = await budget(v2, [260]);
+      const { env } = t;
+      env.ui.cb.onRestart = () => t.call.doLaunch(true); // as main.ts
+      await t.open("answers");
+      t.mine(1, 260);
+      await reload(t, "expired");
+      assert.ok(!env.api.holdsSession);
+      reqs = reqs.filter((r) => !served.has(r));
+      t.press();
+      await serve();
+      assert.ok(env.state === "playing" && env.activeFlight.early, "launched under no name");
+      await t.finish(500);
+      store.set("orion.guestSecret", t.first.secret); // this device's existing guest
+      input()!.value = t.first.name;
+      input()!.on.keydown[0]({ key: "Enter" });
+      await serve(profile);
+      await t.lose("500");
+      await serve();
+      assert.ok(env.api.accountPending, "nothing has confirmed the account");
+      assert.equal(sentCount(scores().at(-1)!), 1);
+      assert.deepEqual(filedScores(t), [260, 500], "filed once");
+      assert.match(next()?.text() ?? "no Fly Again", left(1));
+      t.mine(1, 260); // the stored day waits for the profile
+      const flights = env.flights;
+      next()!.on.click[0]({});
+      await serve(); // the launch asks for the profile again
+      assert.ok(!env.api.accountPending);
+      assert.deepEqual([env.flights - flights, env.state, env.runIsUnranked], [1, "playing", false]);
+      t.mine(3, 500);
+      assert.equal(record().best.attempt, 2);
+      await t.finish(300);
+      await serve();
+      assert.deepEqual(filedScores(t), [260, 500, 300]);
+      t.mine(3, 500);
+      assert.equal(record().best.attempt, 2);
+      assert.equal(t.call.rankedAttemptsLeft(), 0, "that was the last one");
+    });
+
     // last: it leaves the server's clock on the next day
     await test(`number, ${tag}: a reply that lands after midnight corrects the day it was flown, and offers the new one`, async () => {
       const t = await returning([260, 420]);

@@ -4,6 +4,32 @@ Newest first. Every substantive change gets a dated entry here (what changed,
 why, commit hash, follow-ups), committed together with the work. See
 `AGENTS.md` -> "Recording your work".
 
+## 2026-12-20 PT | A saved flight counts once when its pilot's profile read fails
+
+Found in review, reproduced by Sam on 58ae3fb and 9976c4a with `scores.safeRetry` off, as players have it. Simulated. A pilot with 260 filed comes back on an ended session, flies 500 and types this device's guest name on the result. The name works, the profile read after it fails, the score is filed. Fly Again was gone, and the next good profile made it three attempts used instead of two, so the third flight was refused here. The same after a password sign-in. The server always had two scores.
+
+Cause: the save's reply raised the stored day and the page's copy while the flight still waited outside that day for its pilot's profile. The profile then added the flight again.
+
+- Those three writes in `renderRankResult` are skipped while the flight waits and the account is not confirmed. The profile counts it, once.
+- The stored day stays as it was until then. It can be an earlier owner's of the same callsign, so a name alone no longer raises it.
+- The reply's other effects (share, numbers, rank) are unchanged.
+
+`src/main.ts` only. No server, app, storage format, request, launch rule, switch, scoring or wording change.
+
+Checks: one new case in `test:result-board`, both layouts, receipts off: the order above through the real name form. Two scores filed, Fly Again offers one, it starts one ranked flight once the profile is in, three used, the best 500 is attempt 2. Fails on the old code (no Fly Again). Password sign-in, quits, reused names and other devices are covered by Sam's diagnostic (`--nameprofile`, `--namepassword`, `--namepress`, `--nameowner`), not by a test in this repo. Expectations that changed: none.
+
+Known limits:
+- Until the profile arrives, the stored day and the app's copy do not have the flight. If the page closes first, the next profile brings its count and score, not its time or multiplier.
+- If the patrol ends before any profile arrives, this device's history of that day misses the flight. The server has it.
+
+Not fixed here, all older than this change:
+- Another tab that already took in this pilot's new server count before the first reply: still one attempt too many.
+- Another pilot signs in on a second tab, then the profile arrives, then the first reply: this page still counts the flight twice. The other pilot's day is untouched.
+- A password sign-in whose profile read fails can still write the flight's rank, and on an equal score the flight itself, on the best of an earlier owner of the same callsign.
+- Simulated screens. Not looked at in a browser, in the app or on a phone.
+
+Local QA only. Find this commit with `git log -1 --format=%h --grep="Count a saved flight once when its pilot's profile read fails"`.
+
 ## 2026-12-20 PT | The best keeps its attempt number when both flights end before the profile
 
 Found in review, reproduced by Sam on 9a0c708 and 58ae3fb with `scores.safeRetry` off, as players have it. Simulated. Unlimited Gold with a slow startup profile flies 500: the server files it first, its reply is slow. Another device files 310. Fly Again ends at 300 and that save is answered. The profile arrives, then the first reply. The day's best and the app's copy called the 500 attempt 2. It was the first. The same when the first reply is lost. Attempts used (3) and the second flight's share (3) were right.

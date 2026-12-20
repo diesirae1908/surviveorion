@@ -3487,9 +3487,14 @@ function renderRankResult(r: SubmitResult, run: FinishedRun, flight: typeof acti
     for (const { dayBest } of since) {
       if (dayBest) dayBest.before = withKnownDay({ ...known, best: dayBest.before }, known, was).best;
     }
-    raiseDailyDay(known, was);
-    if (ownRun && !pageDay && owner) pageDay = { signIn: api.signIn, day: known };
-    else if (owner) keepPageDay(known, (day) => withKnownDay(day, known, was));
+    // The profile will add this flight to its pilot's day, and only then is it sure whose the stored one is:
+    // raised now, the flight would count twice, or on an earlier owner of the same callsign.
+    const profileCountsIt = !!early && !early.day && !!owner && (knownPilot(run.pilot)?.joinedAt ?? null) === null;
+    if (!profileCountsIt) {
+      raiseDailyDay(known, was);
+      if (ownRun && !pageDay && owner) pageDay = { signIn: api.signIn, day: known };
+      else if (owner) keepPageDay(known, (day) => withKnownDay(day, known, was));
+    }
   }
   // daily-only site: the submit response carries the rank for the share card. An
   // archive rank belongs to another day's board, so it never reaches today's state.
