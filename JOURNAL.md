@@ -4,6 +4,29 @@ Newest first. Every substantive change gets a dated entry here (what changed,
 why, commit hash, follow-ups), committed together with the work. See
 `AGENTS.md` -> "Recording your work".
 
+## 2026-12-20 PT | Flights launched before the pilot is known keep their own attempt numbers
+
+Found by independent review of 5a43947, reproduced by Sam with `scores.safeRetry` on in the test lab: a pilot quits once, the session ends, they fly 500 and sign back in from the result. The save is filed but its reply is lost, another device files 310, then Retry gets the receipt. The day's best, the app's copy and the share said attempt 1. It was the second. Older, and also with the switch off: with unlimited Gold and a slow profile, a flight saved before the profile came took the day's total as its number once another device had filed. Simulated.
+
+Cause: a flight launched under no name is numbered before its pilot's day is known, so that number is a guess. The total was then used in its place.
+
+- Each such launch remembers which one it is in its group (`earlyIndex`). A free loss gives its place back, as before.
+- A place the server confirms before the day is known is kept with the group, in page memory. When the day comes, the attempts it had before the group (`start`) are kept too. The number is `start` plus the launch, or the confirmed place if higher. The best and the share use the same rule.
+- A receipt with a higher total compares its place with `start` plus the launch, no longer with the guess.
+- With nothing confirmed the old calculation stays. Attempts used, what is left, owners, refunds, the cap and ranks are unchanged. Nothing new is stored or sent to the app.
+
+No server, app, storage format, request, launch rule, switch, scoring or wording change.
+
+Checks: one new case in `test:result-board`, both layouts: the quit, the ended session, the sign-in, the lost reply, a later score elsewhere and Retry. Fails on the old code (1 instead of 2). Expectations that changed: none.
+
+Known limits, all there before and reproduced on 5a43947. They come with an ordinary reply, whose number this change leaves alone:
+- The save is filed, another device files, the profile arrives and only then the first reply lands: the 500 is called attempt 2, not 1.
+- Unlimited Gold flies again before that reply lands, and the profile arrives in between: the same.
+- A quit, an ended session, then the pilot's name typed on the result instead of a login: the 500 is called attempt 1, not 2.
+- Simulated screens. Not looked at in a browser, in the app or on a phone.
+
+Local QA only. Find this commit with `git log -1 --format=%h --grep="Keep attempt numbers when the pilot loads late"`.
+
 ## 2026-12-20 PT | A score found again by Retry keeps the number of its own attempt
 
 Reproduced by Sam on 9a0c708 with `scores.safeRetry` on in the test lab: a 500 is filed first, its reply is lost, another device files 310 and 375, then Retry gets the receipt. Nothing was filed twice, but the day's best, the app's copy and the share called the 500 attempt 3. The switch is off and stays off, so no player has seen this from a receipt. Simulated.

@@ -436,17 +436,29 @@ export interface EarlyFlights {
   best: DailyBestResult | null;
   /** The server's count of saved scores just before the first of these was sent. */
   from?: number;
+  /** The place the server filed each in, by launch here from 1. Only those confirmed before `day` was known. */
+  places?: Map<number, number>;
+  /** The attempts their pilot's day had before them. Final once `day` is set. */
+  start?: number;
   /** The day they were added to, once their pilot was known. Nothing is added to them after that. */
   day?: DailyAttempts;
+}
+
+/** The number of an early flight confirmed before its day was known: every launch here counts, and so does what was filed before it. */
+export function earlyAttempt(early: EarlyFlights, index = 0): number | undefined {
+  const place = early.places?.get(index);
+  return place && Math.max((early.start ?? 0) + index, place);
 }
 
 /** A pilot's day with their early flights in it. A score saved meanwhile can be in both counts, and counts once. */
 export function withEarlyFlights(day: DailyAttempts, early: EarlyFlights, server = { used: 0, best: 0 }): DailyAttempts {
   const filed = wholeCount(server.used);
-  const used = Math.max(Math.max(day.used, early.from ?? filed) + early.used, filed);
+  early.start = Math.max(day.used, early.from ?? filed);
+  const used = Math.max(early.start + early.used, filed);
   const next = withServerDay({ ...day, used }, server);
   if (!early.best || (next.best && next.best.score > early.best.score)) return next;
-  return { ...next, best: { ...early.best, attempt: Math.max(1, used - early.used + early.best.attempt) } };
+  const attempt = earlyAttempt(early, early.best.attempt) ?? Math.max(1, used - early.used + early.best.attempt);
+  return { ...next, best: { ...early.best, attempt } };
 }
 
 /** Nobody was signed in after all: early flights are a guest's and go on the device's day, unless that names a pilot. */

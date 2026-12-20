@@ -3882,6 +3882,56 @@ async function flightOwners(): Promise<void> {
       }
     });
 
+    await test(`number, ${tag}: a quit here, then a 500 flown on an ended session: found again by Retry it is still the second attempt`, async () => {
+      const safeRetry = async (on: boolean): Promise<void> => {
+        await server.setFlag("scores.safeRetry", on, TODAY);
+        setRemoteFeatures((await server.call("GET", "/api/config")).body.features);
+      };
+      await safeRetry(true);
+      try {
+        const t = await budget(v2, []);
+        const { env } = t;
+        await t.open("answers");
+        t.press();
+        await serve();
+        t.call.quitToMenu();
+        await serve();
+        t.mine(1, 0);
+        assert.deepEqual(filedScores(t), [], "the server never saw the quit");
+        await reload(t, "expired");
+        assert.ok(!env.api.holdsSession);
+        reqs = reqs.filter((r) => !served.has(r));
+        const exports: any[] = [];
+        let done = noop;
+        Object.assign(env, { safeRetryOn, isShellHost: () => true, exportNativeSession: () => exports.push(record()), community: { showAuth: (f: () => void) => (done = f) } });
+        t.press();
+        await serve();
+        assert.ok(env.state === "playing" && env.activeFlight.early, "launched under no name");
+        await t.finish(500);
+        await tap("Already a pilot? Sign in");
+        await adopt(env.api, t.first.token, score);
+        done();
+        await serve(score);
+        const first = scores().at(-1)!;
+        assert.equal(sentCount(first), 0);
+        served.add(first);
+        assert.equal((await relay(server, first, "lost")).body.filed, 1);
+        await t.elsewhere(310);
+        await tap("Retry");
+        const retry = scores().at(-1)!;
+        assert.ok(retry !== first && named(retry) === named(first));
+        served.add(retry);
+        assert.equal((await relay(server, retry)).body.filed, 2, "the receipt tells today's total");
+        await serve();
+        t.mine(2, 500);
+        assert.deepEqual([record().best.attempt, exports.at(-1).best.attempt, (await t.share()).attempt], [2, 2, 2]);
+        assert.deepEqual(exports.at(-1), record(), "the app gets the day as stored, and nothing else");
+        assert.deepEqual(filedScores(t), [500, 310]);
+      } finally {
+        await safeRetry(false);
+      }
+    });
+
     // last: it leaves the server's clock on the next day
     await test(`number, ${tag}: a reply that lands after midnight corrects the day it was flown, and offers the new one`, async () => {
       const t = await returning([260, 420]);

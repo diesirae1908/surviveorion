@@ -132,6 +132,7 @@ import {
   saveKeyBindings,
   saveSettings,
   consumePatrolCompletePopup,
+  earlyAttempt,
   loadDailyDay,
   firstFlightHint,
   loadDailyAttempts,
@@ -1162,6 +1163,8 @@ let activeFlight: {
   day?: DailyAttempts;
   /** Set when the launch had no name to count under. Its attempt is in here until that gives it a day. */
   early?: EarlyFlights;
+  /** Which of the launches in `early` this is, from 1. */
+  earlyIndex?: number;
   /** Who sent it first, null again if that session turned out to be nobody's. No other account may file it. */
   pilot?: RunPilot | null;
   /**
@@ -1471,7 +1474,8 @@ function shareCurrent(format: ShareFormat): Promise<ShareOutcome> {
   const runShare = state === "gameover" ? lastRunShare : null;
   const dayBest = pilotDay()?.best ?? null;
   // the attempt's number was unknown at the result if the pilot was
-  if (runShare && activeFlight.early?.day) runShare.attempt ??= activeFlight.early.day.used;
+  const { early, earlyIndex } = activeFlight;
+  if (runShare && early?.day) runShare.attempt ??= earlyAttempt(early, earlyIndex) ?? early.day.used;
   const source = runShare ?? dayBest;
   if (!source) return Promise.resolve("failed" as const);
   // a result shared after its patrol closed: no "today" rank, no link to the new day
@@ -2585,6 +2589,7 @@ function startRun(): void {
       // no name to spend it under yet: it waits with this sign-in, and no stored day changes
       activeFlight.early = earlyFlights() ?? (api.signIn.early = { date: runPatrolDate, used: 0, best: null });
       activeFlight.early.used += 1;
+      activeFlight.earlyIndex = activeFlight.early.used;
     } else {
       activeFlight.day = held ? useDailyAttempt(runPatrolDate, pilotOwner()) : own ? { ...own, ...pilotOwner(), used: own.used + 1 } : undefined;
       if (activeFlight.day) pageDay = { signIn: api.signIn, day: activeFlight.day };
@@ -3462,8 +3467,13 @@ function renderRankResult(r: SubmitResult, run: FinishedRun, flight: typeof acti
     // The server files a Daily only in the place its count names. A higher total has scores filed after it,
     // which a redraw already has in `was`: then the number it landed with here is the one to compare.
     const place = (flight.filedBefore ?? COUNT_UNKNOWN) + 1;
-    const here = r.filed! > place ? (flight.dayBest?.own?.attempt ?? was) : was;
-    run.attempt = Math.max(here, Math.min(place, r.filed!)); // launches and quits counted here stay counted
+    const filedAt = Math.min(place, r.filed!);
+    // That landed number was a guess if the pilot was unknown: their day now tells how many came before.
+    const { early, earlyIndex = 0 } = flight;
+    const joined = early?.day && sameDailyOwner(early.day, { owner, ownerSince }) ? (early.start ?? 0) + earlyIndex : undefined;
+    if (early && !early.day) (early.places ??= new Map()).set(earlyIndex, filedAt);
+    const here = r.filed! > place ? (joined ?? flight.dayBest?.own?.attempt ?? was) : was;
+    run.attempt = Math.max(here, filedAt); // launches and quits counted here stay counted
     // without a name yet, the share finds its number with the flight's day (shareCurrent)
     if (run.share && (owner || run.share.attempt !== null)) run.share.attempt = run.attempt;
     const best = { score: run.score, time: run.time, maxMultiplier: run.maxMultiplier, rank: null, attempt: run.attempt };
