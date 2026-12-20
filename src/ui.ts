@@ -113,6 +113,8 @@ export interface UiCallbacks {
   onLaunchUnranked?: () => void;
   onResume: () => void;
   onRestart: () => void;
+  /** Whether Restart may replace the paused flight now. Off, its button is disabled. */
+  canRestart: () => boolean;
   onQuitToMenu: () => void;
   onPauseRequest: () => void;
   onTutorial: () => void;
@@ -3995,7 +3997,9 @@ export class Ui {
     screen.appendChild(this.el("div", "heading gold", "PAUSED"));
     screen.appendChild(this.el("div", "divider", ""));
     screen.appendChild(this.button("Resume", true, () => this.cb.onResume()));
-    screen.appendChild(this.button("Restart", false, () => this.cb.onRestart()));
+    const restart = this.button("Restart", false, () => this.cb.onRestart());
+    restart.disabled = !this.cb.canRestart();
+    screen.appendChild(restart);
     screen.appendChild(this.button("Main menu", false, () => this.cb.onQuitToMenu()));
     screen.appendChild(this.toggleRow([
       ["sound", "Sound"],

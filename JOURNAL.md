@@ -4,6 +4,19 @@ Newest first. Every substantive change gets a dated entry here (what changed,
 why, commit hash, follow-ups), committed together with the work. See
 `AGENTS.md` -> "Recording your work".
 
+## 2026-12-20 PT: A refused Restart keeps the paused flight
+
+- Why: Restart on a paused Daily ended the flight even when it could not start another. On the last attempt, or in practice after midnight, it went to Base (in the app, it left the play page). If another sign-in or midnight came first, it spent that pilot's attempt, or one of the next day. If another tab spent the last attempt during the warp, it flew a fourth.
+- What (`src/main.ts`): `restartAllowed()` answers for the flight in progress: same pilot, same patrol date, same kind (ranked or practice), and an attempt left if it needs one. It is asked when Pause is drawn, at the press, after a wait and at the end of the warp. Refused, Pause stays or comes back over the same world, time, score, token, date and pilot, with nothing spent or sent. This is shared code, so it covers the app's play page too. Nothing changed in Swift.
+- What (`src/ui.ts`): Restart stays in its place and is disabled when it cannot fly. After a refusal Pause is drawn again with no button focused.
+- What (pilot): the same sign-in, the same pilot signed in again, or a guest who signed up in flight may restart. A past patrol keeps its stricter rule: only the sign-in that picked it.
+- What (First Flight): its Restart stays free when the day's attempts were spent elsewhere. It went to Base.
+- What (resize): a resize during any Restart warp keeps the day's arena size.
+- Unchanged: Restart with an attempt left, practice, Gold with and without a cap, Training Ground, previews, past patrols, Fly again from a result, the lobby and calendar launches, Resume and Main menu over a waiting Restart.
+- Tests: one case in `scripts/test-guest-save.ts`, both layouts: ranked and practice, with the last attempt, the pilot or the day gone before the press or during the warp. It failed on the code before. No earlier expectation changed. Fake replies and simulated pages only, not checked in a browser or on a device. Full `npm test` not run here.
+- Limits: no style was added, and the plain button style has none for disabled, so a disabled Restart should look like an enabled one that does not answer. Nothing says why it is off, there is no copy for it. Pause open while the day or the last attempt goes keeps Restart enabled until it is pressed. The warp sound of a refused Restart plays to its end.
+- No new copy, stored shape unchanged. Commit: `git log --grep "refused Restart keeps"`.
+
 ## 2026-12-20 PT: The briefing holds First Flight until it is answered
 
 - Why: with the lobby briefing on and the plain Skip, the briefing opened over a First Flight that kept flying. The end of the lesson, or hiding the tab, took the briefing off the screen but left it waiting: a touch pilot was stuck, and Enter over Pause launched the ranked patrol and spent an attempt.

@@ -1045,6 +1045,8 @@ let guestClaim: { name: string; wanted: boolean } | null = null;
 /** Patrol date and session at launch, for the flight in progress. */
 let runDay = "";
 let runPilot: { held: boolean; callsign: string | null; session: number } = { held: false, callsign: null, session: -1 };
+/** Patrol date of a flight on today's board, ranked or practice. Null for a past patrol, a preview and every free mode. */
+let runLiveDay: string | null = null;
 /** The ranked attempt the flight in progress spent, if any. */
 let runSpend: DailySpend | null = null;
 /** Game mode picked on the menu; retries reuse it (Daily is always Classic). */
@@ -1250,6 +1252,7 @@ const ui = new Ui(settings, {
   // restarts keep the mode chosen at launch (no picker friction) and use the
   // quick warp — the "one more go" loop stays under ~1.5s
   onRestart: flyAgain,
+  canRestart: () => restartAllowed(),
   onQuitToMenu: quitToMenu,
   onPauseRequest: pause,
   onTutorial: startTutorial,
@@ -2139,12 +2142,24 @@ function beginLaunch(
 /** True while the mission briefing is up: launch handlers (Space, taps, retries) are ignored. */
 let briefingOpen = false;
 
-/** A past patrol from the website calendar is in flight and paused. A Restart refused there leaves it as it is. */
-function archivePaused(): boolean {
-  return state === "paused" && webArchiveDate !== null;
+/**
+ * Restart may replace the flight in progress: the same pilot, the same patrol and the same kind of
+ * flight, with an attempt left if it needs one. Asked when Pause is drawn, at the press, after a
+ * wait and at the end of the warp. Refused, the paused flight stays as it is.
+ */
+function restartAllowed(): boolean {
+  if (!webArchiveAllowed()) return false;
+  if (runIsTraining) return true; // First Flight and Training Ground are free
+  if (runLiveDay !== null) {
+    if (runLiveDay !== patrolDateStr()) return false;
+    // a guest who signed up in flight is still the one flying
+    const signedUp = !runPilot.held && api.signedIn && api.isGuest;
+    if (runPilot.session !== api.session && !flownByCurrentPilot() && !signedUp) return false;
+  }
+  return runIsUnranked ? unrankedDailyUnlocked() : !runIsDaily || !dailyLaunchBlocked();
 }
 
-/** The warp in progress is a Restart of such a flight: its world stays untouched until startRun. */
+/** The warp in progress is a Restart from Pause: the paused world stays untouched until startRun. */
 let warpKeepsPaused = false;
 
 /** Fly again, by button or key. From its result, a past patrol is picked anew by whoever presses. */
@@ -2158,26 +2173,31 @@ function doLaunch(quick = false, request?: number): void {
   if (state === "launching" || briefingOpen) return;
   if (request === undefined) request = ++launchRequest;
   else if (request !== launchRequest) return; // cancelled or replaced while it waited
-  if (archivePaused() && !webArchiveAllowed()) return; // at the press and after the wait: Pause stays up
   // An expired creator preview must not keep sandboxing the next real run.
   refreshPreviewActive();
+  const restart = state === "paused";
+  if (restart && !restartAllowed()) {
+    ui.showPause(); // drawn again: Restart is off and no button keeps the focus
+    return;
+  }
   // First launch of a session with stale or no switch rows: give the server a
   // moment (1.5 s max) so the run resolves today's rules, not yesterday's cache.
   if (flagsNeedWait()) {
     void flagsReady(1500).then(() => doLaunch(quick, request));
     return;
   }
-  if (!webArchiveAllowed()) {
+  // Not from Pause: restartAllowed() above already answered for a Restart.
+  if (!restart && !webArchiveAllowed()) {
     quitToMenu();
     return;
   }
   // daily-only retry path (Fly again / Space): the attempt budget still
   // rules, except for a preview run or an unlocked unranked practice replay.
-  if (pendingUnranked && !unrankedDailyUnlocked()) {
+  if (!restart && pendingUnranked && !unrankedDailyUnlocked()) {
     quitToMenu();
     return;
   }
-  if (pendingDaily && !pendingUnranked && dailyLaunchBlocked()) {
+  if (!restart && pendingDaily && !pendingUnranked && dailyLaunchBlocked()) {
     quitToMenu();
     return;
   }
@@ -2233,7 +2253,7 @@ function doLaunchAfterBriefing(quick: boolean): void {
   audio.pauseMusic();
   warpSeconds = quick ? RETRY_WARP_SECONDS : WARP_SECONDS;
   audio.warp(warpSeconds);
-  warpKeepsPaused = archivePaused();
+  warpKeepsPaused = state === "paused";
   state = "launching";
   fx = { kind: "warp", t: 0 };
   ui.fadeOutScreens();
@@ -2376,7 +2396,8 @@ function startRun(): void {
   runGameMode = runIsDaily || runIsTraining ? "classic" : pendingGameMode;
   // an attempt is spent the moment a ranked daily run starts (quitting mid-run
   // counts); preview and unranked practice runs never spend attempts
-  if (DAILY_ONLY && runIsDaily && !PREVIEW_ACTIVE && !isArchiveRun() && !runIsUnranked) useDailyAttempt();
+  runLiveDay = DAILY_ONLY && runIsDaily && !PREVIEW_ACTIVE && !isArchiveRun() ? patrolDateStr() : null;
+  if (runLiveDay !== null && !runIsUnranked) useDailyAttempt();
   runSpend = takeDailySpend(api.hasSession ? api.session : null);
   runRefunded = false;
   activeRunToken = null;
@@ -3769,15 +3790,15 @@ function frame(now: number): void {
   } else if (state === "launching" && fx?.kind === "warp") {
     fx.t += dt / warpSeconds;
     if (fx.t >= 1) {
-      if (webArchiveAllowed()) {
+      if (warpKeepsPaused ? restartAllowed() : webArchiveAllowed()) {
         startRun();
         fx = { kind: "flash", t: 0 };
       } else if (warpKeepsPaused) {
-        // another sign-in landed during the warp: back to Pause, over the same flight
+        // the pilot, the day or the last attempt went during the warp: back to Pause, over the same flight
         state = "paused";
         fx = null;
         ui.showPause();
-      } else quitToMenu(); // the same, with no flight to keep
+      } else quitToMenu(); // a past patrol whose pilot changed, with no flight to keep
     }
   } else if (fx?.kind === "flash") {
     fx.t += dt / FLASH_SECONDS;

@@ -3013,6 +3013,68 @@ const cases: Record<string, Case> = {
     await page.run(3000);
     check("one launch, one attempt", p.hook.state === "playing" && p.hook.world !== lesson && p.flights === 1 && p.day.used === 1 && read(storage, "briefing.v1") === DAY, now());
   },
+  async "session: a refused Restart keeps the paused flight"(s, open) {
+    current(s);
+    s.fairness = true; // practice opens once the three attempts are spent
+    for (const kind of ["ranked", "practice"]) {
+      for (const change of ["last attempt", "pilot", "day"]) {
+        for (const when of ["before the press", "during the warp"]) {
+          if (kind === "practice" && change === "last attempt") continue; // it starts with none left
+          const tag = `${kind}, ${change}, ${when}`;
+          s.filed = [];
+          s.calls = [];
+          const used = kind === "practice" ? 3 : 0;
+          s.prior("OrbitQA", ...[101, 102, 103].slice(0, used));
+          const storage = new FakeStorage();
+          const late = s.hold("/api/auth/login"); // VegaQA's sign-in, answered once OrbitQA flies
+          const p = await open(storage, change === "day" ? LATE : NOON);
+          const { page } = p;
+          for (const [pilot, password] of [["VegaQA", "password2"], ["OrbitQA", "password1"]] as const) {
+            await openProfile(p);
+            p.submitLogin(pilot, password);
+            await settle();
+            if (pilot === "VegaQA") p.back(); // no answer yet
+            await page.run(300);
+          }
+          if (kind === "practice") page.tap(/unranked/i);
+          else page.$(".launch")!.click();
+          await p.airborne();
+          page.key("Escape");
+          const { world } = p.hook;
+          const { time } = world;
+          const restart = () => page.button(/^Restart$/);
+          const tokens = p.flights;
+          const now = () => [p.hook.state, p.hook.world === world, world.time - time, p.flights, p.day];
+          check(`${tag}: Restart is on`, restart()?.disabled === false && p.day.used === (used || 1), now());
+          const happens = async (): Promise<void> => {
+            if (change === "last attempt") storage.setItem("orion.dailyAttempts", JSON.stringify({ ...p.day, used: 3 })); // another tab
+            else if (change === "pilot") await late();
+            else page.now += 60_000;
+          };
+          if (when === "before the press") await happens();
+          const stored = () => read(storage, "dailyAttempts");
+          let before = stored();
+          restart()!.focus();
+          restart()!.click();
+          if (when === "during the warp") {
+            await page.run(100);
+            check(`${tag}: it takes off`, p.hook.state === "launching", now());
+            await happens();
+            before = stored();
+          }
+          await page.run(1000);
+          const kept = () => p.hook.world === world && world.time === time && p.flights === tokens && stored() === before;
+          check(`${tag}: back over the same flight, nothing spent`, p.hook.state === "paused" && kept() && !page.$(".fade-out"), now());
+          check(`${tag}: Restart is off and holds no focus`, restart()?.disabled === true && page.document.activeElement === page.document.body);
+          page.key("Enter");
+          check(`${tag}: another Enter does nothing`, p.hook.state === "paused" && kept(), now());
+          if (p.hook.state === "paused") page.tap(/^Resume$/);
+          check(`${tag}: Resume flies on`, p.hook.state === "playing" && kept(), now());
+          await late();
+        }
+      }
+    }
+  },
   async "session: a checkout reply stays with its own paywall and pilot"(s, open) {
     current(s);
     const checkout = "/api/billing/checkout";
