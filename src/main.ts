@@ -1843,6 +1843,10 @@ function calendarHandlers(): {
     onBack: () => {
       calendarMonth = null;
       calendarFocusDate = null;
+      if (state === "launching" && webArchiveDate) {
+        quitToMenu(); // Escape still works during the fade: stop the warp before its date is dropped
+        return;
+      }
       cancelLaunch(); // a patrol picked here can still be waiting
       showMenu();
     },

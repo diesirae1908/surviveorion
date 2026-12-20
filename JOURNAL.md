@@ -4,6 +4,15 @@ Newest first. Every substantive change gets a dated entry here (what changed,
 why, commit hash, follow-ups), committed together with the work. See
 `AGENTS.md` -> "Recording your work".
 
+## 2026-12-20 PT: Calendar Back stops a past patrol's takeoff
+
+- Why: Escape still works on the calendar while it fades for a launch. It dropped the past patrol's date but not the warp, so the lobby came up and the flight took off anyway as today's ranked run, spending an attempt, even past the cap or for a pilot who had signed in since.
+- What (`src/main.ts`): Back during the warp of a past patrol leaves through `quitToMenu()`, which stops the warp and cancels the launch before the date goes. No flight, run token or attempt. The next launch is a new one, within its budget.
+- Unchanged: Back with no launch or with one still waiting, today's live patrol from the calendar, Escape in flight, the cap, keyboard navigation.
+- Tests: `npm run test:guest-save` unchanged. The Escape scenarios are kept outside this repo, with Sam: fake replies and simulated pages only, both lobbies, not checked in a browser or on a device. Full `npm test` not run here.
+- Limits: the warp sound already started plays to its end (2.1 s at most, plus its fade). Back during the warp of today's live patrol still shows the lobby and takes off, as before.
+- No new copy, stored shape unchanged. Commit: `git log --grep "calendar Back stops"`.
+
 ## 2026-12-20 PT: The calendar and a picked past patrol stay with their pilot
 
 - Why: the calendar kept its server months for the whole page. After another sign-in it showed the earlier pilot's scores, their Gold controls, or an empty month it never asked for again, and a late month could cover a paywall or a flight. A past patrol picked by a Gold pilot still took off if another sign-in landed during the wait or the warp, or after Back.
