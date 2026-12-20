@@ -4,6 +4,27 @@ Newest first. Every substantive change gets a dated entry here (what changed,
 why, commit hash, follow-ups), committed together with the work. See
 `AGENTS.md` -> "Recording your work".
 
+## 2026-12-20 PT | An ordinary save keeps the attempt number of a flight launched before the pilot was known
+
+The three known limits of the entry below, reproduced by Sam on 5a43947 and 2236a67 with `scores.safeRetry` off, as players have it. Simulated. Attempts used were right in all three; the number on the day's best was not, nor on the app's copy:
+- A quit, an ended session, a 500, then the device's own guest name typed on the result: attempt 1 instead of 2.
+- Unlimited Gold with a slow profile: the save is filed, another device files, the profile arrives, then the first reply lands: attempt 2 instead of 1.
+- Unlimited Gold flies again before the profile, which then arrives before the first reply: the same.
+
+Cause: once the profile is in, the flight has joined its pilot's day and its number there is known. `renderRankResult` used that number only when the reply told of scores filed later, and the guess otherwise.
+
+- It now uses that number first for every confirmed save of such a flight. The place the server confirmed still wins if higher.
+- Every other case works as before: a flight launched under a known name, a day not known yet or not this pilot's, an unconfirmed reply.
+
+One line in `src/main.ts`. No server, app, storage format, request, launch rule, switch, scoring or wording change.
+
+Checks: one new case in `test:result-board`, both layouts, receipts off: the quit, the ended session, the name typed in the form. The stored best, the simulated app export and the share say 2, one score is filed, two attempts are used. Fails on the old code (1 in all three). The two Gold orders are covered by Sam's diagnostic (`--ordinary`), not by a test in this repo. Expectations that changed: none.
+
+Known limits:
+- Simulated screens. Not looked at in a browser, in the app or on a phone.
+
+Local QA only. Find this commit with `git log -1 --format=%h --grep="Use the joined attempt number for every confirmed save"`.
+
 ## 2026-12-20 PT | Flights launched before the pilot is known keep their own attempt numbers
 
 Found by independent review of 5a43947, reproduced by Sam with `scores.safeRetry` on in the test lab: a pilot quits once, the session ends, they fly 500 and sign back in from the result. The save is filed but its reply is lost, another device files 310, then Retry gets the receipt. The day's best, the app's copy and the share said attempt 1. It was the second. Older, and also with the switch off: with unlimited Gold and a slow profile, a flight saved before the profile came took the day's total as its number once another device had filed. Simulated.

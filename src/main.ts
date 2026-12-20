@@ -3468,11 +3468,12 @@ function renderRankResult(r: SubmitResult, run: FinishedRun, flight: typeof acti
     // which a redraw already has in `was`: then the number it landed with here is the one to compare.
     const place = (flight.filedBefore ?? COUNT_UNKNOWN) + 1;
     const filedAt = Math.min(place, r.filed!);
-    // That landed number was a guess if the pilot was unknown: their day now tells how many came before.
+    // Both are guesses if the pilot was unknown at launch. Once the flight has joined their day, that tells
+    // how many came before it, so `joined` goes first for every confirmed save.
     const { early, earlyIndex = 0 } = flight;
     const joined = early?.day && sameDailyOwner(early.day, { owner, ownerSince }) ? (early.start ?? 0) + earlyIndex : undefined;
     if (early && !early.day) (early.places ??= new Map()).set(earlyIndex, filedAt);
-    const here = r.filed! > place ? (joined ?? flight.dayBest?.own?.attempt ?? was) : was;
+    const here = joined ?? (r.filed! > place ? (flight.dayBest?.own?.attempt ?? was) : was);
     run.attempt = Math.max(here, filedAt); // launches and quits counted here stay counted
     // without a name yet, the share finds its number with the flight's day (shareCurrent)
     if (run.share && (owner || run.share.attempt !== null)) run.share.attempt = run.attempt;

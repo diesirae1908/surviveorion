@@ -3932,6 +3932,38 @@ async function flightOwners(): Promise<void> {
       }
     });
 
+    await test(`number, ${tag}: a quit here, then a 500 flown on an ended session and saved by typing the name: still the second attempt`, async () => {
+      assert.equal(safeRetryOn(), false, "an ordinary save, no receipts");
+      const t = await budget(v2, []);
+      const { env } = t;
+      await t.open("answers");
+      t.press();
+      await serve();
+      t.call.quitToMenu();
+      await serve();
+      t.mine(1, 0);
+      assert.deepEqual(filedScores(t), [], "the server never saw the quit");
+      await reload(t, "expired");
+      assert.ok(!env.api.holdsSession);
+      reqs = reqs.filter((r) => !served.has(r));
+      const exports: any[] = [];
+      Object.assign(env, { safeRetryOn, isShellHost: () => true, exportNativeSession: () => exports.push(record()) });
+      t.press();
+      await serve();
+      assert.ok(env.state === "playing" && env.activeFlight.early, "launched under no name");
+      await t.finish(500);
+      store.set("orion.guestSecret", t.first.secret); // this device's existing guest
+      input()!.value = t.first.name;
+      input()!.on.keydown[0]({ key: "Enter" });
+      await serve();
+      assert.equal(env.api.user?.callsign, t.first.name);
+      assert.equal(sentCount(scores().at(-1)!), 0);
+      assert.deepEqual(filedScores(t), [500], "filed once");
+      t.mine(2, 500);
+      assert.deepEqual([record().best.attempt, exports.at(-1).best.attempt, (await t.share()).attempt], [2, 2, 2]);
+      assert.deepEqual(exports.at(-1), record(), "the app gets the day as stored, and nothing else");
+    });
+
     // last: it leaves the server's clock on the next day
     await test(`number, ${tag}: a reply that lands after midnight corrects the day it was flown, and offers the new one`, async () => {
       const t = await returning([260, 420]);
