@@ -4,6 +4,16 @@ Newest first. Every substantive change gets a dated entry here (what changed,
 why, commit hash, follow-ups), committed together with the work. See
 `AGENTS.md` -> "Recording your work".
 
+## 2026-12-20 PT: The lobby tabs keep the board, the week and the launch
+
+- Why: going from Board to Patrol reads the board and the week again. If either reply was lost, the app counted as offline and refused the ranked launch; a lost board also hid the rows. A guest going from Wingmates to Board found an empty list. After a sign-in from Wingmates, Board showed no place for the new pilot and asked for nothing.
+- What (`src/main.ts`): the Patrol tab's refresh is a background read, so losing it keeps the rows, the week and the launch. Only that tab does this: `showMenu` takes no option, because buttons call it with their click event. The Board tab reads the board and the week once for a sign-in the lobby has not read for yet.
+- What (`src/ui.ts`): guest Wingmates keeps the lobby's rows, like the other pages opened from it. A sign-in still drops the week and the place of the pilot before.
+- Unchanged: the online check at launch, startup and every other way to the menu (a read lost there still counts as offline), attempts, the calendar and the popups.
+- Tests: one case in `scripts/test-guest-save.ts`, both result layouts on the tabbed lobby. It failed on the code before. No earlier expectation changed. Fake replies and simulated pages only, not checked in a browser or on a device. Full `npm test` not run here.
+- Limits: other requests lost on a tab (wingmates, the dossier) still count as offline until one gets through. After a lost read for a new pilot, their place waits for the next menu paint.
+- No new copy, stored shape unchanged. Commit: `git log --grep "lobby tabs keep"`.
+
 ## 2026-12-20 PT: A checkout reply stays with its own paywall and pilot
 
 - Why: a checkout asked for before leaving the paywall still acted when its reply came. The address took the pilot away from a flight or a newer paywall, or opened the previous pilot's checkout under another sign-in. A refusal put its error on a reopened paywall and freed its buttons, or opened the password step over a flight, marking the pilot then signed in as a guest.

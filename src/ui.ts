@@ -946,7 +946,7 @@ export class Ui {
    * jumping straight to PILOT LOGIN (see main.ts onFriends).
    */
   showGuestWingmates(onSignIn: () => void, onBack: () => void): void {
-    this.clear();
+    this.newPage();
     this.pauseBtn.style.display = "none";
     const screen = this.el("div", "screen", "");
     this.makeSubmenu(screen, onBack);

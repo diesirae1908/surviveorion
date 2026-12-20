@@ -1273,8 +1273,11 @@ const ui = new Ui(settings, {
   },
   onProfile: () => (api.signedIn ? community.showProfile() : community.showAuth(showMenu)),
   onPilotTab: () => openPilotDossier(),
-  onPatrolTab: () => showMenu(),
-  onBoardTab: () => ui.showFullBoardFromTab(),
+  onPatrolTab: () => openMenu(true),
+  onBoardTab: () => {
+    ui.showFullBoardFromTab();
+    readLobbyForNewPilot(); // a sign-in from Wingmates had its own screen over the lobby
+  },
   onPatrolCalendar: (focusDate) => openPatrolCalendar(focusDate),
   onPlayArchiveDay: (date) => playArchiveDay(date),
   onControlModeChange: async (mode) => {
@@ -1521,7 +1524,7 @@ function syncLobbyPilot(paint = menuFront && !briefingOpen): void {
   else ui.refreshMenu(menuCommunity(), paint);
 }
 
-/** The lobby's own reads. `extra`: in the background, for a sign-in no menu was painted for. */
+/** The lobby's own reads. `extra`: in the background, for a sign-in no menu was painted for or a tab. */
 function readLobby(extra = false): void {
   if (api.online) lobbyReadFor = api.session;
   fillDailyBoard(extra);
@@ -1548,7 +1551,13 @@ function leaveResult(): void {
   if (guestClaim) guestClaim.wanted = false;
 }
 
+/** Handed straight to buttons as their handler, so it takes no option: a click would pass its event as one. */
 function showMenu(): void {
+  openMenu(false);
+}
+
+/** `extra`: from the Patrol tab, over a lobby already read. A lost refresh keeps its data and the launch. */
+function openMenu(extra: boolean): void {
   leaveResult();
   if (PHONE_LANDING) {
     ui.showPhoneLanding();
@@ -1565,7 +1574,7 @@ function showMenu(): void {
     ui.setChallengeBanner(currentChallengeBanner());
     prefetchChallengeMint();
     ui.showDailyLobby(dailyLobbyInfo());
-    readLobby();
+    readLobby(extra);
     maybeShowPatrolComplete(false);
     maybeAskForReview();
     return;

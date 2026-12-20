@@ -2789,6 +2789,89 @@ const cases: Record<string, Case> = {
       check("refused: form and reason stay", /PILOT LOGIN/.test(p.page.text()) && /wrong callsign or password/.test(p.page.text()), p.page.text());
     }
   },
+  async "session: the lobby tabs keep the board, the week and the launch"(s, open) {
+    s.lobbyV3 = true;
+    current(s);
+    const board = "/api/leaderboard/daily";
+    const history = "/api/me/daily-history";
+    const lost: Handler = () => ({ lost: true });
+    // VegaQA sits below the rows the board lists, and flew yesterday
+    const rules = s.rules.bind(s);
+    s.rules = (c) => {
+      if (c.path === history) return { body: { entries: [{ date: "2026-12-18", best: 87_000, bestTime: 42, runs: 1, rank: 17 }] } };
+      const r = rules(c);
+      if (c.path === board && c.pilot) Object.assign(r.body as object, { me: { rank: 201, best: 54_321, mode: "desktop" } });
+      return r;
+    };
+    const tab = async (p: Pilot, name: string): Promise<void> => {
+      p.page.$(`.tab-${name}`)!.click();
+      await settle();
+    };
+    const reads = () => [board, history].map((path) => s.to(path).filter((c) => c.pilot === "VegaQA").length).join();
+    const rows = (p: Pilot) => p.page.$("#daily-lobby-board-wrap")?.style.display !== "none" && p.page.text("#lobby-board-list").includes("Ace");
+    const week = (p: Pilot) => p.page.document.querySelectorAll(".lobby-day").some((b) => /Dec 18.*copper/.test(b.getAttribute("aria-label") ?? ""));
+    // Board, then Patrol, whose refresh loses one reply
+    for (const path of [board, history]) {
+      s.calls = [];
+      const storage = new FakeStorage();
+      storage.setItem("orion.session", s.session("VegaQA"));
+      const p = await open(storage);
+      await tab(p, "board");
+      check(`${path} lost: Board alone reads nothing`, reads() === "1,1", reads());
+      const lose = s.hold(path, lost);
+      await tab(p, "patrol");
+      await lose();
+      check(`${path} lost: both asked for once more`, reads() === "2,2", reads());
+      check(`${path} lost: rows and week stay`, rows(p) && week(p), p.page.text());
+      const used = p.day.used ?? 0;
+      p.page.$(".launch")!.click();
+      await p.page.run(3000);
+      check(`${path} lost: takes off on one attempt`, p.hook.state === "playing" && p.day.used === used + 1, [p.hook.state, p.day]);
+    }
+    // a guest signs in from Wingmates, then opens Board
+    for (const then of ["answered", "lost"]) {
+      s.calls = [];
+      const p = await open(new FakeStorage());
+      await tab(p, "wingmates");
+      await tab(p, "board");
+      check(`${then}: a guest keeps the rows, nothing read again`, p.page.text("#daily-lobby-board").includes("Ace") && s.to(board).length === 1, p.page.text());
+      await tab(p, "wingmates");
+      p.page.tap(/^Sign in to add wingmates$/i);
+      await settle();
+      p.submitLogin("VegaQA", "password2");
+      await settle();
+      const replies = [s.hold(board, then === "lost" ? lost : undefined), s.hold(history)];
+      await tab(p, "board");
+      await tab(p, "wingmates");
+      await tab(p, "board");
+      check(`${then}: one read of each for the new pilot`, reads() === "1,1", reads());
+      check(`${then}: the rows wait, with no place of their own yet`, p.page.text("#daily-lobby-board").includes("Ace") && !p.page.$(".pinned"), p.page.text());
+      const search = p.page.$("#daily-board-search")!;
+      p.page.type(search, "Ace");
+      await replies[0]!();
+      const listed = p.page.text("#daily-lobby-board");
+      check(`${then}: same screen and search`, p.page.$("#daily-board-search") === search && search.value === "Ace" && listed.includes("Ace") && !listed.includes("Low"), listed);
+      p.page.type(search, "");
+      check(`${then}: their own place`, p.page.text(".pinned").includes("VegaQA") === (then === "answered"), p.page.text());
+      p.back();
+      await replies[1]!();
+      check(`${then}: rows and the late week in the lobby`, rows(p) && week(p), p.page.text());
+      p.page.$(".launch")!.click();
+      await p.page.run(3000);
+      check(`${then}: takes off`, p.hook.state === "playing", p.hook.state);
+    }
+    // any other way back to the menu still notices that the server is gone
+    {
+      const p = await open(new FakeStorage());
+      await tab(p, "wingmates");
+      s.on(board, lost);
+      p.back();
+      await settle();
+      p.page.$(".launch")!.click();
+      await p.page.run(3000);
+      check("Back, board lost: no launch offline", p.hook.state === "menu" && !p.day.used, [p.hook.state, p.day]);
+    }
+  },
   async "session: a checkout reply stays with its own paywall and pilot"(s, open) {
     current(s);
     const checkout = "/api/billing/checkout";
