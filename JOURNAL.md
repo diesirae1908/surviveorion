@@ -4,6 +4,26 @@ Newest first. Every substantive change gets a dated entry here (what changed,
 why, commit hash, follow-ups), committed together with the work. See
 `AGENTS.md` -> "Recording your work".
 
+## 2026-12-20 PT | A second Enter after a refused Restart no longer resumes the flight
+
+Found by Sam in four isolated Chrome checks on 41fa47f. A Restart on Pause can be refused because another attempt was used elsewhere or the patrol reset. Pause was then drawn again with the keyboard on Resume, so a second, separate Enter put the pilot back in flight without a choice.
+
+- In that case only, `showPause` now puts the keyboard on the PAUSED heading (`tabIndex` -1, no scroll). Enter there presses no button. Resume is the next control after it, then Main menu while Restart is off.
+- First Pause, other redraws, button order and the disabled Restart in its place are unchanged.
+
+`src/ui.ts` only. No launch, score, attempt, copy, animation, style, server or app code change.
+
+Expectation that changed, one: the shared line in `test:archive-isolation` for a refused Restart (14 changes, 3 moments each) required the keyboard on Resume. That was chosen when Pause got its own Restart, to keep a keyboard off the disabled button, and it is the fault above. It now requires the new screen's PAUSED heading with `tabIndex` -1. Its checks of Restart on or off, its label and cost are the same, and so are the checks of the kept flight.
+
+Checks: the new line fails 42 of 42 on the old code and nothing else does. All 498 pass with the fix. Sam's diagnostic (`qa-pause-checks.mjs --keyboard`) presses whatever button has focus a second time, then makes an explicit choice, on web and in the app's mode: 0/24 before.
+
+Known limits:
+- Simulated page. No real key events, Tab order, focus ring or screen reader. A browser check still has to show that a second Enter and Space do nothing, that Tab goes to Resume, and how the heading looks: a browser may draw its own focus ring on it, and no style was added.
+- Not run in the app or on a phone, with or without a hardware keyboard.
+- The pause key still resumes, as before. A pilot who has set Enter or Space as the pause key resumes with it.
+
+Local QA only. Find this commit with `git log -1 --format=%h --grep="Keep a refused Restart paused when Enter is pressed again"`.
+
 ## 2026-12-20 PT | The iPhone app no longer empties the page's patrol day when it has none of its own
 
 Found and reproduced by Sam on 4aac6ba. Simulated. When the app had no record for today (none, unreadable, or yesterday's), its launch script wrote an empty day over the page's:

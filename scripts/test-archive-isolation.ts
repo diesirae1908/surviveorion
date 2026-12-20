@@ -1174,8 +1174,9 @@ for (const [name, kind, used, change, over, who] of CHANGES) {
       await p.warp();
       check(`${name} ${when}: back on Pause with the same flight, and nothing spent`, p.kept() && p.env.mints.length <= 1 && same(save.loadDailyAttempts(), after), say(p));
       const costs = name.startsWith("a free Restart");
-      check(`${name} ${when}: Restart is ${costs ? "on with its cost" : "off"}, and the keyboard is on Resume`,
-        p.restart().disabled === !costs && p.restart().textContent === (costs ? COST : "Restart") && page.activeElement === p.named("Resume"), say(p));
+      const heading = p.ui.root.children[0].children.find((c: El) => c.innerHTML === "PAUSED");
+      check(`${name} ${when}: Restart is ${costs ? "on with its cost" : "off"}, and the keyboard is on the new PAUSED heading, not on a button`,
+        p.restart().disabled === !costs && p.restart().textContent === (costs ? COST : "Restart") && !!heading && page.activeElement === heading && page.activeElement.tabIndex === -1, say(p));
       if (name === "the preview ends") check(`${name} ${when}: the paused flight is still a preview`, p.env.PREVIEW_ACTIVE === true);
       await landsAsLaunched(`${name} ${when}`, p, kind === "daily" && !over?.PREVIEW_ACTIVE && who !== null && !/signs|Gold|Restart/.test(name));
     });

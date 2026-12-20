@@ -3899,10 +3899,10 @@ export class Ui {
     this.pauseBtn.style.display = "none";
 
     const screen = this.el("div", "screen", "");
-    screen.appendChild(this.el("div", "heading gold", "PAUSED"));
+    const heading = this.el("div", "heading gold", "PAUSED");
+    screen.appendChild(heading);
     screen.appendChild(this.el("div", "divider", ""));
-    const resume = this.button("Resume", true, () => this.cb.onResume());
-    screen.appendChild(resume);
+    screen.appendChild(this.button("Resume", true, () => this.cb.onResume()));
     const offer = this.cb.restartOffer();
     const restart = this.button(offer === "attempt" ? "Restart (uses 1 attempt)" : "Restart", false, () =>
       this.cb.onRestartPaused(offer),
@@ -3963,7 +3963,11 @@ export class Ui {
       }
     }
     this.root.appendChild(screen);
-    if (pressed) resume.focus(); // the keyboard was on a Restart that was refused
+    if (pressed) {
+      // the keyboard was on a Restart that was refused: another Enter must not choose for the pilot
+      heading.tabIndex = -1;
+      heading.focus({ preventScroll: true });
+    }
   }
 
   /**
