@@ -3407,7 +3407,8 @@ function refreshShareAttempt(f: FinishedRun): void {
 /**
  * A reply about `f` corrected the stored day. Bring what is in front in line with it, in place:
  * the result that is up (often a later flight's) or the lobby. A flight in progress, a launch on
- * its way or any other screen is left alone and reads the new day when it needs it.
+ * its way or any other screen is left alone and reads the new day when it needs it. So is an open
+ * briefing: its Back paints the lobby.
  */
 function dayCorrected(f: FinishedRun): void {
   const up = finishedRun;
@@ -3418,7 +3419,7 @@ function dayCorrected(f: FinishedRun): void {
     Object.assign(up.view, { attemptsLeft, canFlyUnranked });
     ui.updateGameOverDay({ attemptsLeft, canFlyUnranked }, up.save !== "retry");
   } else if (state === "menu") {
-    ui.refreshDailyLobby(dailyLobbyInfo());
+    ui.refreshDailyLobby(dailyLobbyInfo(), !briefingOpen);
   }
   // shell: Swift keeps its own copy of the day
   if (isShellHost() && api.ownsDevice) exportNativeSession();

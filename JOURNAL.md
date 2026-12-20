@@ -4,6 +4,14 @@ Newest first. Every substantive change gets a dated entry here (what changed,
 why, commit hash, follow-ups), committed together with the work. See
 `AGENTS.md` -> "Recording your work".
 
+## 2026-12-20 PT: A late score leaves an open briefing in front
+
+- Why: corrects the entry "A deletion after a crew preview lands on the live lobby" below. Since that change a lobby in the wrong layout is painted again whole, and that also happened under an open briefing. A crew pilot whose profile failed at login flies, goes back to Base with the score still on its way, and the profile's retry from the calendar brings a preview with another layout. When the score landed with the preview's briefing open, the repaint removed the briefing and left its keys armed: Enter launched a flight nobody could see offered. A free preview in the cases checked, nothing spent.
+- What (`src/main.ts`): `dayCorrected()` no longer paints the lobby while a briefing is open. The kept lobby info is still updated, and the briefing's Back paints the lobby from it.
+- Unchanged: the lobby in front with no briefing, the result screen, the shell's copy of the day, the whole repaint of a lobby in the wrong layout.
+- Tests: none added here. Sam's correction check (both layouts; Back, Launch and Enter; a preview that swaps the layout or keeps it) failed 6 of 12 cases on the code before. No expectation changed. Fake replies and simulated pages only, not checked in a browser or on a device. Full `npm test` not run here.
+- No new copy, stored shape unchanged. Commit: `git log --grep "late score leaves an open briefing"`.
+
 ## 2026-12-20 PT: A deleted pilot's leftover token no longer gives free attempts
 
 - Why: if reading or removing the stored session token fails once while a deletion succeeds, that dead token stays on the device after storage recovers. The page took it for another tab's sign-in, so the launches of the guest left there were not counted: after three ranked flights the lobby offered a fourth, and it got a ranked run token. It dates from before today's deletion changes: the same on 2ed6cc5 and on 1fc76dc. This closes the limit about launches not counted in the entry "A sign-out or a deletion keeps its own next screen" below.
