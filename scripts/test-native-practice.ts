@@ -272,6 +272,13 @@ for (const owner of [undefined, "ace", "other"]) {
     }
   }
 }
+// A quit here the server never heard of, on top of two real filings by the same verified pilot.
+// `filed` stays the server's `used` (the harness's old name); `filings` is the server's own `filed`.
+setup([], 0);
+store.set("orion.dailyAttempts", JSON.stringify({ date: TODAY, used: 2, best: null, owner: "ace", ownerSince: 1, quits: 1 }));
+days.push({ rows: [], date: TODAY, gold: false, used: 2, day: { owner: "ace", ownerSince: 1, callsign: "Ace", accountSince: 1, filed: 2, quits: 1, filings: 2 } });
+dayUsed.push(String(save.syncDailyAttemptsFromServer({ date: TODAY, used: 2, best: 0, filed: 2 }, "Ace", 1).used));
+check("the game counts a quit here on top of two filings", dayUsed.at(-1) === "3", dayUsed.at(-1));
 if (spawnSync("swiftc", ["--version"]).status !== 0) {
   console.log("SKIP  swift rules: no swiftc on this machine");
 } else {

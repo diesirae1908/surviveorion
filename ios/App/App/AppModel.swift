@@ -159,7 +159,7 @@ final class AppModel: ObservableObject {
         let local = PreferencesStore.loadAttempts(today: today)
         return DailyFairness.used(
             local: local.used, owner: local.owner, ownerSince: local.ownerSince,
-            server: serverDaily, callsign: callsign, accountSince: serverDailySince, date: today
+            server: serverDaily, callsign: callsign, accountSince: serverDailySince, date: today, quits: local.quits
         )
     }
 

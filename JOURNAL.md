@@ -4,6 +4,28 @@ Newest first. Every substantive change gets a dated entry here (what changed,
 why, commit hash, follow-ups), committed together with the work. See
 `AGENTS.md` -> "Recording your work".
 
+## 2026-12-20 PT | Native Home keeps the quits of a day it received
+
+Found by Sam (`qa-app-quits.mjs`), plan approved by an independent source review. A day record delivered to Swift lost `quits`: `PreferencesStore.DailyAttempts` had no such field, so the re-encoded record went back to the page without it, and Home counted only the server's `used`. A pilot who quit here and filed twice elsewhere saw a ranked offer for an attempt the game then refused.
+
+- `PreferencesStore.DailyAttempts` keeps an optional `quits`. `ServerDailyAttempts` reads an optional `filed` (scores actually filed; `used` also holds the callsign's ledger). Older records and older server answers still decode.
+- `DailyFairness.used` takes a trailing `quits` (nil by default), passed from `local.quits` in `AppModel.attemptsUsed`. The local that held `server.used` is now `counted`.
+- The extra minimum applies only for the same verified account on the same day: stored owner and signed-in callsign present, both creation times present, equal, positive and finite (a renamed pilot qualifies), `quits` and `filed` each positive and at most 9_007_199_254_740_991, `quits <= local`, `filed <= server.used`. Home then takes the highest of local, `counted` and `filed + quits`. Quits are never added to the ledger. Otherwise the old rule is unchanged, as are date, identity, practice, cap, Gold and sign-out.
+
+Test: one new day in the `test:native-practice` owner parity matrix (local 2, quits 1, same verified pilot, server used 2, two real filings, expected 3 from the real `syncDailyAttemptsFromServer`). `scripts/test-daily-fairness.swift` reads the optional `quits` and `filings` beside its old `filed` (the server's `used`) and passes them only when a case has them. Earlier cases and assertions unchanged.
+
+Checks: before the Swift change the new row compiled and was the only failure (web 3, Swift 2). Diagnostic on the parent: counts 4/6, quits retained 0/5, Home 14/16. TypeScript, `git diff --check`, `test:native-practice` (85 owner states, Swift run), `test:native-calendar` (Swift run), `test:native-play`, `test:app-host`, `test:app-shell`, `test:day-owner`, `test:daily-history`, `test:share-card` and `test:no-em-dash` pass. The commit is required to reach 6/6, 5/5 and 16/16 and to keep the rollover and share checks.
+
+Scope: three Swift files, the two test files and this entry. No web, server, switch, bridge, session injection, Keychain or message change.
+
+Known limits (open):
+- Only helps a record Swift actually receives. Delivery after the shell's Main menu or a Restart is not traced.
+- A stale native day at cold launch can still overwrite a newer page record.
+- Malformed optional values (a non-integer `quits` or `filed`) fail the decode; no current writer emits one.
+- WebKit teardown timing and a device run are not checked. No app build, phone, browser or live data.
+
+Local QA only, no promotion claim. Find this commit with `git log -1 --format=%h --grep="Keep quits in the day native Home receives"`.
+
 ## 2026-12-20 PT | A full storage no longer stops the result after a free death
 
 Found by Sam (`--refundquota`), `scores.safeRetry` off, simulated. In the entry below, the profile reapplied after the refund can need a larger saved day than the refund itself (156 characters grows to 169 when `raisedTo` is added in this fixture). When storage permits the replacement but refuses the growth, the write threw a `QuotaExceededError` inside `onGameOver`, which can stop the game from reaching the result.

@@ -42,6 +42,9 @@ enum PreferencesStore {
         var owner: String?
         /// That pilot's account creation time (ms), also written by the web.
         var ownerSince: Double?
+        /// Attempts of this day the server never heard of (written by the web). Dropping it here
+        /// let Home offer a ranked run the game then refused.
+        var quits: Int?
         struct Best: Codable {
             var score: Int
             var time: Double

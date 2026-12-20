@@ -29,7 +29,11 @@ struct DailyFairnessTests {
             var ownerSince: Double?
             var callsign: String?
             var accountSince: Double?
+            /// The server's `used` (this field's older name here).
             var filed: Int
+            /// The local quits and the server's actual `filed` scores, when a case has them.
+            var quits: Int?
+            var filings: Int?
         }
     }
 
@@ -40,8 +44,8 @@ struct DailyFairnessTests {
             if let d = c.day {
                 print(DailyFairness.used(
                     local: c.used, owner: d.owner, ownerSince: d.ownerSince,
-                    server: ServerDailyAttempts(date: c.date, used: d.filed),
-                    callsign: d.callsign, accountSince: d.accountSince, date: c.date
+                    server: ServerDailyAttempts(date: c.date, used: d.filed, filed: d.filings),
+                    callsign: d.callsign, accountSince: d.accountSince, date: c.date, quits: d.quits
                 ))
             } else {
                 print(DailyFairness.offer(c.rows, date: c.date, gold: c.gold, used: c.used).rawValue)
