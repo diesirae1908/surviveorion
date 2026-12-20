@@ -3894,17 +3894,19 @@ function submitRun(finished: FinishedRun): void {
         // Only that display is guarded: a refused storage write during a handover or another render error must
         // not lose the corrected score. An old button can stay up (the live budget still decides); a lost score cannot.
         const visible = finishedRun;
-        const since = api.joinedAt;
-        const samePilotsLater =
-          !!visible && visible !== finished && visible === latestDailyResult && visible.countsToday &&
-          visible.day === finished.day && !!session && session === api.signIn && !session.refused &&
-          api.signedIn && !api.sessionReplaced && since !== null &&
-          !!finished.dayOwner.owner && finished.dayOwner.ownerSince === since &&
-          !!visible.dayOwner.owner && visible.dayOwner.ownerSince === since &&
-          sameDailyOwner(finished.dayOwner, visible.dayOwner);
-        if (flight.recounted && state === "gameover" && visible && (visible === finished || samePilotsLater)) {
+        if (flight.recounted && state === "gameover" && visible) {
           try {
-            visible.refreshNext();
+            // Checked inside the catch: sessionReplaced reads storage, and a refused read only keeps the old button.
+            // Its own result never needs that read.
+            const since = api.joinedAt;
+            const samePilotsLater =
+              visible !== finished && visible === latestDailyResult && visible.countsToday &&
+              visible.day === finished.day && !!session && session === api.signIn && !session.refused &&
+              api.signedIn && !api.sessionReplaced && since !== null &&
+              !!finished.dayOwner.owner && finished.dayOwner.ownerSince === since &&
+              !!visible.dayOwner.owner && visible.dayOwner.ownerSince === since &&
+              sameDailyOwner(finished.dayOwner, visible.dayOwner);
+            if (visible === finished || samePilotsLater) visible.refreshNext();
           } catch {
             // keep the previous next action on screen
           }
