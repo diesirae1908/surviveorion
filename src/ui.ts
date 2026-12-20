@@ -3998,6 +3998,7 @@ export class Ui {
     screen.appendChild(this.el("div", "divider", ""));
     screen.appendChild(this.button("Resume", true, () => this.cb.onResume()));
     const restart = this.button("Restart", false, () => this.cb.onRestart());
+    restart.classList.add("pause-restart");
     restart.disabled = !this.cb.canRestart();
     screen.appendChild(restart);
     screen.appendChild(this.button("Main menu", false, () => this.cb.onQuitToMenu()));

@@ -4,6 +4,17 @@ Newest first. Every substantive change gets a dated entry here (what changed,
 why, commit hash, follow-ups), committed together with the work. See
 `AGENTS.md` -> "Recording your work".
 
+## 2026-12-20 PT: A paused Daily restarts only in the mode it was flown in
+
+- Why: a crew preview can end while its flight is paused, by its expiry or because another pilot signed in. Restart then replaced the free flight with a ranked one and spent an attempt. The other way round, a preview that arrived over a paused ranked flight let Restart replace it with a free one. An expiry during the warp kept sandboxing the next flight.
+- What (`src/main.ts`, Restart): `restartAllowed()` also compares the mode the flight took off in (`runIsPreview`) with the one on at that moment (`previewOnNow()`, the same rule `PREVIEW_ACTIVE` is refreshed from, clock included). So it is asked when Pause is drawn, at the press, after a wait and at the end of the warp. Refused, Pause stays or comes back over the same world, time, score, day, mode and token.
+- What (`src/main.ts`, result): a flight ends in the mode it took off in. Its score, local best, day record, medal, challenge line, share and clip date read `runIsPreview`, not the preview on by then. Without it a resumed rehearsal (`?day=`) could file as ranked, and a ranked flight under a new preview was never filed.
+- What (`src/ui.ts`, `src/style.css`): a disabled Restart on Pause looks off: muted label, dark fill, quiet border, no pointer, no gold on hover or press. Only that button.
+- Unchanged: Restart of a preview still on, practice, Training Ground, First Flight, past patrols, ordinary live flights, what Fly again on a result offers (the mode on by then), sign-in and who gets a preview.
+- Tests: one case in `scripts/test-guest-save.ts`, both layouts: a preview and a rehearsal that stay, end or arrive, then Resume and the result. It failed on the code before. No earlier expectation changed. Fake replies and simulated pages only, not checked in a browser or on a device: the style was checked in source. Full `npm test` not run here.
+- Limits: a preview that expires during the takeoff of a new launch still flies that one free, as before. Pause open while a preview ends keeps Restart enabled until it is pressed. Nothing says why it is off, there is no copy for it.
+- No new copy, stored shape unchanged. Commit: `git log --grep "in the mode it was flown in"`.
+
 ## 2026-12-20 PT: A ranked Daily takes off only if chosen and still left to fly
 
 - Why: Enter or Space on the briefing's focused Back button launched the ranked patrol once the briefing was ready. And when another tab spent the last attempt while the briefing was open or during the takeoff, this page flew a fourth and asked for a run token.

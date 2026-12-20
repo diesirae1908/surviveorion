@@ -761,12 +761,18 @@ function syncPreview(): void {
   refreshPreviewActive();
 }
 
-/** Recompute PREVIEW_ACTIVE only (no URL re-parse), so a time-expired creator preview drops out. */
-function refreshPreviewActive(): void {
-  PREVIEW_ACTIVE =
+/** Whether a preview is on at this moment. PREVIEW_ACTIVE only learns of an expiry when refreshed. */
+function previewOnNow(): boolean {
+  return (
     (previewGateOpen() && (PREVIEW_MUTATORS.length > 0 || PREVIEW_DAY !== null)) ||
     Object.keys(PREVIEW_FLAGS).length > 0 ||
-    activeCreatorPreview() !== null;
+    activeCreatorPreview() !== null
+  );
+}
+
+/** Recompute PREVIEW_ACTIVE only (no URL re-parse), so a time-expired creator preview drops out. */
+function refreshPreviewActive(): void {
+  PREVIEW_ACTIVE = previewOnNow();
 }
 
 syncPreview();
@@ -889,6 +895,8 @@ let recordBeaten = false;
 /** Daily Patrol: shared-seed run, files on today's board too. */
 let pendingDaily = false;
 let runIsDaily = false;
+/** The flight took off as a preview. It stays one, or stays real, whatever PREVIEW_ACTIVE says later. */
+let runIsPreview = false;
 /** Unranked practice replay of today's Daily Patrol (strictly after ranked cap). */
 let pendingUnranked = false;
 let runIsUnranked = false;
@@ -1183,7 +1191,7 @@ function setStickMode(): void {
 
 /** The patrol a share names: the one its flight is ranked on, today's for a preview or the lobby. */
 function sharedPatrolNumber(f: FinishedRun | null): number {
-  return f && !PREVIEW_ACTIVE ? dailyNumber(new Date(`${f.day}T12:00:00Z`)) : dailyNumber();
+  return f && !runIsPreview ? dailyNumber(new Date(`${f.day}T12:00:00Z`)) : dailyNumber();
 }
 
 /**
@@ -1221,7 +1229,7 @@ function shareCurrent(format: ShareFormat): Promise<ShareOutcome> {
     state === "gameover" && lastRunShare && !finishedRun?.overCap ? lastRunShare.score : null,
   );
   // a result left up past midnight still shares the patrol it is ranked on
-  const own = state === "gameover" && finishedRun?.run.daily && !PREVIEW_ACTIVE ? finishedRun : null;
+  const own = state === "gameover" && finishedRun?.run.daily && !runIsPreview ? finishedRun : null;
   return sharePatrol(
     {
       dayNumber: sharedPatrolNumber(own),
@@ -1231,7 +1239,7 @@ function shareCurrent(format: ShareFormat): Promise<ShareOutcome> {
       maxAttempts: rankedDailyCap(),
       mutatorNames: sourceMutatorNames ?? todaysMutatorNames,
       medal,
-      preview: PREVIEW_ACTIVE,
+      preview: state === "gameover" && lastRunShare ? lastRunShare.preview : PREVIEW_ACTIVE,
       callsign: api.user?.callsign || undefined,
       resultParams: clientFlagsSnapshot(PREVIEW_FLAGS).result,
       ...extras,
@@ -2150,6 +2158,8 @@ let briefingOpen = false;
 function restartAllowed(): boolean {
   if (!webArchiveAllowed()) return false;
   if (runIsTraining) return true; // First Flight and Training Ground are free
+  // a preview that ended would come back ranked, a ranked flight under a new preview would come back free
+  if (runIsDaily && runIsPreview !== previewOnNow()) return false;
   if (runLiveDay !== null) {
     if (runLiveDay !== patrolDateStr()) return false;
     // a guest who signed up in flight is still the one flying
@@ -2401,6 +2411,7 @@ function startRun(): void {
   runIsTraining = pendingTraining;
   runIsFirstFlight = pendingFirstFlight;
   runIsDaily = pendingDaily && !pendingTraining;
+  runIsPreview = PREVIEW_ACTIVE;
   runIsUnranked = pendingUnranked && runIsDaily && !PREVIEW_ACTIVE && !isArchiveRun();
   runGameMode = runIsDaily || runIsTraining ? "classic" : pendingGameMode;
   // an attempt is spent the moment a ranked daily run starts (quitting mid-run
@@ -2677,7 +2688,7 @@ function snapshotClipSidecar(): void {
     daily: runIsDaily,
     gameMode: runGameMode,
     powers: clipPowerLog.slice(),
-    now: PREVIEW_ACTIVE ? previewDailyDate() : undefined,
+    now: runIsPreview ? previewDailyDate() : undefined,
   };
   lastClipSidecar = buildClipSidecar(input);
   lastClipBasename = clipSidecarBasename(input);
@@ -2714,7 +2725,7 @@ function onGameOver(): void {
   // A preview run (creator preview or ?flags=) or unranked practice replay is
   // sandboxed: it never spent an attempt, so it refunds none, and it never
   // touches the run count or personal bests.
-  const recordLocal = shouldRecordLocalBest(world.rules, PREVIEW_ACTIVE) && !runIsUnranked;
+  const recordLocal = shouldRecordLocalBest(world.rules, runIsPreview) && !runIsUnranked;
   // an archive flight dies free too, but spent none of today's attempts to hand back
   if (runRefunded && recordLocal && runSpend) {
     refundDailyAttempt(runSpend);
@@ -2894,10 +2905,12 @@ function showGameOverUi(): void {
   finishedRun = finished;
   if (flownByCurrentPilot()) dateSend(finished);
   // a guest's flight that ended after its patrol did: it keeps that patrol, out of today's record
-  const closed = !PREVIEW_ACTIVE && patrolClosed(finished);
+  const closed = !runIsPreview && patrolClosed(finished);
   const cappedDaily = DAILY_ONLY && runIsDaily;
-  const mutatorsToday = !cappedDaily ? [] : closed ? getActiveMutators() : todaysMutators();
-  const runPatrolDate = closed ? finished.day : currentPatrolDateStr();
+  // "today" is another patrol once the day closed, or a rehearsal came or went in flight
+  const moved = closed || runIsPreview !== PREVIEW_ACTIVE;
+  const mutatorsToday = !cappedDaily ? [] : moved ? getActiveMutators() : todaysMutators();
+  const runPatrolDate = moved ? runDay : currentPatrolDateStr();
   // a refunded, preview, or unranked practice run never updates today's
   // best-of-day entry, medal record, or daily board submission.
   let dailyMedal: { tier: import("./medals").MedalTier | null; hint: string | null } | undefined;
@@ -2905,7 +2918,7 @@ function showGameOverUi(): void {
   let runShare: RunShare | null = null;
   // False for a preview, a past or closed patrol, and a stored day that is another pilot's by now (signed
   // in from another tab, or by the app): then this flight has only its own numbers to go by.
-  const onToday = !PREVIEW_ACTIVE && !finished.archive && !closed && dayTakesResult(finished.spend);
+  const onToday = !runIsPreview && !finished.archive && !closed && dayTakesResult(finished.spend);
   // best-of-day before this run lands, for the review prompt's "first medal / upgrade" test
   const dayBestBefore = cappedDaily && onToday && !runIsUnranked ? dailyBestScoreToday() : 0;
   if (cappedDaily && !runRefunded && !runIsUnranked) {
@@ -2946,10 +2959,10 @@ function showGameOverUi(): void {
       // else's now, leaves the flight the number it launched with; a past patrol has none
       attempt: onToday
         ? Math.max(1, loadDailyAttempts().used)
-        : finished.archive ? 0 : !PREVIEW_ACTIVE && finished.spend ? dailySpendAttempt(finished.spend) : 1,
+        : finished.archive ? 0 : !runIsPreview && finished.spend ? dailySpendAttempt(finished.spend) : 1,
       mutatorNames: mutatorsToday.length > 0 ? mutatorsToday.map((m) => m.name) : undefined,
       medal: dailyMedal?.tier,
-      preview: PREVIEW_ACTIVE,
+      preview: runIsPreview,
       trace: appendDeathPoint(traceToPath(world.shipTrack, world.clipArena, SHARE_TRACE_BOX), world.deathCause),
       kills: world.kills,
       grazes: world.grazes,
@@ -2962,7 +2975,7 @@ function showGameOverUi(): void {
   // ui.challenge: win/lose line against the arrival link (null when off, preview, archive, unranked or refunded)
   lastChallengeScore = Math.floor(world.score);
   const challengeResult =
-    cappedDaily && !runRefunded && !runIsUnranked ? challengeResultFor(lastChallengeScore, !api.signedIn) : null;
+    cappedDaily && !runRefunded && !runIsUnranked && !runIsPreview ? challengeResultFor(lastChallengeScore, !api.signedIn) : null;
   if (challengeResult && challengeTarget) {
     fireChallengeEvent(challengeTarget.code, challengeResult.outcome);
     refreshChallengeTarget();
@@ -2997,7 +3010,7 @@ function showGameOverUi(): void {
     refunded: runRefunded,
     mutatorNames: mutatorsToday.length > 0 ? mutatorsToday.map((m) => m.name) : undefined,
     dailyMedal,
-    preview: cappedDaily && PREVIEW_ACTIVE,
+    preview: cappedDaily && runIsPreview,
     unranked: runIsUnranked,
     fairnessGoldCopy: todayFairness()?.enforceForGold === true,
     closestCallLabel: closestCallLabel(world.closestCall),
@@ -3178,7 +3191,7 @@ function submitRun(f: FinishedRun): void {
   // preview runs are sandboxed from every board: no submission, period.
   // A switch preview (rules.preview) never submits in any mode.
   if (!shouldSubmit(world.rules)) return;
-  if (runIsDaily && PREVIEW_ACTIVE) return;
+  if (runIsDaily && runIsPreview) return;
   if (runIsUnranked) {
     // Unranked practice replay: telemetry-only /api/runs (never submits to /api/scores).
     if (api.online) void api.logRun({ ...f.run, daily: true, ranked: false }).catch(() => {});

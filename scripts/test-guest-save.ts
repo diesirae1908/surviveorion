@@ -3163,6 +3163,65 @@ const cases: Record<string, Case> = {
     await fresh.airborne();
     check("First Flight still takes off", lesson && fresh.hook.world.training && !fresh.flights && fresh.day.used === 3, now(fresh));
   },
+  async "session: a paused Daily restarts only in the mode it was flown in"(s, open) {
+    current(s);
+    s.shell = true;
+    const me = s.me.bind(s);
+    let crew = ""; // the pilot with a preview armed
+    s.me = (pilot) => ({ ...me(pilot), clipInbox: pilot === crew, creatorPreview: pilot === crew ? { expiresAt: NOON + 20_000, flags: { overdrive: { enabled: true, params: {} } } } : null });
+    // `day`: a crew rehearsal of another date, which only the open gate marks as a preview
+    for (const day of ["", "&day=2026-12-25"]) {
+      for (const change of ["none", "expired before Pause", "expired at the press", "expired during the warp", "another pilot", "a preview arrives"]) {
+        if (day && change.startsWith("expired")) continue; // a rehearsal has no end
+        const tag = `${day ? "rehearsal" : "preview"}, ${change}`;
+        const free = change !== "a preview arrives";
+        crew = free ? "OrbitQA" : "";
+        s.filed = [];
+        s.calls = [];
+        const storage = new FakeStorage();
+        storage.setItem("orion.session", s.session("OrbitQA"));
+        const p = await open(storage, NOON, { search: `?shell=1&appv=1.2&sessions=1${day}`, native: () => {} });
+        const { page } = p;
+        await p.launch();
+        const { world } = p.hook;
+        const { time } = world;
+        const paid = free ? 0 : 1;
+        const now = () => [p.hook.state, p.hook.world === world, world.time - time, p.flights, p.day];
+        check(`${tag}: takes off in its mode`, p.flights === paid && (p.day.used ?? 0) === paid, now());
+        if (change === "expired before Pause") page.now += 21_000;
+        await p.tell("orion-native-pause", {});
+        const restart = () => page.button(/^Restart$/)!;
+        check(`${tag}: Restart when Pause is drawn`, restart().disabled === (change === "expired before Pause"), now());
+        if (change === "another pilot" || !free) {
+          if (!free) crew = "OrbitQA";
+          storage.setItem("orion.session", s.session(free ? "VegaQA" : "OrbitQA"));
+          await p.tell("orion-native-session", { signedIn: true });
+        }
+        if (change === "expired at the press") page.now += 21_000;
+        const before = read(storage, "dailyAttempts");
+        restart().click();
+        if (change === "expired during the warp") {
+          await page.run(100);
+          check(`${tag}: it takes off`, p.hook.state === "launching", now());
+          page.now += 21_000;
+        }
+        await page.run(1100);
+        if (change === "none") {
+          check(`${tag}: restarts for free`, p.hook.state === "playing" && p.hook.world !== world && !p.flights && !p.day.used, now());
+          continue;
+        }
+        const kept = () => p.hook.world === world && world.time === time && p.flights === paid && read(storage, "dailyAttempts") === before;
+        check(`${tag}: back over the same flight, nothing spent`, p.hook.state === "paused" && kept() && restart()?.disabled === true, now());
+        if (p.hook.state !== "paused") continue;
+        page.tap(/^Resume$/);
+        check(`${tag}: Resume flies on`, p.hook.state === "playing" && kept(), now());
+        await p.crash(520);
+        await settle();
+        check(`${tag}: files as it was flown`, s.filed.length === paid && s.to("/api/scores").length === paid && (p.day.best?.score ?? 0) === (free ? 0 : 520), [s.filed, p.day]);
+        check(`${tag}: the result says which`, /DAILY PATROL PREVIEW/.test(page.text(".gameover-screen")) === free, page.text(".gameover-screen").slice(0, 200));
+      }
+    }
+  },
   async "session: a checkout reply stays with its own paywall and pilot"(s, open) {
     current(s);
     const checkout = "/api/billing/checkout";
