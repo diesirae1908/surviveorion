@@ -4,6 +4,26 @@ Newest first. Every substantive change gets a dated entry here (what changed,
 why, commit hash, follow-ups), committed together with the work. See
 `AGENTS.md` -> "Recording your work".
 
+## 2026-12-20 PT | A score found again by Retry keeps the number of its own attempt
+
+Reproduced by Sam on 9a0c708 with `scores.safeRetry` on in the test lab: a 500 is filed first, its reply is lost, another device files 310 and 375, then Retry gets the receipt. Nothing was filed twice, but the day's best, the app's copy and the share called the 500 attempt 3. The switch is off and stays off, so no player has seen this from a receipt. Simulated.
+
+Cause: a reply's `filed` is the pilot's total now. It was also used as this flight's number, which is wrong once others were filed after it.
+
+- The server files a Daily only while the pilot has exactly the `filedBefore` scores the save names, so its place is `filedBefore + 1`. When the total is above that, `renderRankResult` uses that place, or the number the flight landed with here if higher (a quit counts). In every other case the number is worked out as before.
+- A redraw already counts the later scores, so the landed number comes from the flight (`dayBest.own`), not from the redrawn result.
+- Unchanged: the total still sets attempts used, what is left and what flies next.
+
+No server, app, storage format, request, launch rule, switch, scoring or wording change.
+
+Checks: one new case in `test:result-board`, both layouts: the real conditional save, the lost reply, two scores from another device, Retry, then a redraw. Fails on the old code (3 instead of 1). Expectations that changed: none.
+
+Known limits:
+- Not fixed, and not new: a save confirmed the normal way, then a score from another device, a profile refresh and a redraw of the same result still gives the higher number. There the reply's total is this flight's own place, so the new rule does not apply.
+- Simulated screens. Not looked at in a browser, in the app or on a phone.
+
+Local QA only. Find this commit with `git log -1 --format=%h --grep="Keep a recovered score on its own attempt"`.
+
 ## 2026-12-20 PT | A best without a rank survives the app's saved copy of the day
 
 Found by independent review, reproduced by Sam on 17407d0: the app saves the day through Swift, which leaves a nil rank out of the JSON. The page expects null. After an app reload, a best with no rank (a 420 learned from the profile, or a real unranked flight) showed "#undefined today" in the lobby in place of the board rank. The share text and the original card also showed an undefined rank, and both v2 cards threw. Simulated; nothing says how often it happens.

@@ -3849,6 +3849,39 @@ async function flightOwners(): Promise<void> {
       assert.match(next()!.text(), left(1));
     });
 
+    await test(`number, ${tag}: a save whose reply was lost keeps its own number when two more are filed before Retry`, async () => {
+      const safeRetry = async (on: boolean): Promise<void> => {
+        await server.setFlag("scores.safeRetry", on, TODAY);
+        setRemoteFeatures((await server.call("GET", "/api/config")).body.features);
+      };
+      await safeRetry(true);
+      try {
+        const t = await returning([], { safeRetryOn });
+        const first = scores()[0];
+        served.add(first);
+        assert.equal((await relay(server, first, "lost")).body.filed, 1);
+        for (const points of [310, 375]) await t.elsewhere(points);
+        await tap("Retry");
+        const retry = scores()[1];
+        assert.deepEqual([named(retry), sentCount(retry)], [named(first), 0]);
+        served.add(retry);
+        assert.equal((await relay(server, retry)).body.filed, 3, "the receipt tells today's total");
+        await serve();
+        for (const drawn of ["once", "again"]) {
+          if (drawn === "again") t.call.showGameOverUi(); // the day now holds the total
+          await serve();
+          t.mine(3, 500);
+          assert.match(next()!.text(), /^fly unranked/i);
+          assert.deepEqual([record().best.attempt, t.exports.at(-1).best.attempt, (await t.share()).attempt], [1, 1, 1], `drawn ${drawn}`);
+          assert.deepEqual(t.exports.at(-1), record());
+        }
+        assert.equal(scores().length, 2);
+        assert.deepEqual(filedScores(t), [500, 310, 375]);
+      } finally {
+        await safeRetry(false);
+      }
+    });
+
     // last: it leaves the server's clock on the next day
     await test(`number, ${tag}: a reply that lands after midnight corrects the day it was flown, and offers the new one`, async () => {
       const t = await returning([260, 420]);

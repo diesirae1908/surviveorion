@@ -3459,7 +3459,11 @@ function renderRankResult(r: SubmitResult, run: FinishedRun, flight: typeof acti
     // the pilot's day can have missed this run: rebuilt since, or not known at launch
     const { owner, ownerSince } = run.dayOwner.owner ? run.dayOwner : pilotOwner(knownPilot(run.pilot));
     const was = run.attempt;
-    run.attempt = Math.max(was, r.filed!); // launches and quits counted here stay counted
+    // The server files a Daily only in the place its count names. A higher total has scores filed after it,
+    // which a redraw already has in `was`: then the number it landed with here is the one to compare.
+    const place = (flight.filedBefore ?? COUNT_UNKNOWN) + 1;
+    const here = r.filed! > place ? (flight.dayBest?.own?.attempt ?? was) : was;
+    run.attempt = Math.max(here, Math.min(place, r.filed!)); // launches and quits counted here stay counted
     // without a name yet, the share finds its number with the flight's day (shareCurrent)
     if (run.share && (owner || run.share.attempt !== null)) run.share.attempt = run.attempt;
     const best = { score: run.score, time: run.time, maxMultiplier: run.maxMultiplier, rank: null, attempt: run.attempt };
