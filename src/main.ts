@@ -3460,9 +3460,14 @@ function renderRankResult(r: SubmitResult, run: FinishedRun, flight: typeof acti
   const ownRun = pilotStillOn(run);
   const pilot = ownRun ? api.user : knownPilot(run.pilot);
   const confirmed = DAILY_ONLY && run.countsToday && !!r.filed;
+  const { early, earlyIndex = 0 } = flight;
+  // Launched before its pilot was known: `run.dayOwner` can be a redraw's guess by callsign, and an earlier
+  // pilot's. Only this run's own confirmed account is sure, never whoever is signed in now.
+  const flownBy = knownPilot(run.pilot);
+  const verified: DailyOwner = early && flownBy && flownBy.joinedAt !== null ? pilotOwner(flownBy) : {};
   if (confirmed) {
     // the pilot's day can have missed this run: rebuilt since, or not known at launch
-    const { owner, ownerSince } = run.dayOwner.owner ? run.dayOwner : pilotOwner(knownPilot(run.pilot));
+    const { owner, ownerSince } = verified.owner ? verified : run.dayOwner.owner ? run.dayOwner : pilotOwner(flownBy);
     const was = run.attempt;
     // The server files a Daily only in the place its count names. A higher total has scores filed after it,
     // which a redraw already has in `was`: then the number it landed with here is the one to compare.
@@ -3470,7 +3475,6 @@ function renderRankResult(r: SubmitResult, run: FinishedRun, flight: typeof acti
     const filedAt = Math.min(place, r.filed!);
     // Both are guesses if the pilot was unknown at launch. Once the flight has joined their day, that tells
     // how many came before it, so `joined` goes first for every confirmed save.
-    const { early, earlyIndex = 0 } = flight;
     const joined = early?.day && sameDailyOwner(early.day, { owner, ownerSince }) ? (early.start ?? 0) + earlyIndex : undefined;
     const here = joined ?? (r.filed! > place ? (flight.dayBest?.own?.attempt ?? was) : was);
     run.attempt = Math.max(here, filedAt); // launches and quits counted here stay counted
@@ -3489,7 +3493,7 @@ function renderRankResult(r: SubmitResult, run: FinishedRun, flight: typeof acti
     }
     // The profile will add this flight to its pilot's day, and only then is it sure whose the stored one is:
     // raised now, the flight would count twice, or on an earlier owner of the same callsign.
-    const profileCountsIt = !!early && !early.day && !!owner && (knownPilot(run.pilot)?.joinedAt ?? null) === null;
+    const profileCountsIt = !!early && !early.day && !!owner && !verified.owner;
     if (!profileCountsIt) {
       raiseDailyDay(known, was);
       if (ownRun && !pageDay && owner) pageDay = { signIn: api.signIn, day: known };
@@ -3505,8 +3509,11 @@ function renderRankResult(r: SubmitResult, run: FinishedRun, flight: typeof acti
     // A late rank is stored only while it still describes its own day's best: no
     // better run recorded since.
     const ranked = { score: run.score, time: run.time, maxMultiplier: run.maxMultiplier, rank: r.dailyRank, attempt: run.attempt };
+    // until the account is confirmed, an early flight's rank waits with the flight (trySubmit)
+    const itsPilots = (day: DailyAttempts): boolean =>
+      sameDailyOwner(run.dayOwner, day) && (!early || !run.dayOwner.owner || (!!verified.owner && sameDailyOwner(verified, day)));
     const isItsBest = (day: DailyAttempts): boolean =>
-      run === latestDailyResult && run.day === day.date && sameDailyOwner(run.dayOwner, day) && (day.best?.score ?? 0) === run.dayBest;
+      run === latestDailyResult && run.day === day.date && itsPilots(day) && (day.best?.score ?? 0) === run.dayBest;
     if (isItsBest(loadDailyDay(run.day))) recordDailyResult(ranked, run.day);
     if (pageDay && isItsBest(pageDay.day)) pageDay = { ...pageDay, day: withDailyResult(pageDay.day, ranked) };
     // ui.challenge: the score is on the board, so a link can be minted now (cached for share).
@@ -3785,6 +3792,8 @@ function submitRun(finished: FinishedRun): void {
       return;
     }
     saved = true;
+    // The profile can be in while another tab's pilot had the stored day: this flight joins its own day before the reply is applied.
+    if (flight.early && flight.early === earlyFlights() && api.joinedAt !== null) pilotDay();
     const early = finished.countsToday && finished === latestDailyResult ? flight.early : undefined;
     if (early?.day && !finished.dayOwner.owner) {
       // the profile came after the result: compare with the day the flight was added to

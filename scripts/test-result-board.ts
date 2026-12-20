@@ -4043,6 +4043,50 @@ async function flightOwners(): Promise<void> {
       assert.equal(t.call.rankedAttemptsLeft(), 0, "that was the last one");
     });
 
+    await test(`number, ${tag}: a 500 saved by password, whose profile read then fails, leaves the same 500 of the callsign's earlier pilot alone`, async () => {
+      assert.equal(safeRetryOn(), false, "an ordinary save, no receipts");
+      const t = await budget(v2, []);
+      const { env } = t;
+      await t.open("answers");
+      const since = record().ownerSince;
+      assert.ok(since);
+      const best = { score: 500, time: 35, maxMultiplier: 2, rank: 99, attempt: 2 };
+      store.set("orion.dailyAttempts", JSON.stringify({ ...record(), ownerSince: since - 60_000, used: 2, best }));
+      const earlier = record();
+      await reload(t, "expired");
+      assert.ok(!env.api.holdsSession);
+      reqs = reqs.filter((r) => !served.has(r));
+      t.press();
+      await serve();
+      assert.ok(env.state === "playing" && env.activeFlight.early, "launched under no name");
+      await t.finish(500);
+      let done: () => void = noop;
+      env.community = { showAuth: (f: () => void) => (done = f) };
+      await tap("Already a pilot? Sign in");
+      const login = env.api.login(t.first.name, "x");
+      await flush();
+      const auth = reqs.at(-1)!;
+      assert.ok(auth.url.endsWith("/api/auth/login"));
+      served.add(auth); // answered here: the server never sees a password
+      auth.ok({ token: t.first.token, user: { callsign: t.first.name, country: "CA" } });
+      await serve(profile);
+      await t.lose("500");
+      await login;
+      done();
+      await serve();
+      assert.ok(env.api.accountPending, "nothing has confirmed the account");
+      assert.deepEqual(filedScores(t), [500], "filed once");
+      const { rank } = env.lastRunShare;
+      assert.ok(rank, "the share has its rank");
+      assert.deepEqual(record(), earlier, "the earlier pilot's details and rank");
+      const refresh = env.api.refreshAccount();
+      await serve();
+      await refresh;
+      t.mine(1, 500);
+      assert.equal(record().ownerSince, since, "now it is this pilot's day");
+      assert.deepEqual([record().best.time, record().best.attempt, record().best.rank], [30, 1, rank], "with the rank that waited");
+    });
+
     // last: it leaves the server's clock on the next day
     await test(`number, ${tag}: a reply that lands after midnight corrects the day it was flown, and offers the new one`, async () => {
       const t = await returning([260, 420]);

@@ -4,6 +4,30 @@ Newest first. Every substantive change gets a dated entry here (what changed,
 why, commit hash, follow-ups), committed together with the work. See
 `AGENTS.md` -> "Recording your work".
 
+## 2026-12-20 PT | An early flight's score and rank go only to the pilot who flew it
+
+Follows the entry below. Reproduced by Sam on 4938f86 with `scores.safeRetry` off, as players have it. Simulated. An early flight is one launched before its pilot was known. Three faults, all older than 4938f86:
+- A pilot flies 500 on an ended session and signs in by password on the result. The stored day is an earlier pilot's of the same callsign, and the profile read fails. The reply's rank replaced that pilot's 500 (time, multiplier, attempt, rank) or the rank of their 650.
+- The same, but the profile is in and midnight passes before the reply. The earlier pilot's closed day took the 500 or its rank.
+- Another pilot signs in on a second tab, then this page's profile arrives, then the reply. This page counted the flight twice: no attempts left instead of one.
+
+Cause: a redraw after the sign-in guesses the day's pilot by callsign, and the reply trusted that guess. In the third, the flight joined its pilot's day only after the reply had raised that day.
+
+- The reply first joins the flight to its pilot's day if the profile is in and today is still the day flown.
+- Once the account that flew is confirmed, the reply goes to that account's day, also after midnight. It is never the account signed in now if that is another one.
+- A rank on a guessed day needs that confirmation too. Until then it waits with the flight, and the profile brings it.
+
+`src/main.ts` only. No server, app, storage format, request, launch rule, switch, scoring or wording change.
+
+Checks: one new case in `test:result-board`, both layouts, receipts off: the password sign-in with the failed profile, on an earlier pilot's equal 500. That record stays as it was, and the next profile gives this pilot their own day with the 500, its time and its rank. Fails on the old code. The login answer is made up in the test. Midnight, a higher best and other tabs are covered by Sam's diagnostic (`--profileedge`, `--nameproof`), not by a test in this repo. Expectations that changed: none.
+
+Known limits:
+- The same pilot on another tab can already hold the server's new count before this page's profile arrives, before or after the score reply. The profile then adds the flight again: one attempt too many here.
+- If the page closes, or the patrol ends, before any profile arrives, this device does not have the flight's details. After a reload the next profile brings its count and score, not its time or multiplier. After midnight this device's history of that day misses it. The server has it.
+- Simulated screens. Not looked at in a browser, in the app or on a phone.
+
+Local QA only. Find this commit with `git log -1 --format=%h --grep="Keep an early flight's score and rank with the pilot who flew it"`.
+
 ## 2026-12-20 PT | A saved flight counts once when its pilot's profile read fails
 
 Found in review, reproduced by Sam on 58ae3fb and 9976c4a with `scores.safeRetry` off, as players have it. Simulated. A pilot with 260 filed comes back on an ended session, flies 500 and types this device's guest name on the result. The name works, the profile read after it fails, the score is filed. Fly Again was gone, and the next good profile made it three attempts used instead of two, so the third flight was refused here. The same after a password sign-in. The server always had two scores.
