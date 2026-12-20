@@ -3445,6 +3445,9 @@ function rankedAttemptsLeft(): number | null {
   // Plus this pilot's ranked launches on this page since the correction, the one up now too: that count
   // can't hold them. A saved quit is in the day's quits already. A flight filed before it may be in the count.
   // So may one already sent when it came, reply or not; one up then and not sent yet can't be.
+  // Corrections to the same filed count share one bound: that count plus the distinct launches it can't hold
+  // (each corrected flight, its unsent ones, launches from the group's first correction), each charged once.
+  // Different counts stay separate bounds: a resend can be inside the larger one.
   let used = day.used;
   const counts = (f: (typeof pageFlights)[number] | undefined): boolean =>
     !!f && !f.early && !f.preview && !f.refunded && !f.capped && !f.quitRecorded && !!api.signIn && f.launchedBy?.signIn === api.signIn &&
@@ -3458,7 +3461,11 @@ function rankedAttemptsLeft(): number | null {
     }
     return later[Math.min(at, pageFlights.length)];
   };
+  // per filed count: the page indices it can't hold outside the suffix, and where its earliest suffix begins
+  const groups = new Map<number, { indices: Set<number>; from?: number }>();
+  let index = -1;
   for (const f of pageFlights) {
+    index++;
     if (!f.recounted || f.early || f.preview || f.refunded || f.capped) continue;
     const filed = f.filedBefore;
     const sender = f.pilot;
@@ -3472,10 +3479,21 @@ function rankedAttemptsLeft(): number | null {
       !!sender && sender.signIn === api.signIn && sender.joinedAt === since && pilotOwner(sender).owner === owner &&
       !!pilot && pilot.signIn === api.signIn && pilotOwner(pilot).owner === owner
     ) {
+      let group = groups.get(filed);
+      if (!group) groups.set(filed, (group = { indices: new Set<number>() }));
+      group.indices.add(index);
       const at = f.recountedAt;
-      const unsent = at === undefined ? 0 : (f.recountedUnsent ?? []).filter((i) => i < at && counts(pageFlights[i])).length;
-      used = Math.max(used, filedAndQuits(day, filed) + 1 + unsent + (at === undefined ? 0 : laterFrom(at)));
+      if (at !== undefined) {
+        for (const i of f.recountedUnsent ?? []) if (i < at && counts(pageFlights[i])) group.indices.add(i);
+        if (group.from === undefined || at < group.from) group.from = at;
+      }
     }
+  }
+  for (const [filed, { indices, from }] of groups) {
+    // launches from `from` that counts accepts are in laterFrom already; every other index adds one
+    let distinct = from === undefined ? 0 : laterFrom(from);
+    for (const i of indices) if (from === undefined || i < from || !counts(pageFlights[i])) distinct++;
+    used = Math.max(used, filedAndQuits(day, filed) + distinct);
   }
   return Math.max(0, rankedDailyCap() - used);
 }

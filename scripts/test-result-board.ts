@@ -3721,6 +3721,59 @@ async function flightOwners(): Promise<void> {
       assert.deepEqual(filedScores(t), [310, 375]);
     });
 
+    await test(`budget, ${tag}: a 500 and a 375 both sent naming zero, each corrected to one filed, charge one attempt each`, async () => {
+      assert.equal(safeRetryOn(), false);
+      const t = await budget(v2, []);
+      const { env } = t;
+      env.rankedDailyCap = () => 3;
+      env.todayFairness = () => ({ rankedAttempts: 3, unrankedAfterCap: true, enforceForGold: true });
+      Object.assign(env.ui.cb, { onRestart: () => t.call.doLaunch(true), onLaunchUnranked: () => t.press(true) });
+      await t.open("answers");
+      await t.elsewhere(310); // another device, after this page read the profile
+      t.press();
+      await serve();
+      assert.equal(env.state, "playing");
+      await t.finish(500);
+      const first = scores().at(-1)!;
+      served.add(first); // the 500 request waits
+      assert.equal(first.body.filedBefore, 0);
+      const again = next()!;
+      assert.match(again.text(), /^fly again/i);
+      again.on.click[0]({});
+      await serve(score);
+      assert.ok(env.state === "playing" && !env.runIsUnranked, "the 375 takes off while the 500 waits");
+      await t.finish(375);
+      const second = scores().at(-1)!;
+      served.add(second);
+      assert.deepEqual([second.body.score, second.body.filedBefore], [375, 0]);
+      const correction = async (r: Req): Promise<Req> => {
+        const res = await relay(server, r);
+        assert.deepEqual([res.status, res.body.code, res.body.unfiled, res.body.filed], [409, "DAILY_COUNT_CHANGED", true, 1]);
+        const resend = scores().at(-1)!;
+        assert.deepEqual([resend.body.score, resend.body.filedBefore], [r.body.score, 1]);
+        served.add(resend);
+        return resend;
+      };
+      const resent375 = await correction(second);
+      const resent500 = await correction(first);
+      resent500.fail(); // lost before it reached the server
+      await flush();
+      assert.equal((await relay(server, resent375)).status, 200);
+      await serve();
+      assert.deepEqual(filedScores(t), [310, 375]);
+      assert.equal(t.call.rankedAttemptsLeft(), 0, "the 500 and the 375 each spent one attempt above the one filed");
+      assert.match(next()?.text() ?? "", /^fly unranked/i, "practice is offered");
+      const sent = scores().length;
+      const old = env.activeFlight;
+      const flown = env.flights;
+      t.press(); // a fourth ranked press, through the real gate
+      await serve();
+      assert.ok(!(env.activeFlight !== old && env.state === "playing"), "no fourth ranked flight");
+      assert.equal(env.flights, flown);
+      assert.equal(scores().length, sent);
+      assert.deepEqual(filedScores(t), [310, 375]);
+    });
+
     for (const before of [[], [260], [260, 420], [260, 700]]) {
       await test(`number, ${tag}: a guest's 500 saved for a pilot with ${before.join(" and ") || "nothing"} filed is the one the server counted`, async () => {
         const t = await returning(before);
