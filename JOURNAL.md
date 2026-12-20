@@ -4,6 +4,16 @@ Newest first. Every substantive change gets a dated entry here (what changed,
 why, commit hash, follow-ups), committed together with the work. See
 `AGENTS.md` -> "Recording your work".
 
+## 2026-12-20 PT: A form acts only for the pilot it shows
+
+- Why: a sign-in that landed late could sit behind a form opened for an earlier one. Save, Set password, Sign out, the password step before Gold and the country step then acted on the new pilot, and country Confirm or Skip filed an unsaved score for them. With two sign-ins out at once, the first profile to arrive filed the score for the other pilot or opened the country step over their login. A save that answered after Back put the menu over a later screen or flight, and a pilot renamed in mid-flight was asked to save instead of being filed.
+- What (`src/community.ts`): each form keeps the session it was built for and compares it at the press. A stale profile (its Unlock Gold Patrol button too) sends nothing and shows the current profile or the login. A stale password step returns to the paywall. A stale country step returns to the unsaved result, which asks before saving, or to the menu. After a save, the page moves on only if that same screen is still up and Back was not pressed. Delete keeps its check.
+- What (sign-ins, `src/api.ts` and `src/community.ts`): `login`, `register` and `googleSignIn` return the session they made. If another one replaced it while the profile loaded, the reply goes no further: an unsaved result comes back and asks, a plain login stays up for the sign-in that holds.
+- What (`src/main.ts`, `flownByCurrentPilot`): the same session is the same pilot, whatever the name. Under a later session the name at launch still decides, and a guest's flight is still never filed without asking.
+- Tests: three "session:" cases in `scripts/test-guest-save.ts`, in both layouts. No earlier expectation changed. Fake replies and simulated pages only: no real sign-in, account change or checkout, not checked in a browser or on a device. Full `npm test` not run here.
+- Limits: a session renewed at startup under an open form costs one extra press. After a rename whose screen was left, the lobby can show the old name until it is drawn again. A login given up on with no score waiting can still open its next screen late. The trail picker, a rename after a score was sent, and a checkout request already sent are separate work.
+- No new copy, stored shape unchanged. Commit: `git log --grep "acts only for the pilot it shows"`.
+
 ## 2026-12-20 PT: Deleting a guest also ends the sign-in their own repair brought
 
 - Why: an older guest with no key gets a new sign-in and their first key at startup. If that reply came while Delete account was out, the deletion no longer recognized the page's sign-in: the deleted pilot still showed as signed in, with a dead sign-in and key on the device. Also, a new guest whose signup left under the session of an account then deleted lost their only key.

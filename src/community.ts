@@ -85,6 +85,12 @@ export class CommunityUi {
   get isOpen(): boolean {
     return !!this.currentScreen && this.root.contains(this.currentScreen);
   }
+  /** The screen whose Back was pressed on the page: it stays up until popstate arrives. */
+  private leaving: HTMLElement | null = null;
+  /** This very screen is still in front and not on its way out: only then may its late reply navigate. */
+  private isUp(screen: HTMLElement): boolean {
+    return this.currentScreen === screen && this.leaving !== screen && this.root.contains(screen);
+  }
   /** 1 while our sentinel history entry is pushed (system back support). */
   private navDepth = 0;
   /** Tab bar for the WINGMATES tab screen (null = ui.lobby.tabBar is off). Set by main.ts. */
@@ -130,8 +136,10 @@ export class CommunityUi {
 
   /** Route back through history when our sentinel is pushed (keeps it balanced). */
   private goBack(): void {
-    if (this.navDepth > 0) history.back();
-    else this.backAction?.();
+    if (this.navDepth > 0) {
+      this.leaving = this.currentScreen;
+      history.back();
+    } else this.backAction?.();
   }
 
   /** Platform dropdown (Desktop / Phone / Phone tilt) — each ranks separately. */
@@ -269,6 +277,7 @@ export class CommunityUi {
     this.root.appendChild(screen);
 
     this.currentScreen = screen;
+    this.leaving = null;
     this.backAction = onBack;
     if (onBack && this.navDepth === 0) {
       history.pushState({ orion: "community" }, "");
@@ -299,8 +308,16 @@ export class CommunityUi {
   showAuth(onDone: () => void, result?: ResultSignIn): void {
     if (this.nativeAccountRoute?.("pilot", onDone)) return;
     const { screen, body, error } = this.screen("PILOT LOGIN", result?.onBack ?? this.onBack);
-    const left = (): boolean => !!result && !this.root.contains(screen);
-    const finish = (): void => (left() ? result!.onLate() : onDone());
+    /** `session`: the sign-in this reply made. Another one may have replaced it while its profile loaded. */
+    const signedIn = (session: number, isNew = false): void => {
+      this.onAuthChange();
+      if (result && !this.isUp(screen)) return result.onLate();
+      // replaced: never go on as the other pilot. An unsaved result asks them, a plain login waits.
+      if (this.api.session !== session) return result?.onBack();
+      // Google gives us no reliable location: confirm country for new pilots
+      if (isNew) this.showConfirmCountry(onDone, result);
+      else onDone();
+    };
     body.appendChild(
       this.el("div", "field-hint center", "Enter the ranks. Your scores join the leaderboard."),
     );
@@ -315,11 +332,7 @@ export class CommunityUi {
     if (hasGoogle) {
       const gwrap = this.el("div", "google-wrap hero");
       body.appendChild(gwrap);
-      void this.mountGoogleButton(gwrap, error, (isNew) => {
-        // Google gives us no reliable location: confirm country for new pilots
-        if (isNew && !left()) this.showConfirmCountry(onDone, result?.onLate);
-        else finish();
-      });
+      void this.mountGoogleButton(gwrap, error, signedIn);
       body.appendChild(this.el("div", "field-hint center", "One tap, takes 5 seconds"));
     }
 
@@ -377,10 +390,11 @@ export class CommunityUi {
       form.appendChild(
         this.button(mode === "login" ? "Sign in" : "Create pilot", true, () => {
           void this.guard(error, async () => {
-            if (mode === "login") await this.api.login(callsign.value, password.value);
-            else await this.api.register(callsign.value, password.value, country?.value ?? "");
-            this.onAuthChange();
-            finish();
+            signedIn(
+              mode === "login"
+                ? await this.api.login(callsign.value, password.value)
+                : await this.api.register(callsign.value, password.value, country?.value ?? ""),
+            );
           });
         }),
       );
@@ -404,6 +418,7 @@ export class CommunityUi {
    */
   showRecoverableUpgrade(onDone: () => void, onBack: () => void): void {
     if (this.nativeAccountRoute?.("pilot", onDone)) return;
+    const shown = this.api.session;
     const { screen, body, error } = this.screen("SECURE YOUR ACCOUNT", onBack);
     const callsign = this.api.user?.callsign ?? "your pilot";
     body.appendChild(
@@ -417,12 +432,12 @@ export class CommunityUi {
     body.appendChild(password);
     body.appendChild(
       this.button("Save password & continue", true, () => {
+        if (this.api.session !== shown) return onBack(); // another pilot since: not their password
         void this.guard(error, async () => {
-          const session = this.api.session;
           await this.api.updateProfile({ password: password.value });
-          if (this.api.session !== session) return; // never go on to checkout for another pilot
+          if (this.api.session !== shown) return; // never go on to checkout for another pilot
           this.onAuthChange();
-          onDone();
+          if (this.isUp(screen)) onDone();
         });
       }),
     );
@@ -455,7 +470,7 @@ export class CommunityUi {
   private async mountGoogleButton(
     wrap: HTMLElement,
     error: HTMLElement,
-    onSignedIn: (isNew: boolean) => void,
+    onSignedIn: (session: number, isNew: boolean) => void,
   ): Promise<void> {
     const google = await this.loadGoogle();
     if (!google) {
@@ -467,9 +482,8 @@ export class CommunityUi {
       client_id: this.api.googleClientId,
       callback: (resp) => {
         void this.guard(error, async () => {
-          const isNew = await this.api.googleSignIn(resp.credential, guessCountry());
-          this.onAuthChange();
-          onSignedIn(isNew);
+          const { session, isNew } = await this.api.googleSignIn(resp.credential, guessCountry());
+          onSignedIn(session, isNew);
         });
       },
     });
@@ -482,7 +496,19 @@ export class CommunityUi {
   }
 
   /** Post-signup step: confirm the guessed country (all-cases geo). */
-  showConfirmCountry(onDone: () => void, onLate?: () => void): void {
+  showConfirmCountry(onDone: () => void, result?: ResultSignIn): void {
+    const shown = this.api.session;
+    /** Another pilot signed in since: send nothing, and let an unsaved result ask who it is for. */
+    const stale = (): boolean => {
+      if (this.api.session === shown) return false;
+      (result?.onBack ?? this.onBack)();
+      return true;
+    };
+    // once: Skip may have moved on while Confirm was saving
+    const next = (): void => {
+      if (this.isUp(screen)) onDone();
+      else result?.onLate();
+    };
     const { screen, body, error } = this.screen("WHERE DO YOU FLY FROM?", null);
     body.appendChild(
       this.el("div", "field-hint", "Your country places you in its country leaderboard. You can change it anytime."),
@@ -491,18 +517,18 @@ export class CommunityUi {
     body.appendChild(select);
     body.appendChild(
       this.button("Confirm", true, () => {
+        if (stale()) return;
         void this.guard(error, async () => {
-          const session = this.api.session;
           await this.api.updateProfile({ country: select.value });
-          if (this.api.session !== session) return;
+          if (this.api.session !== shown) return;
           this.onAuthChange();
-          // Skip may have moved on while this was saving
-          if (onLate && !this.root.contains(screen)) onLate();
-          else onDone();
+          next();
         });
       }),
     );
-    const skip = this.button("Skip", false, onDone);
+    const skip = this.button("Skip", false, () => {
+      if (!stale()) next();
+    });
     skip.classList.add("small-btn");
     screen.appendChild(skip);
   }
@@ -512,6 +538,12 @@ export class CommunityUi {
     const user = this.api.user;
     if (!user) return this.showAuth(() => this.onBack());
     const shown = this.api.session;
+    /** These fields are another sign-in's by now: show the current pilot (or the login) and send nothing. */
+    const stale = (): boolean => {
+      if (this.api.session === shown) return false;
+      this.showProfile();
+      return true;
+    };
     const { screen, body, error } = this.screen("PILOT PROFILE");
 
     const callsign = this.input("Callsign");
@@ -520,12 +552,12 @@ export class CommunityUi {
     body.append(callsign, select);
     body.appendChild(
       this.button("Save", true, () => {
+        if (stale()) return;
         void this.guard(error, async () => {
-          const session = this.api.session;
           await this.api.updateProfile({ callsign: callsign.value, country: select.value });
-          if (this.api.session !== session) return;
+          if (this.api.session !== shown) return;
           this.onAuthChange();
-          this.onBack();
+          if (this.isUp(screen)) this.onBack(); // they may be flying by now
         });
       }),
     );
@@ -538,6 +570,7 @@ export class CommunityUi {
       if (!this.api.goldPatrolUnlimited) {
         body.appendChild(
           this.button("Unlock Gold Patrol", false, () => {
+            if (stale()) return;
             this.onBack();
             window.dispatchEvent(
               new CustomEvent("orion-open-gold-patrol-paywall", { detail: { source: "wingmates" } }),
@@ -561,6 +594,7 @@ export class CommunityUi {
       panel.appendChild(password);
       panel.appendChild(
         this.button("Set password", false, () => {
+          if (stale()) return;
           void this.guard(error, async () => {
             await this.api.updateProfile({ password: password.value });
             panel.replaceChildren(
@@ -587,6 +621,7 @@ export class CommunityUi {
     } else {
       body.appendChild(
         this.button("Sign out", false, () => {
+          if (stale()) return;
           void this.api.logout(); // signed out here already: the reply must not navigate later
           this.onAuthChange();
           this.onBack();
@@ -609,7 +644,7 @@ export class CommunityUi {
     danger.appendChild(
       this.button("Delete account", false, () => {
         // the request goes out as the pilot signed in now: never ask under another one's profile
-        if (this.api.session !== shown) return this.showProfile();
+        if (stale()) return;
         if (!window.confirm("Delete this pilot and every score on it? This cannot be undone.")) return;
         void this.guard(error, async () => {
           if (!(await this.api.deleteAccount())) return; // signed out or replaced meanwhile

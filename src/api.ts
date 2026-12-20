@@ -497,27 +497,35 @@ export class Api {
     }
   }
 
-  async register(callsign: string, password: string, country: string): Promise<void> {
+  /**
+   * Resolves with the sign-in it made (`session`), as do `login` and `googleSignIn`. Another one
+   * can replace it while its profile loads: callers with a next step compare it first.
+   */
+  async register(callsign: string, password: string, country: string): Promise<number> {
     const r = await this.request<{ token: string; user: UserInfo }>("POST", "/api/auth/register", {
       callsign,
       password,
       country,
     });
     this.setSession(r.token, r.user);
+    const session = this.session;
     this.hasPassword = true;
     this.isGuest = false;
     await this.refreshClipInbox();
+    return session;
   }
 
-  async login(callsign: string, password: string): Promise<void> {
+  async login(callsign: string, password: string): Promise<number> {
     const r = await this.request<{ token: string; user: UserInfo }>("POST", "/api/auth/login", {
       callsign,
       password,
     });
     this.setSession(r.token, r.user);
+    const session = this.session;
     this.hasPassword = true;
     this.isGuest = false;
     await this.refreshClipInbox();
+    return session;
   }
 
   /**
@@ -589,17 +597,18 @@ export class Api {
     return { existing, pilot };
   }
 
-  async googleSignIn(idToken: string, country: string): Promise<boolean> {
+  async googleSignIn(idToken: string, country: string): Promise<{ session: number; isNew: boolean }> {
     const r = await this.request<{ token: string; user: UserInfo; isNew: boolean }>(
       "POST",
       "/api/auth/google",
       { idToken, country },
     );
     this.setSession(r.token, r.user);
+    const session = this.session;
     this.hasPassword = false; // Google accounts sign in via Google, no password
     this.isGuest = false;
     await this.refreshClipInbox();
-    return r.isNew;
+    return { session, isNew: r.isNew };
   }
 
   /**

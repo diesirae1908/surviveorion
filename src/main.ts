@@ -2830,13 +2830,14 @@ function isCurrentPilot(pilot: UserInfo | null): boolean {
 }
 
 /**
- * The flight began signed in and that pilot still is, so it files itself. A launch can precede
- * the boot /api/me, so a session held since then counts as signed in before it has a name.
+ * The flight began signed in and that pilot still is, so it files itself. The same sign-in is the
+ * same pilot, renamed in flight or not named yet (a launch can precede the boot /api/me). Under a
+ * later sign-in only the name at launch can tell.
  */
 function flownByCurrentPilot(): boolean {
   if (!api.signedIn || !runPilot.held) return false;
-  if (!runPilot.callsign) return runPilot.session === api.session;
-  return isCurrentPilot({ callsign: runPilot.callsign, country: "" });
+  if (runPilot.session === api.session) return true;
+  return !!runPilot.callsign && isCurrentPilot({ callsign: runPilot.callsign, country: "" });
 }
 
 /**

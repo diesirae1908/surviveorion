@@ -2494,6 +2494,218 @@ const cases: Record<string, Case> = {
       check(`${tag}: the pilot on this page`, pilot ? p.page.$("#ui input")?.value === pilot : /PILOT LOGIN/.test(p.page.text()), p.page.text());
     }
   },
+  async "session: overlapping sign-ins never choose a pilot for the score"(s, open) {
+    current(s);
+    const pilots = { password: "VegaQA", register: "NewQA", new: "GoogleQA", returning: "GoogleQA" };
+    type Way = keyof typeof pilots;
+    const country = /WHERE DO YOU FLY/;
+    /** A sign-in form with Google on it, and what sends each way in with its profile held. */
+    const form = async (fromResult: boolean) => {
+      s.calls = [];
+      s.filed = [];
+      const p = await open();
+      const google = p.google();
+      if (fromResult) {
+        await p.fly(400);
+        await p.openSignIn();
+      } else await openProfile(p);
+      const send = async (way: Way) => {
+        const profile = s.hold("/api/me");
+        if (way === "password") p.submitLogin("VegaQA", "password2");
+        else if (way === "register") {
+          s.on("/api/auth/register", (c) => ({ body: { token: s.session(c.body.callsign), user: { callsign: c.body.callsign, country: "CA" } } }));
+          p.page.tap(/^New pilot$/);
+          const [name, word] = p.page.document.querySelectorAll("#ui input");
+          p.page.type(name!, "NewQA");
+          p.page.type(word!, "fixture-only");
+          p.page.tap(/^Create pilot$/);
+        } else google(way);
+        await settle();
+        check(`${way}: adopted, its profile still out`, s.sessions.get(read(p.page.storage, "session") ?? "") === pilots[way] && s.to("/api/me").at(-1)?.pilot === pilots[way]);
+        return profile;
+      };
+      return { p, send };
+    };
+    for (const [first, second] of [["password", "new"], ["register", "new"], ["new", "password"], ["returning", "password"]] as [Way, Way][]) {
+      const winner = pilots[second];
+      const tag = `${first}, then ${second}`;
+      const { p, send } = await form(true);
+      const early = await send(first);
+      const late = await send(second);
+      for (const [when, reply] of [["first", early], ["second", late]] as const) {
+        await reply();
+        check(`${tag}: the ${when} profile asks before saving`, p.onResult && p.slot.includes(`Save this score as ${winner}`) && !s.to("/api/scores").length, p.page.text());
+        check(`${tag}: no country step after the ${when}`, !country.test(p.page.text()));
+      }
+      p.page.tap(/^Save score$/, "#rank-line");
+      await settle();
+      check(`${tag}: saved once, for the pilot named`, s.filed.length === 1 && s.filed[0]!.pilot === winner && s.filed[0]!.score === 400, s.filed);
+    }
+    // the profiles cross: the sign-in that holds goes on at once, the replaced one then changes nothing
+    {
+      const { p, send } = await form(true);
+      const early = await send("new");
+      await (await send("password"))();
+      check("crossed: the last sign-in files", p.onResult && s.filed.length === 1 && s.filed[0]!.pilot === "VegaQA", s.filed);
+      await early();
+      check("crossed: and only once", p.onResult && s.to("/api/scores").length === 1 && !country.test(p.page.text()), p.page.text());
+    }
+    // no score waiting: the form stays until the sign-in that holds is done
+    {
+      const { p, send } = await form(false);
+      const early = await send("new");
+      const late = await send("password");
+      await early();
+      check("from the menu: the login waits", /PILOT LOGIN/.test(p.page.text()), p.page.text());
+      await late();
+      check("from the menu: then goes on", !!p.page.$(".launch") && !country.test(p.page.text()), p.page.text());
+    }
+    // Back was pressed, and the page has not left yet
+    {
+      const { p, send } = await form(true);
+      const profile = await send("password");
+      p.back();
+      await profile();
+      await p.page.run(200);
+      check("leaving: asks before saving", p.onResult && p.slot.includes("Save this score as VegaQA") && !s.to("/api/scores").length, p.page.text());
+    }
+  },
+  async "session: a form never acts for a pilot it does not show"(s, open) {
+    current(s);
+    const me = s.me.bind(s);
+    s.me = (pilot) => ({ ...me(pilot), stripeBilling: true }); // the profile offers Gold
+    const checkout = "/api/billing/checkout";
+    const edits = (): Call[] => s.to("/api/me").filter((c) => Object.keys(c.body).length);
+    const quiet = (tag: string): void =>
+      check(`${tag}: nothing sent`, !edits().length && !s.to("/api/auth/logout").length && !s.to(checkout).length && !s.to("/api/scores").slice(filed).length, s.calls.slice(-3));
+    let filed = 0;
+    for (const [press, callsign] of [["Save", "VegaQA"], ["Save", "OrbitQA"], ["Set password", "VegaQA"], ["Sign out", "VegaQA"], ["Unlock Gold Patrol", "VegaQA"], ["Save password & continue", "VegaQA"]] as const) {
+      const tag = `${press}, ${callsign} since`;
+      s.calls = [];
+      s.guests.clear();
+      // a login given up on lands after another sign-in, under the form that one opened
+      const p = await open();
+      await p.fly(400);
+      await p.openSignIn();
+      const login = s.hold("/api/auth/login");
+      p.submitLogin(callsign, callsign === "VegaQA" ? "password2" : "password1");
+      p.back();
+      await p.page.run(300);
+      if (callsign === "VegaQA") await p.saveAs("NovaQA");
+      else await p.login(); // the same pilot twice: the name cannot tell the two apart
+      p.base();
+      await p.page.run(300);
+      const upgrade = press === "Save password & continue";
+      if (upgrade) {
+        await p.tell("orion-open-gold-patrol-paywall", { source: "wingmates" });
+        p.page.$(".paywall-plan")!.click();
+        await settle();
+      } else await openProfile(p);
+      const old = p.page.$("#ui input")!;
+      const before = read(p.page.storage, "session");
+      await login();
+      check(`${tag}: replaced under the same form`, read(p.page.storage, "session") !== before && p.page.$("#ui input") === old);
+      filed = s.to("/api/scores").length;
+      for (const i of p.page.document.querySelectorAll("#ui input")) p.page.type(i, "fixture-only");
+      p.page.button(new RegExp(`^${press}$`))!.click();
+      await settle();
+      quiet(tag);
+      const now = p.page.$("#ui input");
+      check(`${tag}: the way on`, upgrade ? !!p.page.$(".paywall-plan") : now !== old && now?.value === callsign, p.page.text());
+    }
+    // the country step after a new Google sign-in
+    for (const press of ["Confirm", "Skip"]) {
+      s.calls = [];
+      filed = 0;
+      const p = await open();
+      const google = p.google();
+      await p.fly(400);
+      await p.openSignIn();
+      const login = s.hold("/api/auth/login");
+      p.submitLogin("VegaQA", "password2");
+      google("new");
+      await settle();
+      await login();
+      p.page.tap(new RegExp(`^${press}$`));
+      await settle();
+      quiet(press);
+      check(`${press}: asks before saving`, p.onResult && p.slot.includes("Save this score as VegaQA"), p.page.text());
+    }
+  },
+  async "session: a late save leaves the next screen and flight alone"(s, open) {
+    current(s);
+    /** OrbitQA, one flight filed, with a new name on its way from the profile. */
+    const renaming = async () => {
+      s.calls = [];
+      const p = await filing(s, open, "flown", [], 300);
+      p.base();
+      await p.page.run(300);
+      await openProfile(p);
+      p.page.type(p.page.$("#ui input")!, "NewQA");
+      const reply = s.hold("/api/me", (c) => {
+        s.sessions.set(c.token!, "NewQA");
+        for (const f of s.filed) f.pilot = "NewQA";
+        return { body: { user: { callsign: "NewQA", country: "CA" } } };
+      });
+      p.page.tap(/^Save$/);
+      await settle();
+      return { p, reply };
+    };
+    for (const where of ["flying", "reopened", "leaving", "still there"]) {
+      const { p, reply } = await renaming();
+      if (where !== "still there") p.back();
+      if (where === "flying" || where === "reopened") await p.page.run(300);
+      if (where === "flying") await p.launch();
+      if (where === "reopened") await openProfile(p);
+      const field = p.page.$("#ui input");
+      await reply();
+      if (where === "still there") check(`${where}: back to the menu`, !!p.page.$(".launch"), p.page.text());
+      else if (where !== "flying") check(`${where}: the screen stays`, !!field && p.page.$("#ui input") === field, p.page.text());
+      if (where === "leaving") {
+        await p.page.run(300);
+        check(`${where}: Back still works`, !!p.page.$(".launch"), p.page.text());
+      }
+      if (where !== "flying") continue;
+      check(`${where}: no menu over it`, p.hook.state === "playing" && !p.page.$(".launch"), p.page.text());
+      await p.crash(520);
+      await settle();
+      const sent = s.filed.filter((f) => f.score === 520);
+      check(`${where}: filed once, under the new name`, sent.length === 1 && sent[0]!.pilot === "NewQA" && s.to("/api/scores").length === 2, s.filed);
+      check(`${where}: ranked for them`, /NewQA/i.test(p.slot) && /7/.test(p.slot), p.slot);
+      check(`${where}: their second attempt of the day`, p.day.owner === "newqa" && p.day.used === 2 && same(p.day.best, { score: 520, time: 42, maxMultiplier: 1, rank: 7, attempt: 2 }), p.day);
+      check(`${where}: and on the share`, /attempt 2\/3/.test(await p.share()));
+    }
+    // Skip already went on from the country step
+    {
+      const p = await open();
+      const google = p.google();
+      await openProfile(p);
+      google("new");
+      await settle();
+      const reply = s.hold("/api/me", () => ({ body: { user: { callsign: "GoogleQA", country: "FR" } } }));
+      p.page.tap(/^Confirm$/);
+      p.page.tap(/^Skip$/);
+      await p.page.run(300);
+      await p.launch();
+      await reply();
+      check("country: no menu over the flight", p.hook.state === "playing" && !p.page.$(".launch"), p.page.text());
+    }
+    // the password step before Gold, with Back pressed and the page not gone yet
+    {
+      s.calls = [];
+      const p = await guest(s, open);
+      await p.tell("orion-open-gold-patrol-paywall", { source: "wingmates" });
+      p.page.$(".paywall-plan")!.click();
+      await settle();
+      p.page.type(p.page.$("#ui input")!, "fixture-only");
+      const reply = s.hold("/api/me", () => ({ body: { user: { callsign: "NovaQA", country: "CA" } } }));
+      p.page.tap(/^Save password & continue$/);
+      p.back();
+      await reply();
+      await p.page.run(300);
+      check("password step: back on the paywall, nothing bought", !!p.page.$(".paywall-plan") && !s.to("/api/billing/checkout").length, p.page.text());
+    }
+  },
 };
 
 /** The pilot's own profile, or the login screen when nobody is signed in. */
