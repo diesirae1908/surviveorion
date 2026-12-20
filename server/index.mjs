@@ -873,15 +873,27 @@ const routes = {
   // only when the request carries a valid session for that same user id.
   // Names protected by a password, Google, or Clerk stay locked to their
   // owner as before.
+  // `repairCallsign` is the app's own startup request for a pre-lock guest's
+  // first secret, not a pilot's press. It may only bind that same account and
+  // never creates one, so it travels alone: next to signup fields it is a 400.
   "POST /api/auth/guest": async (req, res, user) => {
     if (!authRateLimitOk(clientIp(req), "guest", 10)) return json(res, 429, { error: "slow down" });
-    const { callsign, country = "", guestSecret } = await readBody(req);
-    if (typeof callsign !== "string" || !CALLSIGN_RE.test(callsign.trim()))
+    const body = await readBody(req);
+    const { callsign, country = "", guestSecret, repairCallsign } = body;
+    const repair = repairCallsign !== undefined; // null and other malformed values are repairs too
+    if (repair && [callsign, body.country, guestSecret].some((field) => field !== undefined))
+      return json(res, 400, { error: "a repair takes no signup fields" });
+    const name = repair ? repairCallsign : callsign;
+    if (typeof name !== "string" || !CALLSIGN_RE.test(name.trim()))
       return json(res, 400, { error: "callsign must be 3-20 letters, digits, - or _" });
     if (typeof country !== "string" || !COUNTRY_RE.test(country))
       return json(res, 400, { error: "invalid country" });
 
-    const existing = store.getUserByCallsign(callsign.trim());
+    const existing = store.getUserByCallsign(name.trim());
+    // `user` was read before the body arrived: the account may be gone, renamed
+    // or replaced since. Never a 401 here, the app would take it for a sign-out.
+    if (repair && (!user || existing?.id !== user.id))
+      return json(res, 409, { error: "that callsign is taken, pick another name" });
     if (existing) {
       // Reclaiming an already-existing account, not creating or renaming
       // one — the nickname filter deliberately does NOT run on this branch.

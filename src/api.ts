@@ -479,11 +479,13 @@ export class Api {
         this.isGuest = me.guest === true;
         this.joinedAt = me.joinedAt ?? null;
         this.applyMeFields(me);
-        if (me.guest && !localStorage.getItem(GUEST_SECRET_KEY)) {
+        // another tab may have signed in or out while the profile loaded: its choice stays
+        if (me.guest && this.ownsDevice && !localStorage.getItem(GUEST_SECRET_KEY)) {
           try {
-            await this.guestSignup(me.user.callsign, me.user.country);
+            await this.guestSignup(me.user.callsign, me.user.country, undefined, true);
           } catch {
-            // 409: already locked without this device's secret. Session still works.
+            // 409: locked without this device's secret, renamed or gone. 400: a server from before
+            // repairCallsign. Nothing was made or signed out, the next startup asks again.
           }
         }
       } catch (e) {
@@ -538,11 +540,15 @@ export class Api {
    * Nothing is stored until the reply is checked: a cut reply rejects as
    * UNREADABLE, and one that lands after the session changed (here or in
    * another tab) or after `stillWanted` turned false rejects as SUPERSEDED.
+   *
+   * `repair`: startup asking for the first key of the guest signed in here, nobody's press. It
+   * names the guest in a field of its own, which the server never takes for a signup.
    */
   async guestSignup(
     callsign: string,
     country: string,
     stillWanted: () => boolean = () => true,
+    repair = false,
   ): Promise<{ existing: boolean; pilot: UserInfo }> {
     const token = this.token;
     const deviceToken = localStorage.getItem(TOKEN_KEY);
@@ -553,11 +559,9 @@ export class Api {
       user?: { callsign?: unknown; country?: unknown } | null;
       existing?: boolean;
       guestSecret?: unknown;
-    }>("POST", "/api/auth/guest", {
-      callsign,
-      country,
-      guestSecret: deviceKey ?? undefined,
-    });
+    }>("POST", "/api/auth/guest", repair
+      ? { repairCallsign: callsign }
+      : { callsign, country, guestSecret: deviceKey ?? undefined });
     const r = reply ?? {};
     const existing = r.existing === true;
     const key = typeof r.guestSecret === "string" && r.guestSecret ? r.guestSecret : null;

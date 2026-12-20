@@ -4,6 +4,17 @@ Newest first. Every substantive change gets a dated entry here (what changed,
 why, commit hash, follow-ups), committed together with the work. See
 `AGENTS.md` -> "Recording your work".
 
+## 2026-12-20 PT: A startup repair never creates a pilot
+
+- Why: an older guest with no key asks for a first one at startup, with the same request as a signup. If the account was deleted or renamed before the server handled it, the server created a new empty account under the old name. And if another tab signed in or out while the profile loaded, the repair put the earlier guest's sign-in back over that choice.
+- What (`src/api.ts`): startup asks only if this page's sign-in is still the device's, and sends only `{repairCallsign}`. The checks on the reply are unchanged. The result screen's save sends what it did before.
+- What (`server/index.mjs`, `POST /api/auth/guest`): a body with `repairCallsign`, whatever its value, is a repair and never a signup. The account is looked up once the body is in, and must be the one the session was for. Otherwise 409: missing, renamed, another pilot's, registered or already holding a key. Never a 401, which the app reads as signed out. A malformed name, or any signup field beside it, is a 400. Same rate limit, same code to bind and answer.
+- Tests: `scripts/test-guest-reclaim.mjs` against the real route with its own temporary database, including an account removed, renamed or replaced while the request body is on its way. It no longer prints the reply that holds a key. `scripts/test-guest-save.ts` checks the startup message and the other tab, in both layouts. No earlier expectation changed. Synthetic accounts and simulated pages only, not checked in a browser or on a device. Full `npm test` not run here.
+- Older clients: they still send a signup at startup, which the server cannot tell from a press, so they can still create the empty account until they reload or the app is updated.
+- Older servers: they answer the new request with a 400. The guest stays signed in without a key, and the next startup asks again.
+- Limits: the first key is handed out once. If that reply is lost the server holds a key the device never got, and only a sign-in still held there opens the account. Still one key slot per device, so a guest is not repaired while another guest's key is in it.
+- No new copy, no migration, stored shape unchanged. Commit: `git log --grep "startup repair never creates"`.
+
 ## 2026-12-20 PT: A form acts only for the pilot it shows
 
 - Why: a sign-in that landed late could sit behind a form opened for an earlier one. Save, Set password, Sign out, the password step before Gold and the country step then acted on the new pilot, and country Confirm or Skip filed an unsaved score for them. With two sign-ins out at once, the first profile to arrive filed the score for the other pilot or opened the country step over their login. A save that answered after Back put the menu over a later screen or flight, and a pilot renamed in mid-flight was asked to save instead of being filed.

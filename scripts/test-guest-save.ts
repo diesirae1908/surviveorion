@@ -183,6 +183,13 @@ class Server {
       case "/api/challenge/1234567":
         return { body: { active: true, status: "live", callsign: "RivalQA", score: 600, patrolDate: DAY, patrolNumber: number(DAY) } };
       case "/api/auth/guest": {
+        if (body.repairCallsign !== undefined) {
+          // a startup repair: a first key for the guest signed in, never a new pilot
+          const name = String(body.repairCallsign);
+          if (pilot !== name || this.pilots.has(name) || this.guests.has(name)) return { status: 409, body: { error: TAKEN } };
+          this.guests.set(name, `key-${name}`);
+          return { body: { token: this.session(name), user: { callsign: name, country: "CA" }, existing: true, guestSecret: `key-${name}` } };
+        }
         const name = String(body.callsign);
         if (this.pilots.has(name)) return { status: 409, body: { error: "that callsign belongs to a registered pilot" } };
         const key = this.guests.get(name);
@@ -1076,16 +1083,37 @@ const cases: Record<string, Case> = {
   async "first key of an older guest"(s, open) {
     for (const held of [null, "other-key"]) {
       const storage = new FakeStorage();
-      storage.setItem("orion.session", s.session("PriorQA"));
+      const asking = s.session("PriorQA");
+      storage.setItem("orion.session", asking);
       const repair = s.hold("/api/auth/guest", () => ({
         body: { existing: true, user: { callsign: "PriorQA", country: "CA" }, token: s.session("PriorQA"), guestSecret: "first-key" },
       }));
+      const before = s.to("/api/auth/guest").length;
       await open(storage);
+      const sent = s.to("/api/auth/guest").slice(before);
+      check(
+        `${held ?? "empty slot"}: startup asks once, with the guest's sign-in and only the name to repair`,
+        sent.length === 1 && sent[0]!.token === asking && JSON.stringify(sent[0]!.body) === '{"repairCallsign":"PriorQA"}',
+        sent.map((c) => c.body),
+      );
       storage.setItem("orion.session", "other-tab");
       if (held) storage.setItem("orion.guestSecret", held);
       await repair();
       check(`${held ?? "empty slot"}: newer session kept`, read(storage, "session") === "other-tab");
       check(`${held ?? "empty slot"}: key only into an empty slot`, read(storage, "guestSecret") === (held ?? "first-key"), read(storage, "guestSecret"));
+    }
+    // another tab signs in or out while the profile is still loading: nothing is asked for the earlier guest
+    for (const next of ["other-tab", null]) {
+      const storage = new FakeStorage();
+      storage.setItem("orion.session", s.session("PriorQA"));
+      const profile = s.hold("/api/me");
+      const before = s.to("/api/auth/guest").length;
+      await open(storage);
+      if (next) storage.setItem("orion.session", next);
+      else storage.removeItem("orion.session");
+      await profile();
+      check(`${next ?? "signed out"} during the profile: no repair`, s.to("/api/auth/guest").length === before);
+      check(`${next ?? "signed out"} during the profile: kept`, read(storage, "session") === next && !read(storage, "guestSecret"), read(storage, "session"));
     }
   },
 
