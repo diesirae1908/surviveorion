@@ -4338,6 +4338,13 @@ async function flightOwners(): Promise<void> {
       await t.finish(500);
       let save = scores().at(-1)!;
       served.add(save);
+      // Fly Again before any answer: this page knows of no filing yet, so the third flight is due. Once the
+      // corrected count is in, all three are spent and the old button flies nothing (the next case).
+      env.ui.cb.onRestart = () => t.call.doLaunch(true);
+      next()!.on.click[0]({});
+      await serve();
+      assert.equal(env.state, "playing");
+      const flying = env.activeFlight;
       if (save.body.filedBefore !== 1) {
         assert.equal((await relay(server, save)).body.code, "DAILY_COUNT_CHANGED");
         save = scores().at(-1)!;
@@ -4346,11 +4353,6 @@ async function flightOwners(): Promise<void> {
       assert.equal(save.body.filedBefore, 1);
       const saved = await server.call(save.method, save.url, save.body, save.headers.Authorization.slice(7));
       assert.deepEqual([saved.status, saved.body.filed], [200, 2], "filed, and its reply is still out");
-      env.ui.cb.onRestart = () => t.call.doLaunch(true);
-      next()!.on.click[0]({});
-      await serve();
-      assert.equal(env.state, "playing");
-      const flying = env.activeFlight;
       save.ok(saved.body, saved.status);
       await serve();
       assert.ok(env.state === "playing" && env.activeFlight === flying, "it lands in play");
@@ -4363,6 +4365,60 @@ async function flightOwners(): Promise<void> {
       const [, left] = await t.lobby();
       assert.equal(left, 0);
       const flights = env.flights;
+      t.press();
+      await serve();
+      assert.equal(env.flights, flights, "never a fourth ranked launch");
+      t.mine(3, 500);
+    });
+
+    await test(`number, ${tag}: a quit, a 310 filed elsewhere, then a 500 whose corrected resend is held: practice only, the old Fly Again flies nothing`, async () => {
+      assert.equal(safeRetryOn(), false, "an ordinary save, no receipts");
+      const t = await budget(v2, []);
+      const { env } = t;
+      await t.open("answers");
+      Object.assign(env.ui.cb, { onRestart: () => t.call.doLaunch(true), onLaunchUnranked: () => t.press(true) });
+      t.press();
+      await serve();
+      assert.equal(env.state, "playing");
+      t.call.quitToMenu();
+      await serve();
+      t.mine(1, 0);
+      await t.elsewhere(310);
+      const profiles = accounts().length;
+      t.press();
+      await serve();
+      assert.equal(env.state, "playing");
+      await t.finish(500);
+      let save = scores().at(-1)!;
+      served.add(save);
+      assert.equal(save.body.filedBefore, 0, "this page knows of no filing");
+      const ranked = next()!;
+      assert.match(ranked.text(), left(1));
+      const rank = doc.getElementById("rank-line");
+      assert.ok(rank, "the rank line waits for the save");
+      const changed = await relay(server, save);
+      assert.deepEqual([changed.status, changed.body.code, changed.body.unfiled, changed.body.filed], [409, "DAILY_COUNT_CHANGED", true, 1]);
+      save = scores().at(-1)!;
+      served.add(save);
+      assert.equal(save.body.filedBefore, 1, "sent again with the corrected count");
+      const saved = await server.call(save.method, save.url, save.body, save.headers.Authorization.slice(7));
+      assert.deepEqual([saved.status, saved.body.filed], [200, 2], "filed, and its reply is still out");
+      assert.equal(doc.getElementById("rank-line"), rank, "the pending rank line stays");
+      assert.match(next()!.text(), /^fly unranked/i, "practice is offered");
+      assert.equal(t.call.rankedAttemptsLeft(), 0);
+      const flights = env.flights;
+      const flight = env.activeFlight;
+      ranked.on.click[0]({});
+      await serve();
+      assert.equal(env.flights, flights, "the stale ranked button can't take off");
+      assert.ok(env.state !== "playing" && env.activeFlight === flight);
+      save.ok(saved.body, saved.status);
+      await serve();
+      assert.equal(accounts().length, profiles, "no profile read in between");
+      assert.deepEqual(filedScores(t), [310, 500], "the server never saw the quit");
+      t.mine(3, 500);
+      const [, remaining] = await t.lobby();
+      assert.equal(remaining, 0);
       t.press();
       await serve();
       assert.equal(env.flights, flights, "never a fourth ranked launch");

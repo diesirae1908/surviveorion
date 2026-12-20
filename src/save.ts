@@ -428,7 +428,7 @@ export function dailyAttemptsLeft(maxAttempts = DAILY_MAX_ATTEMPTS): number {
 const wholeCount = (v: number): number => (Number.isFinite(v) ? Math.max(0, Math.floor(v)) : 0);
 
 /** The server's filed scores and the quits it never heard of. 0 without a filed count: `used` there can have the callsign's ledger in it. */
-const filedAndQuits = (day: DailyAttempts, filed?: number): number => (isFiledCount(filed) ? filed + (day.quits ?? 0) : 0);
+export const filedAndQuits = (day: DailyAttempts, filed?: number): number => (isFiledCount(filed) ? filed + (day.quits ?? 0) : 0);
 
 /**
  * A pilot's day with what the server counted for the same pilot: the higher count and the better best.

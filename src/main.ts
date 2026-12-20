@@ -126,6 +126,7 @@ import {
   changeDailyDay,
   dayBestWithout,
   dropRecords,
+  filedAndQuits,
   saveBestScore,
   saveBestTime,
   saveControlPrefs,
@@ -3429,7 +3430,27 @@ function pilotDay(): DailyAttempts | null {
 /** Ranked attempts the pilot on this page has left today, null when unknown. */
 function rankedAttemptsLeft(): number | null {
   const day = pilotDay();
-  return day && Math.max(0, rankedDailyCap() - day.used);
+  if (!day) return null;
+  // A flight the server proved it had not stored, then counted again, spent its attempt on top of the scores
+  // filed before it and the day's quits: the least this pilot has used. Only an ordinary flight sent on this
+  // live sign-in by the verified pilot whose day this is. The highest such bound, never a sum.
+  let used = day.used;
+  for (const f of pageFlights) {
+    if (!f.recounted || f.early || f.preview || f.refunded || f.capped) continue;
+    const filed = f.filedBefore;
+    const sender = f.pilot;
+    const pilot = currentPilot();
+    const since = api.joinedAt;
+    const owner = day.owner;
+    if (
+      filed !== undefined && Number.isSafeInteger(filed) && filed > 0 && filed < COUNT_UNKNOWN &&
+      since !== null && !api.signIn?.refused && !!owner && day.ownerSince === since &&
+      !!f.day?.owner && f.day.date === day.date && f.day.owner === owner && f.day.ownerSince === since &&
+      !!sender && sender.signIn === api.signIn && sender.joinedAt === since && pilotOwner(sender).owner === owner &&
+      !!pilot && pilot.signIn === api.signIn && pilotOwner(pilot).owner === owner
+    ) used = Math.max(used, filedAndQuits(day, filed) + 1);
+  }
+  return Math.max(0, rankedDailyCap() - used);
 }
 
 /** The flight's own day when another pilot has the stored record: this page's copy, or the one from launch. */
@@ -3811,6 +3832,8 @@ function submitRun(finished: FinishedRun): void {
       if (again) {
         flight.filedBefore = refusal.filed;
         flight.recounted = !asking;
+        // The result still up offers only what the proven count leaves. Its rank line and this resend stay.
+        if (flight.recounted && state === "gameover" && finishedRun === finished) finished.refreshNext();
         if (session === api.signIn) return send();
       }
       // the place is taken, or no later answer could tell whether the lost one was saved
