@@ -4,6 +4,14 @@ Newest first. Every substantive change gets a dated entry here (what changed,
 why, commit hash, follow-ups), committed together with the work. See
 `AGENTS.md` -> "Recording your work".
 
+## 2026-12-20 PT | The challenge pilots test passes the flight to the rank result again
+
+`test:challenge-pilots` failed 10 of 14: `renderRankResult` takes the flight as its third argument and the test still called it with two. `saveScore` in the test now passes the page's `activeFlight`, as the game does. 14 of 14.
+
+Test only, one argument. No game change, no changed expectation. The failures were there before the quit change below (Sam saw the same 10 on 38e278a).
+
+Local QA only. Find this commit with `git log -1 --format=%h --grep="Pass the flight to the rank result in the challenge pilots test"`.
+
 ## 2026-12-20 PT | A ranked flight given up here stays spent when a score is filed elsewhere
 
 Found and reproduced by Sam on 38e278a with `scores.safeRetry` off, as players have it. Simulated. A pilot files 500 here, quits a second flight, and another device files 310. The server counts two scores and never hears of the quit, this device also counts two, and the merge kept one of them: after a profile read one ranked launch was still offered, the fourth.

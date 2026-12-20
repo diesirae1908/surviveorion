@@ -142,7 +142,7 @@ type Page = ReturnType<typeof load>;
 /** A ranked score of the signed-in pilot reaches the board: the real forced mint path. */
 async function saveScore(t: Page, score = 500): Promise<void> {
   save.recordDailyResult({ score, time: 30, maxMultiplier: 1, rank: null, attempt: 1 });
-  t.call.renderRankResult({ dailyRank: 1 }, { day: patrolDateStr(), countsToday: true, score, share: null });
+  t.call.renderRankResult({ dailyRank: 1 }, { day: patrolDateStr(), countsToday: true, score, share: null }, t.env.activeFlight);
   await flush();
 }
 const lobby = async (t: Page): Promise<void> => {
