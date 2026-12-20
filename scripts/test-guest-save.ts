@@ -3718,6 +3718,72 @@ const cases: Record<string, Case> = {
       }
     }
   },
+  async "session: a ranked briefing never turns into a free flight"(s, open) {
+    current(s);
+    const rules = s.rules.bind(s);
+    const me = s.me.bind(s);
+    let crew = false; // the profile brings a preview that leaves the day's mutator alone
+    s.me = (pilot) => ({ ...me(pilot), clipInbox: crew, creatorPreview: crew ? { expiresAt: NOON + 600_000, flags: { overdrive: { enabled: true, params: {} } } } : null });
+    s.rules = (c) => {
+      const reply = rules(c);
+      if (c.path !== "/api/config") return reply;
+      (reply.body as any).features.flags["ui.lobby"] = { kind: "client", versions: [{ id: 1, from: "2026-01-01", hash: "t", enabled: true, params: { tabBar: s.layout === "current", briefing: true, pilotTab: false } }] };
+      return reply;
+    };
+    for (const when of ["briefing", "warp"]) {
+      for (const brings of ["preview", "nothing new"]) {
+        const tag = `${brings}, in the ${when}`;
+        crew = brings === "preview";
+        s.calls = [];
+        const storage = new FakeStorage();
+        storage.setItem("orion.session", s.session("OrbitQA"));
+        const { features } = s.rules({ path: "/api/config", body: {}, pilot: null, token: null, limit: null }).body as any;
+        storage.setItem("orion.flags.v1", JSON.stringify({ fetchedAt: NOON - 60_000, payload: features }));
+        const release = s.hold("/api/me");
+        const p = await open(storage);
+        const { page } = p;
+        storage.removeItem("orion.briefing.v1");
+        const seen = () => read(storage, "briefing.v1");
+        const now = () => [p.hook.state, !!page.$(".briefing"), !!page.$(".briefing-preview"), p.flights, p.day.used, seen()];
+        const atBase = () => p.hook.state === "menu" && !!page.$(LOBBY) && /PREVIEW/.test(page.text(LOBBY)) && !page.$(".briefing") && !page.$(".fade-out") && !p.flights && !p.day.used && !seen();
+        page.$(".launch")!.click();
+        await page.run(4500);
+        const dialog = page.$(".briefing");
+        check(`${tag}: briefed as ranked`, !!page.$(".briefing-ready") && !page.$(".briefing-preview"), now());
+        if (when === "warp") {
+          page.$(".briefing-launch")!.click();
+          await page.run(200);
+          check(`${tag}: confirmed, not flown or marked yet`, p.hook.state === "launching" && !p.flights && !seen(), now());
+        }
+        await release();
+        if (!crew) {
+          if (when === "briefing") {
+            check(`${tag}: the same briefing stays`, !!dialog && page.$(".briefing") === dialog, now());
+            page.key("Enter");
+          }
+          await p.airborne();
+          await page.run(1000);
+          check(`${tag}: flown once, ranked and marked`, p.flights === 1 && p.day.used === 1 && seen() === DAY, now());
+          continue;
+        }
+        if (when === "briefing") check(`${tag}: closed at once`, atBase(), now());
+        await page.run(3000);
+        page.document.activeElement.blur();
+        page.key("Enter");
+        await page.run(3000);
+        check(`${tag}: at Base with the preview on offer, nothing spent or marked`, atBase(), now());
+        if (!atBase()) continue;
+        page.$(".launch")!.click();
+        await page.run(4500);
+        check(`${tag}: the next press says PREVIEW`, !!page.$(".briefing-preview"), now());
+        page.key("Enter");
+        await p.airborne();
+        await p.crash(520);
+        await settle();
+        check(`${tag}: and flies free`, !p.flights && !p.day.used && !seen() && !s.to("/api/scores").length && !page.errors.length, now());
+      }
+    }
+  },
   async "session: a checkout reply stays with its own paywall and pilot"(s, open) {
     current(s);
     const checkout = "/api/billing/checkout";

@@ -4,6 +4,16 @@ Newest first. Every substantive change gets a dated entry here (what changed,
 why, commit hash, follow-ups), committed together with the work. See
 `AGENTS.md` -> "Recording your work".
 
+## 2026-12-20 PT: A ranked briefing never turns into a free flight
+
+- Why: a crew preview that leaves the day's mutator alone, such as OVERDRIVE only, can arrive with a slow profile while the ranked briefing is open or after Launch. The flight then took off unscored, with no PREVIEW tag on the briefing the pilot answered, and the day was marked as briefed.
+- What (`src/main.ts`): `briefingOutdated()` also says so when a preview is on and the briefing did not show it. So the checks already there do the rest: the open briefing closes, a confirmed launch stops before takeoff, the lobby comes up with the preview on offer, nothing spent, sent or marked. The next press shows the PREVIEW tag and flies free.
+- One way only: a preview that ends under its own briefing is still refused at Launch by `previewChoiceOver()`, with the briefing left open.
+- Unchanged: a profile that brings nothing new keeps the same briefing and flies once, launches with no briefing, a flight in progress, who gets a preview.
+- Tests: one new case in `scripts/test-guest-save.ts`, both layouts: the preview and an ordinary profile, under the briefing and in the warp. It failed on the code before. No earlier expectation changed. Fake replies and simulated pages only, not checked in a browser or on a device. Full `npm test` not run here.
+- Limits: a launch with no briefing still flies free if a preview arrives during its warp. The warp sound of a refused takeoff plays to its end, and nothing says why the lobby came back, there is no copy for it.
+- No new copy, stored shape unchanged. Commit: `git log --grep "never turns into a free flight"`.
+
 ## 2026-12-20 PT: The patrol after a crew preview is the live one
 
 - Why: a crew preview can swap the day's mutator. When it ran out by the clock nothing dropped that pick, and the next ranked patrol was briefed, flown and filed as THE PASSAGE instead of TITANFALL, or the reverse. Signing out left the preview on: the guest who stayed on the page was offered the crew's free preview. This closes the limit listed under "Seen, not changed" in the entry "A briefed launch flies only the patrol it showed" below.

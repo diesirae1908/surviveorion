@@ -2183,9 +2183,13 @@ let briefingOpen = false;
 /** What the briefing of the launch under way showed, until that launch takes off or is dropped. */
 let briefed: briefing.BriefingContext | null = null;
 
-/** The patrol to fly is no longer the one the briefing showed: its date or its conditions changed. */
+/**
+ * The patrol to fly is no longer the one the briefing showed: its date or its conditions changed, or
+ * a preview came and it would not count. A preview that ends is previewChoiceOver()'s to refuse.
+ */
 function briefingOutdated(): boolean {
   if (!briefed) return false;
+  if (PREVIEW_ACTIVE && !briefed.preview) return true;
   return briefed.patrolDate !== currentPatrolDateStr() || mutatorIds(briefed.mutators) !== mutatorIds(todaysMutators());
 }
 
