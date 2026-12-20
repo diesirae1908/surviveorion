@@ -3756,6 +3756,7 @@ async function flightOwners(): Promise<void> {
       };
       const resent375 = await correction(second);
       const resent500 = await correction(first);
+      assert.match(next()?.text() ?? "", /^fly unranked/i, "the 375 on screen offers practice once the older 500 is corrected");
       resent500.fail(); // lost before it reached the server
       await flush();
       assert.equal((await relay(server, resent375)).status, 200);

@@ -3888,11 +3888,23 @@ function submitRun(finished: FinishedRun): void {
           if (unsent.length) flight.recountedUnsent = unsent;
         }
         // The result still up offers only what the proven count leaves. Its rank line and this resend stay.
+        // A later result can be up instead: the same verified pilot's newest ranked one on this patrol, on the
+        // sign-in this was sent under. The count bounds its budget too, so only its next action follows; this
+        // older score changes nothing else on it. Never another pilot's, a guest's or any other result's.
         // Only that display is guarded: a refused storage write during a handover or another render error must
         // not lose the corrected score. An old button can stay up (the live budget still decides); a lost score cannot.
-        if (flight.recounted && state === "gameover" && finishedRun === finished) {
+        const visible = finishedRun;
+        const since = api.joinedAt;
+        const samePilotsLater =
+          !!visible && visible !== finished && visible === latestDailyResult && visible.countsToday &&
+          visible.day === finished.day && !!session && session === api.signIn && !session.refused &&
+          api.signedIn && !api.sessionReplaced && since !== null &&
+          !!finished.dayOwner.owner && finished.dayOwner.ownerSince === since &&
+          !!visible.dayOwner.owner && visible.dayOwner.ownerSince === since &&
+          sameDailyOwner(finished.dayOwner, visible.dayOwner);
+        if (flight.recounted && state === "gameover" && visible && (visible === finished || samePilotsLater)) {
           try {
-            finished.refreshNext();
+            visible.refreshNext();
           } catch {
             // keep the previous next action on screen
           }
