@@ -3354,7 +3354,8 @@ function pilotDay(): DailyAttempts | null {
   const early = earlyFlights();
   if (early && api.user && api.joinedAt !== null) {
     // the account is known, but another tab's pilot had the stored day when it was confirmed
-    day = early.day = withEarlyFlights({ ...day, ...pilotOwner() }, early, server ?? undefined);
+    const owner = pilotOwner();
+    day = early.day = { ...withEarlyFlights(day, early, server ?? undefined, owner), ...owner };
     raiseDailyDay(day);
     catchUpDays();
   } else if (server) {
@@ -3478,6 +3479,11 @@ function renderRankResult(r: SubmitResult, run: FinishedRun, flight: typeof acti
     // which a redraw already has in `was`: then the number it landed with here is the one to compare.
     const place = (flight.filedBefore ?? COUNT_UNKNOWN) + 1;
     const filedAt = Math.min(place, r.filed!);
+    // Another tab's profile can count this flight before its own day is known: keep the place it was filed in.
+    if (
+      early && !early.day && early.used === 1 && earlyIndex === 1 && place <= COUNT_UNKNOWN && r.filed === place &&
+      flownBy?.signIn === api.signIn && api.signIn.early === early
+    ) early.confirmed = place;
     // Both are guesses if the pilot was unknown at launch. Once the flight has joined their day, that tells
     // how many came before it, so `joined` goes first for every confirmed save.
     const joined = early?.day && sameDailyOwner(early.day, { owner, ownerSince }) ? (early.start ?? 0) + earlyIndex : undefined;

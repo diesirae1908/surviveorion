@@ -248,10 +248,18 @@ export interface DailyAttempts extends DailyOwner {
    * number is a refund; under another number the record was rebuilt and can have lost attempts.
    */
   handovers?: number;
+  /**
+   * The server's count of saved scores when a profile last raised `used` to it, from 0 or from the mark before:
+   * `used` was those flights and nothing else. An attempt spent here ends that, and a refund does not bring it
+   * back. Today's record only, for a confirmed account that kept it all day. Missing is always safe.
+   */
+  raisedTo?: number;
 }
 
 const accountTime = (v: unknown): number | undefined =>
   typeof v === "number" && Number.isFinite(v) && v > 0 ? v : undefined;
+
+const isFiledCount = (v: unknown): v is number => Number.isSafeInteger(v) && (v as number) > 0;
 
 /** The owner fields of a stored record, left out when missing or malformed. */
 function storedOwner(v: DailyOwner | undefined): DailyOwner {
@@ -357,14 +365,16 @@ export function loadDailyAttempts(): DailyAttempts {
       }
       return fresh;
     }
+    const used = Math.max(0, Math.floor(parsed.used));
     return {
       date: fresh.date,
-      used: Math.max(0, Math.floor(parsed.used)),
+      used,
       // The app's copy comes back through Swift, which leaves a nil rank out.
       best: parsed.best ? { ...parsed.best, rank: parsed.best.rank ?? null } : null,
       ...storedOwner(parsed),
       ...(typeof parsed.adopted === "number" && parsed.adopted > 0 ? { adopted: Math.floor(parsed.adopted) } : {}),
       ...(typeof parsed.handovers === "number" && parsed.handovers > 0 ? { handovers: Math.floor(parsed.handovers) } : {}),
+      ...(isFiledCount(parsed.raisedTo) && parsed.raisedTo <= used ? { raisedTo: parsed.raisedTo } : {}),
     };
   } catch {
     return fresh;
@@ -441,6 +451,8 @@ export interface EarlyFlights {
    * was filed. Only those sent with a known count before `day` was known.
    */
   places?: Map<number, number>;
+  /** The place the first and only one was filed in, from the reply to its own save. Never from a count or a lost answer. */
+  confirmed?: number;
   /** The attempts their pilot's day had before them. Final once `day` is set. */
   start?: number;
   /** The day they were added to, once their pilot was known. Nothing is added to them after that. */
@@ -453,11 +465,23 @@ export function earlyAttempt(early: EarlyFlights, index = 0): number | undefined
   return place && Math.max((early.start ?? 0) + index, place);
 }
 
-/** A pilot's day with their early flights in it. A score saved meanwhile can be in both counts, and counts once. */
-export function withEarlyFlights(day: DailyAttempts, early: EarlyFlights, server = { used: 0, best: 0 }): DailyAttempts {
+/**
+ * A pilot's day with their early flights in it. A score saved meanwhile can be in both counts, and counts once.
+ * `verified`: the pilot's confirmed account, only when the flights really join the day. If all of this account's
+ * `day.used` is scores another tab's profile counted, a single flight's confirmed place among them is in it. With
+ * any other attempt in `day.used` that is not sure, and the flight is added.
+ */
+export function withEarlyFlights(
+  day: DailyAttempts, early: EarlyFlights, server = { used: 0, best: 0 }, verified: DailyOwner = {},
+): DailyAttempts {
   const filed = wholeCount(server.used);
-  early.start = Math.max(day.used, early.from ?? filed);
-  const used = Math.max(early.start + early.used, filed);
+  const { confirmed = 0 } = early;
+  const { raisedTo = 0 } = day;
+  const inDay =
+    verified.ownerSince !== undefined && day.ownerSince === verified.ownerSince && day.date === early.date &&
+    early.used === 1 && confirmed > 0 && confirmed <= raisedTo && raisedTo === day.used;
+  early.start = inDay ? confirmed - 1 : Math.max(day.used, early.from ?? filed);
+  const used = Math.max(day.used, early.start + early.used, filed);
   const next = withServerDay({ ...day, used }, server);
   if (!early.best || (next.best && next.best.score > early.best.score)) return next;
   const attempt = earlyAttempt(early, early.best.attempt) ?? Math.max(1, used - early.used + early.best.attempt);
@@ -486,6 +510,8 @@ export function syncDailyAttemptsFromServer(
     date: string;
     used: number;
     best: number;
+    /** Scores stored for the account that day. `used` also counts the callsign's ledger. Absent from older servers. */
+    filed?: number;
   },
   ownerCallsign?: string | null,
   accountCreatedAt?: number | null,
@@ -503,7 +529,7 @@ export function syncDailyAttemptsFromServer(
   if (!mayClaim && (another || !state.owner)) return state;
   const mine = early && !early.day && early.date === state.date && account.owner ? early : undefined;
   const withServer = (day: DailyAttempts): DailyAttempts =>
-    mine ? (mine.day = withEarlyFlights(day, mine, server)) : withServerDay(day, server);
+    mine ? (mine.day = withEarlyFlights(day, mine, server, account)) : withServerDay(day, server);
 
   // Switching to a different signed-in account on the same device: overwrite
   // with the new account's server state so Account A's attempts/best never
@@ -522,6 +548,13 @@ export function syncDailyAttemptsFromServer(
   const adopted = Math.min(nameless, state.used - (mine?.from ?? wholeCount(server.used)));
   if (adopted > 0) next.adopted = adopted;
   else delete next.adopted;
+  // Proof for another tab's early flight. Any other attempt here can be a quit the server never saw, whatever
+  // the best is, and a record rebuilt after a handover can have lost one.
+  const { filed } = server;
+  if (
+    !mine && account.ownerSince !== undefined && isFiledCount(filed) && filed === server.used &&
+    filed > state.used && !state.handovers && (state.used === 0 || state.raisedTo === state.used)
+  ) next.raisedTo = filed;
   if (JSON.stringify(next) !== JSON.stringify(state)) saveDailyAttempts(next);
   return next;
 }
@@ -530,6 +563,7 @@ export function syncDailyAttemptsFromServer(
 export function useDailyAttempt(date = patrolDayString(), by: DailyOwner = {}): DailyAttempts {
   const state = loadDailyDay(date);
   if (!state.owner && by.owner) Object.assign(state, by, state.used > 0 ? { adopted: state.used } : {});
+  delete state.raisedTo; // `used` has more than filed scores now
   state.used += 1;
   saveDailyDay(state);
   return state;
@@ -593,6 +627,7 @@ export function refundDailyAttempt(spent: DailyAttempts): void {
   } else {
     return;
   }
+  delete state.raisedTo; // an early flight joins without `useDailyAttempt`: its refund must not make older proof fit again
   saveDailyDay(state);
 }
 

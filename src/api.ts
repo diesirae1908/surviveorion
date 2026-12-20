@@ -376,6 +376,7 @@ export class Api {
   private nextSignIn(): SignIn {
     const { early, choice, settled } = this.signIn;
     const overtaken = !!choice && !settled && !early?.day;
+    if (early) delete early.confirmed; // proof for the sign-in that filed it, never for the next one
     return this.token && !overtaken ? {} : { early };
   }
 

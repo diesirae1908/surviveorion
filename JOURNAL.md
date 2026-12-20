@@ -4,6 +4,32 @@ Newest first. Every substantive change gets a dated entry here (what changed,
 why, commit hash, follow-ups), committed together with the work. See
 `AGENTS.md` -> "Recording your work".
 
+## 2026-12-20 PT | An early flight already counted by another tab's profile counts once
+
+Found and reproduced by Sam on b37c304 with `scores.safeRetry` off, as players have it. Simulated. A pilot launches before this page knows who they are, flies 500 and the save is confirmed. Another tab of the same account reads the profile first, so the stored day already has the 500. When this page's profile arrives it added the flight again: one flight cost two attempts, the third ranked launch was refused and the shares had the wrong number.
+
+The flight is now taken as already in the day only when all of this is sure:
+- `EarlyFlights.confirmed` (this page only, never stored): the place the first and only early flight was filed in, from the reply to its own save under the same sign-in. A count or a lost answer never sets it, and the next sign-in does not get it.
+- `DailyAttempts.raisedTo` (new optional number on today's stored record): the server's count of saved scores when a profile last raised `used` to it, from 0 or from the mark before. Only for a confirmed account, only when the server's `filed` equals its `used`, never after a handover.
+- At the join, same account and date, `raisedTo` covers the whole of `used`, and the confirmed place is within it.
+
+In any other case the flight is added, as before. A best, a handover, a local spend, a refund, an unknown owner, a lost reply or an earlier sign-in is not proof.
+
+A spend clears `raisedTo`, and so does a refund. The refund needs its own clear: an early flight on a second page joins through the profile and never goes through `useDailyAttempt`. Without it, that page could see a 310 filed elsewhere, refund its own short flight, and the older proof fitted the count again. The first page's older profile then hid the 310 and a fourth ranked launch was offered.
+
+`src/save.ts`, `src/main.ts` and `src/api.ts` only. No server, app, request, launch rule, switch, scoring, account or wording change.
+
+Checks: two new cases in `test:result-board`, both layouts, receipts off: the order above, and the same with a quit in the other tab and a 310 filed elsewhere, where all three stay spent. The refund order is covered by Sam's diagnostic (`--tabproof`, 12/16 without the clear on refund), not by a test in this repo. Expectations that changed: none.
+
+Open, blocks promotion: a fourth ranked launch can be offered when a score filed elsewhere was not visible to any page before a local quit (`--tabunseen`). The local and server counts are then equal and the merge keeps one of them. Ordinary launches already did this before. With this change a delayed profile recovery does it too, because the double count used to hide it. This is about the launch offered. No fourth score was seen filed.
+
+Known limits:
+- Older web pages, and the app's Swift copy of the day, may drop `raisedTo`. Missing means the flight is added, as before.
+- It can still count one too many, refuse the third launch and misnumber the shares: after further local spending, after a normal refund, when an earlier score filed here was never raised by a profile, with several flights waiting, or when the profile arrives before the save's reply.
+- Simulated screens. Not looked at in a browser, in the app or on a phone.
+
+Local QA only. Find this commit with `git log -1 --format=%h --grep="Count an early flight once when another tab's profile already has it"`.
+
 ## 2026-12-20 PT | The result's share says the same attempt as the day's best when the save's reply is lost
 
 Found and reproduced by Sam on 456b178 with `scores.safeRetry` off, as players have it. Simulated. Unlimited Gold on a device with nothing flown today, with a slow startup profile. Another device has filed 260. The pilot flies 500 here, the server files it second, the reply is lost, then the profile arrives. The day's best said attempt 2, the result's share said attempt 1.

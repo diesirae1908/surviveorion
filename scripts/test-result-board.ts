@@ -4166,6 +4166,54 @@ async function flightOwners(): Promise<void> {
       assert.deepEqual(record(), stored, "sharing changes nothing stored");
     });
 
+    for (const quit of [false, true]) {
+      const what = quit ? "a quit there and a score filed elsewhere since both stay spent" : "it counts once";
+      await test(`number, ${tag}: a 500 saved by typing the name, already counted by another tab's profile: ${what}`, async () => {
+        assert.equal(safeRetryOn(), false, "an ordinary save, no receipts");
+        const before = quit ? [] : [260];
+        const t = await budget(v2, before);
+        const { env } = t;
+        await t.open("answers");
+        t.mine(before.length, before[0] ?? 0);
+        await reload(t, "expired");
+        assert.ok(!env.api.holdsSession);
+        reqs = reqs.filter((r) => !served.has(r));
+        t.press();
+        await serve();
+        assert.ok(env.state === "playing" && env.activeFlight.early, "launched under no name");
+        await t.finish(500);
+        store.set("orion.guestSecret", t.first.secret); // this device's existing guest
+        input()!.value = t.first.name;
+        input()!.on.keydown[0]({ key: "Enter" });
+        await serve(profile);
+        await t.lose("500");
+        await serve();
+        assert.ok(env.api.accountPending, "this tab can't tell whose day it is yet");
+        // the other tab is the same pilot's and reads the profile first
+        await t.otherTab({ ...t.first, token: store.get("orion.session")! });
+        t.mine(before.length + 1, 500);
+        if (quit) {
+          save.useDailyAttempt(TODAY, record());
+          await t.elsewhere(310);
+        }
+        const refresh = env.api.refreshAccount();
+        await serve();
+        await refresh;
+        assert.ok(!env.api.accountPending);
+        assert.deepEqual(filedScores(t), quit ? [500, 310] : [260, 500]);
+        t.mine(quit ? 3 : 2, 500);
+        if (!quit) assert.deepEqual([record().best.attempt, (await t.share()).attempt], [2, 2]);
+        const [, left] = await t.lobby();
+        assert.equal(left, quit ? 0 : 1);
+        if (!quit) assert.equal(env.shared.at(-1).attempt, 2);
+        const flights = env.flights;
+        t.press();
+        await serve();
+        assert.equal(env.flights - flights, quit ? 0 : 1, "a third ranked launch, never a fourth");
+        t.mine(3, 500);
+      });
+    }
+
     // last: it leaves the server's clock on the next day
     await test(`number, ${tag}: a reply that lands after midnight corrects the day it was flown, and offers the new one`, async () => {
       const t = await returning([260, 420]);
