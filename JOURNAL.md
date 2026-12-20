@@ -4,6 +4,26 @@ Newest first. Every substantive change gets a dated entry here (what changed,
 why, commit hash, follow-ups), committed together with the work. See
 `AGENTS.md` -> "Recording your work".
 
+## 2026-12-20 PT | A refused guest flight on a day without a name keeps the best its pilot has filed
+
+Found and reproduced by Sam, also on 30c2089: on a day nobody had signed in on, a guest flies 600 and saves it under an account with 260, 350 and 420 filed. The server refuses the 600 for the cap. The device's day and the app's copy then had no best, or the guest's earlier 350, until a profile refresh; if that refresh was lost they stayed so. The lobby already said 420 and the server's rows were right. Simulated; nothing says how often it happens.
+
+Cause: undoing the flight puts back what it found as the day's best. That was noted on the guest's result, before the profile said 420, and the profile could not add it while the 600 was the better best.
+
+- When a refused flight is taken out of a day, the day also takes the pilot's best from the profile already on this page, if it is better. Only for a day in that same pilot's name and of the profile's date. Same rule as a profile refresh (`withServerDay`), for the best only.
+- Unchanged: the attempts used, whose day it is, an equal or better best on the device, another pilot's copies, flights still waiting for a name, and how a guest's day is adopted.
+
+No server, app, storage, request, launch rule, switch, scoring or copy change. `scores.safeRetry` stays off.
+
+Checks: one new case in `test:result-board`, both layouts: the name typed on the result, the refusal, then a lost profile. Fails on the old code. Expectations that changed: none.
+
+Known limits:
+- Simulated connection and screens. Not tried in a browser or on a phone.
+- The profile gives points and a count, not the flight. As after a refresh, the best it gives has the last attempt number and the time, multiplier and rank of the best it replaces. This now happens at the refusal, also when the refresh is lost.
+- As before, a guest's earlier unsaved best that beats the filed one stays as the pilot's on the device.
+
+Local QA only. Find this commit with `git log -1 --format=%h --grep="Keep a pilot's filed best when a guest flight is refused"`.
+
 ## 2026-12-20 PT | A refused guest flight gives the pilot who signed in their own best back, not the previous pilot's
 
 Found and reproduced by Sam, also on d52dd85: a pilot's 500 is the device's best when they sign out, and a guest flies 600. From the result the guest signs in as another pilot with 260, 350 and 420 filed. The server refuses the 600 for the cap, and the other pilot's 500 came back as this pilot's best, still there after a profile refresh. A 350 reached the app's copy until the refresh; an equal 420 came back under the wrong attempt number. The server's rows were right. Simulated; nothing says how often it happens.

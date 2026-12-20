@@ -3409,12 +3409,15 @@ function dropCappedRun(run: FinishedRun, flight: typeof activeFlight): void {
   const onPage = its(pageDay?.day);
   const stored = its(loadDailyDay(run.day));
   const bestLeft = dayBestWithout(flight.dayBest, newer.flatMap((f) => f.dayBest ?? []));
-  // its attempt was not one of the day's, which are all used (`cap`)
-  const without = <T extends Pick<DailyAttempts, "used" | "best">>(day: T, cap = rankedDailyCap(run.day)): T => ({
-    ...day,
-    used: Math.max(cap, day.used - 1),
-    best: bestLeft(day.best),
-  });
+  const pilot = pilotOwner();
+  const server = api.dailyToday?.date === run.day ? api.dailyToday : null;
+  const without = <T extends DailyAttempts>(day: T, cap = rankedDailyCap(run.day)): T => {
+    // its attempt was not one of the day's, which are all used (`cap`)
+    const left = { ...day, used: Math.max(cap, day.used - 1), best: bestLeft(day.best) };
+    // a guest's result can have opened before their profile told of a better one
+    if (server && day.owner && sameDailyOwner(day, pilot)) left.best = withServerDay(left, server).best;
+    return left;
+  };
   if (stored) changeDailyDay(run.day, (day) => without(day));
   if (pageDay && onPage) pageDay = { ...pageDay, day: without(pageDay.day) };
   for (const f of newer) if (f.day) f.day = without(f.day);

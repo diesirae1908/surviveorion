@@ -3554,6 +3554,33 @@ async function flightOwners(): Promise<void> {
       });
     }
 
+    await test(`budget, ${tag}: a guest's flight on a day without a name, refused for the pilot whose name is typed, leaves that pilot's filed best, also when the next profile is lost`, async () => {
+      const t = await budget(v2, [260, 350, 420], true);
+      const exports: any[] = [];
+      Object.assign(t.env, { isShellHost: () => true, exportNativeSession: () => exports.push(record()) });
+      t.press();
+      await t.finish(600);
+      assert.deepEqual(today(), [undefined, 1, 600]);
+      store.set("orion.guestSecret", t.first.secret); // this device's existing guest
+      input()!.value = t.first.name;
+      input()!.on.keydown[0]({ key: "Enter" });
+      await serve(score);
+      assert.equal(t.api.dailyToday.best, 420, "the profile came before the refusal");
+      t.mine(3, 600); // claimed until the server answers
+      exports.length = 0;
+      await serve(profile);
+      assert.ok(t.env.activeFlight.capped);
+      t.mine(3, 420);
+      const refused = record();
+      assert.equal(refused.best.attempt, 3);
+      assert.deepEqual(exports.at(-1), refused, "the app gets the same day");
+      await t.lose("offline");
+      await serve();
+      assert.deepEqual([record(), exports.at(-1)], [refused, refused], "and without a fresh profile");
+      assert.deepEqual(await t.lobby(), [t.first.name, 0, 420, [t.first.name, 420]]);
+      assert.deepEqual([filedScores(t), runs(t.next.name).map(([points]) => points)], [[260, 350, 420], [300]]);
+    });
+
     await test(`budget, ${tag}: an answer that is not the cap leaves the day as it was`, async () => {
       for (const how of ["429", "500", "offline"]) {
         const t = await withRecords([260]);
