@@ -232,7 +232,7 @@ export async function maybeShowBriefing(ctx: BriefingContext): Promise<boolean> 
       if (ready) return;
       ready = true;
       root.classList.add("briefing-ready");
-      launch.focus({ preventScroll: true });
+      if (document.activeElement !== back) launch.focus({ preventScroll: true });
     };
     const onKey = (e: KeyboardEvent): void => {
       if (e.code === "Escape") {

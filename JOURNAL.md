@@ -4,6 +4,14 @@ Newest first. Every substantive change gets a dated entry here (what changed,
 why, commit hash, follow-ups), committed together with the work. See
 `AGENTS.md` -> "Recording your work".
 
+## 2026-12-20 PT: The briefing leaves the focus on Back
+
+- Why: a pilot who moved the focus to Back while the briefing was still animating lost it to Launch when the briefing became ready. Enter or Space then launched the ranked patrol and spent an attempt. The entry "A ranked Daily takes off only if chosen" below listed this as a limit.
+- What (`src/lobby/briefing.ts`): becoming ready focuses Launch only if Back does not have the focus.
+- Unchanged: the rest of the key handling, the ready delay, Launch focused by default, Escape, the pointer, the day the briefing was seen.
+- Tests: the Back case in `scripts/test-guest-save.ts`, both layouts and both keys, now also focuses Back first and presses once the briefing is ready. It failed on the code before. No earlier expectation changed. Fake replies and simulated pages only, not checked in a browser or on a device. Full `npm test` not run here.
+- No new copy, stored shape unchanged. Commit: `git log --grep "leaves the focus on Back"`.
+
 ## 2026-12-20 PT: A paused Daily restarts only in the mode it was flown in
 
 - Why: a crew preview can end while its flight is paused, by its expiry or because another pilot signed in. Restart then replaced the free flight with a ranked one and spent an attempt. The other way round, a preview that arrived over a paused ranked flight let Restart replace it with a free one. An expiry during the warp kept sandboxing the next flight.

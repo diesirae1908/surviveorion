@@ -3116,6 +3116,18 @@ const cases: Record<string, Case> = {
         await p.page.run(3000);
         check(`${tag}: at Base, no launch recorded`, p.hook.state === "menu" && !!p.page.$(LOBBY) && !p.page.$(".briefing") && !p.flights && p.day.used === 2 && !read(p.page.storage, "briefing.v1"), now(p));
       }
+      // Back focused before the briefing is ready keeps the focus once it is.
+      const early = await ready(true);
+      await early.page.run(150);
+      const back = early.page.$(".briefing-back")!;
+      back.focus();
+      const before = !early.page.$(".briefing-ready");
+      await early.page.run(4350);
+      check(`early Back by ${code}: ready, the focus stays`, before && !!early.page.$(".briefing-ready") && early.page.document.activeElement === back, now(early));
+      early.page.key(code);
+      await early.page.run(3000);
+      check(`early Back by ${code}: at Base, no launch recorded`, early.hook.state === "menu" && !!early.page.$(LOBBY) && !early.page.$(".briefing") && !early.flights && early.day.used === 2 && !read(early.page.storage, "briefing.v1"), now(early));
+
       const p = await ready(true);
       await p.page.run(4500);
       p.page.key(code);
