@@ -3923,7 +3923,7 @@ async function flightOwners(): Promise<void> {
         served.add(retry);
         assert.equal((await relay(server, retry)).body.filed, 2, "the receipt tells today's total");
         await serve();
-        t.mine(2, 500);
+        t.mine(3, 500);
         assert.deepEqual([record().best.attempt, exports.at(-1).best.attempt, (await t.share()).attempt], [2, 2, 2]);
         assert.deepEqual(exports.at(-1), record(), "the app gets the day as stored, and nothing else");
         assert.deepEqual(filedScores(t), [500, 310]);
@@ -4233,6 +4233,36 @@ async function flightOwners(): Promise<void> {
       await t.elsewhere(310);
       assert.deepEqual(filedScores(t), [500, 310], "the server never saw the quit");
       await reload(t, t.first.token);
+      t.mine(3, 500);
+      const [, left] = await t.lobby();
+      assert.equal(left, 0);
+      const flights = env.flights;
+      t.press();
+      await serve();
+      assert.equal(env.flights, flights, "never a fourth ranked launch");
+      t.mine(3, 500);
+    });
+
+    await test(`number, ${tag}: a quit here, a 310 filed elsewhere, then a 500 here with no new profile: its reply spends all three`, async () => {
+      assert.equal(safeRetryOn(), false, "an ordinary save, no receipts");
+      const t = await budget(v2, []);
+      const { env } = t;
+      await t.open("answers");
+      t.press();
+      await serve();
+      assert.equal(env.state, "playing");
+      t.call.quitToMenu();
+      await serve();
+      t.mine(1, 0);
+      await t.elsewhere(310);
+      t.press();
+      await serve();
+      assert.equal(env.state, "playing");
+      const profiles = accounts().length;
+      await t.finish(500);
+      await serve();
+      assert.equal(accounts().length, profiles, "no profile read in between");
+      assert.deepEqual(filedScores(t), [310, 500], "the server never saw the quit");
       t.mine(3, 500);
       const [, left] = await t.lobby();
       assert.equal(left, 0);

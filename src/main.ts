@@ -3526,9 +3526,11 @@ function renderRankResult(r: SubmitResult, run: FinishedRun, flight: typeof acti
     // raised now, the flight would count twice, or on an earlier owner of the same callsign.
     const profileCountsIt = !!early && !early.day && !!owner && !verified.owner;
     if (!profileCountsIt) {
-      raiseDailyDay(known, was);
+      // the server never hears of a quit: its count adds up with those of the very account that flew this, and no other
+      const filed = flownBy && flownBy.joinedAt !== null && flownBy.joinedAt === ownerSince ? r.filed : undefined;
+      raiseDailyDay(known, was, filed);
       if (ownRun && !pageDay && owner) pageDay = { signIn: api.signIn, day: known };
-      else if (owner) keepPageDay(known, (day) => withKnownDay(day, known, was));
+      else if (owner) keepPageDay(known, (day) => withKnownDay(day, known, was, filed));
     }
   }
   // daily-only site: the submit response carries the rank for the share card. An

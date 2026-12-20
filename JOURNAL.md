@@ -4,6 +4,32 @@ Newest first. Every substantive change gets a dated entry here (what changed,
 why, commit hash, follow-ups), committed together with the work. See
 `AGENTS.md` -> "Recording your work".
 
+## 2026-12-20 PT | A score's reply adds the quits the server never heard of
+
+Found by Sam (`--quitreply`), `scores.safeRetry` off, simulated. A pilot quits here, another device files 310, then a 500 is flown and filed here with no new profile in between. Three attempts are spent, but the reply's two filed scores left this device at two, and a fourth ranked launch was offered.
+
+- The reply to a score now raises that day to at least the server's filed scores plus the quits kept here. Only for the confirmed account that flew the run, on the day it was flown, never with the quits of whoever is signed in now.
+- It is the higher of that and the count the day already had, never a sum: a flight launched since can be one of the quits.
+- Only when it is more than both counts, the day is also marked as made of exactly those (`raisedTo`), so another tab's early flight still counts once. An equal count proves nothing and marks nothing.
+- The flight's own attempt, the best, the rank, the share and the server's totals do not change.
+
+`src/main.ts` and `src/save.ts` only. No server, app, request, switch, storage or wording change.
+
+Checks: one new case in `test:result-board`, both layouts, receipts off: the order above, then a press for a fourth launch. It fails on the old code.
+
+Expectation that changed: one comparison in "a quit here, then a 500 flown on an ended session: found again by Retry it is still the second attempt". The quit, the 500 and the 310 are three attempts, so the device shows 3 where the test said 2. The server's two scores and the 500's own number (2 in the record, the app's copy and the share) are the same as before. Both cases are red on the old code in both layouts, and nothing else is.
+
+Open, blocks promotion:
+- A free death after the profile (`--quitproof` profile then refund, both layouts). This page quits, another page flies an early 500, this page reads its profile, then has a free death that clears the mark. The waiting page then adds its 500 again and the legitimate third launch is blocked. It came in with f7203c6 below. Putting the mark back on a refund is not the fix: it can allow a fourth launch.
+- The app: Swift can drop `quits` when it writes its copy of the day again.
+
+Known limits:
+- It is the least the day can be. An earlier quit and a later flight not sent yet, with another device's score in the same reply, can still show one too few until that flight is sent or a profile is read.
+- The known overcounts with two pages remain (`--tabshare` quit after sync, `--tabfollow` continued), and so do the `--profileedge` reload and rollover misses.
+- Simulated screens. Not looked at in a browser, in the app or on a phone.
+
+Local QA only. Find this commit with `git log -1 --format=%h --grep="Add the quits to the count in a score's reply"`.
+
 ## 2026-12-20 PT | The challenge pilots test passes the flight to the rank result again
 
 `test:challenge-pilots` failed 10 of 14: `renderRankResult` takes the flight as its third argument and the test still called it with two. `saveScore` in the test now passes the page's `activeFlight`, as the game does. 14 of 14.
