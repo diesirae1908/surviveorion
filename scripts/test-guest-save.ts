@@ -3075,6 +3075,94 @@ const cases: Record<string, Case> = {
       }
     }
   },
+  async "session: a ranked Daily takes off only if chosen and still left to fly"(s, open) {
+    current(s);
+    const rules = s.rules.bind(s);
+    let briefed = false;
+    s.rules = (c) => {
+      const reply = rules(c);
+      if (c.path === "/api/config") {
+        (reply.body as any).features.flags["ui.lobby"] = { kind: "client", versions: [{ id: 1, from: "2026-01-01", hash: "t", enabled: true, params: { tabBar: s.layout === "current", briefing: briefed, pilotTab: false } }] };
+      }
+      return reply;
+    };
+    s.prior("OrbitQA", 101, 102); // one attempt left
+    /** The lobby, or the app's play page, with that last attempt about to be flown. */
+    const ready = async (briefing: boolean, native?: (m: any) => void): Promise<Pilot> => {
+      briefed = briefing;
+      s.calls = [];
+      const storage = new FakeStorage();
+      storage.setItem("orion.session", s.session("OrbitQA"));
+      const p = await open(storage, NOON, native ? { search: "?nativePlay=daily", native } : {});
+      if (briefing) storage.removeItem("orion.briefing.v1");
+      if (!native) p.page.$(".launch")!.click();
+      return p;
+    };
+    /** Another tab flies the last attempt: the shared day already says so. */
+    const spend = (p: Pilot) => p.page.storage.setItem("orion.dailyAttempts", JSON.stringify({ ...p.day, used: 3 }));
+    const now = (p: Pilot) => [p.hook.state, p.flights, p.day.used];
+
+    // The keyboard presses the button that has the focus, before and after the briefing is ready.
+    for (const code of ["Enter", "Space"] as const) {
+      for (const wait of [1000, 4500]) {
+        const tag = `Back by ${code} after ${wait} ms`;
+        const p = await ready(true);
+        await p.page.run(wait);
+        const back = p.page.$(".briefing-back")!;
+        back.focus();
+        p.page.keydown(code, true);
+        check(`${tag}: a key held from before does nothing`, p.page.$(".briefing-back") === back, now(p));
+        p.page.key(code, 3);
+        await p.page.run(3000);
+        check(`${tag}: at Base, no launch recorded`, p.hook.state === "menu" && !!p.page.$(LOBBY) && !p.page.$(".briefing") && !p.flights && p.day.used === 2 && !read(p.page.storage, "briefing.v1"), now(p));
+      }
+      const p = await ready(true);
+      await p.page.run(4500);
+      p.page.key(code);
+      await p.airborne();
+      check(`Launch by ${code}: the last attempt flies`, p.flights === 1 && p.day.used === 3 && read(p.page.storage, "briefing.v1") === DAY, now(p));
+    }
+
+    // The last attempt goes to another tab under the briefing, or during the takeoff it led to.
+    for (const when of ["briefing", "warp after it", "warp"]) {
+      const p = await ready(when !== "warp");
+      const { page } = p;
+      if (when !== "warp") {
+        await page.run(4500);
+        if (when === "briefing") spend(p);
+        page.$(".briefing-launch")!.click();
+      }
+      await page.run(200);
+      check(`${when}: not flown yet`, p.hook.state === (when === "briefing" ? "menu" : "launching") && !p.flights, now(p));
+      spend(p);
+      const before = read(page.storage, "dailyAttempts");
+      await page.run(3000);
+      check(`${when}: at Base, no fourth flight`, p.hook.state === "menu" && !!page.$(LOBBY) && !p.flights && read(page.storage, "dailyAttempts") === before, now(p));
+      if (p.hook.state !== "menu") continue;
+      page.tap(/unranked/i);
+      await p.airborne();
+      check(`${when}: practice is open and free`, !p.flights && p.day.used === 3, now(p));
+    }
+
+    // The app's play page leaves once. First Flight is free, whatever the day holds.
+    const posts: any[] = [];
+    const app = await ready(false, (m) => posts.push(m));
+    await app.page.run(200);
+    const warping = app.hook.state === "launching";
+    spend(app);
+    await app.page.run(3000);
+    check("play page: one leave, no flight", warping && posts.filter((m) => m.type === "leave").length === 1 && app.hook.state !== "playing" && !app.flights && app.day.used === 3, now(app));
+
+    const fresh = await open(new FakeStorage());
+    s.calls = [];
+    for (const key of ["runCount", "firstFlightDone"]) fresh.page.storage.removeItem(`orion.${key}`);
+    fresh.page.$(".launch")!.click();
+    await fresh.page.run(200);
+    const lesson = fresh.hook.state === "launching";
+    fresh.page.storage.setItem("orion.dailyAttempts", JSON.stringify({ date: DAY, used: 3, best: null }));
+    await fresh.airborne();
+    check("First Flight still takes off", lesson && fresh.hook.world.training && !fresh.flights && fresh.day.used === 3, now(fresh));
+  },
   async "session: a checkout reply stays with its own paywall and pilot"(s, open) {
     current(s);
     const checkout = "/api/billing/checkout";

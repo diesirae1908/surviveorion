@@ -243,7 +243,8 @@ export async function maybeShowBriefing(ctx: BriefingContext): Promise<boolean> 
         e.preventDefault();
         e.stopImmediatePropagation();
         if (e.repeat) return;
-        if (ready) finish(true);
+        if (e.target === back) finish(false); // the focused button is the one pressed
+        else if (ready) finish(true);
         else if (performance.now() - shownAt >= model.skipAfterMs) toLaunch();
       }
     };

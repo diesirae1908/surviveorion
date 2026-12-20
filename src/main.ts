@@ -2159,6 +2159,15 @@ function restartAllowed(): boolean {
   return runIsUnranked ? unrankedDailyUnlocked() : !runIsDaily || !dailyLaunchBlocked();
 }
 
+/**
+ * The launch under way may still fly: its past patrol is still its pilot's, and a ranked Daily has an
+ * attempt left. Another tab can spend the last one under the briefing or during the warp.
+ */
+function launchAllowed(): boolean {
+  if (!webArchiveAllowed()) return false;
+  return !pendingDaily || pendingTraining || pendingUnranked || !dailyLaunchBlocked();
+}
+
 /** The warp in progress is a Restart from Pause: the paused world stays untouched until startRun. */
 let warpKeepsPaused = false;
 
@@ -2209,7 +2218,7 @@ function doLaunch(quick = false, request?: number): void {
     briefingOpen = true;
     void briefing.maybeShowBriefing(briefingCtx).then((go) => {
       briefingOpen = false;
-      if (go) doLaunchAfterBriefing(quick);
+      if (go && launchAllowed()) doLaunchAfterBriefing(quick);
       else quitToMenu();
     });
     return;
@@ -3790,7 +3799,7 @@ function frame(now: number): void {
   } else if (state === "launching" && fx?.kind === "warp") {
     fx.t += dt / warpSeconds;
     if (fx.t >= 1) {
-      if (warpKeepsPaused ? restartAllowed() : webArchiveAllowed()) {
+      if (warpKeepsPaused ? restartAllowed() : launchAllowed()) {
         startRun();
         fx = { kind: "flash", t: 0 };
       } else if (warpKeepsPaused) {
@@ -3798,7 +3807,11 @@ function frame(now: number): void {
         state = "paused";
         fx = null;
         ui.showPause();
-      } else quitToMenu(); // a past patrol whose pilot changed, with no flight to keep
+      } else {
+        // a past patrol whose pilot changed, or the last attempt spent elsewhere, with no flight to keep
+        fx = null; // the app's play page keeps its state on the way out: without this it would leave every frame
+        quitToMenu();
+      }
     }
   } else if (fx?.kind === "flash") {
     fx.t += dt / FLASH_SECONDS;

@@ -4,6 +4,16 @@ Newest first. Every substantive change gets a dated entry here (what changed,
 why, commit hash, follow-ups), committed together with the work. See
 `AGENTS.md` -> "Recording your work".
 
+## 2026-12-20 PT: A ranked Daily takes off only if chosen and still left to fly
+
+- Why: Enter or Space on the briefing's focused Back button launched the ranked patrol once the briefing was ready. And when another tab spent the last attempt while the briefing was open or during the takeoff, this page flew a fourth and asked for a run token.
+- What (`src/lobby/briefing.ts`): the same key handler goes back when Back is the button pressed, ready or not. A key held from before still does nothing.
+- What (`src/main.ts`): `launchAllowed()` asks the live attempt count again at Launch on the briefing and at the end of the warp, before the world is replaced. Refused, the lobby comes up with practice as usual, nothing spent or sent. The app's play page leaves once: the warp is cleared first, or it would leave on every frame. Nothing changed in Swift or the bridge.
+- Unchanged: the checks before the warp, Launch by key or pointer, Escape, the ready delay, the day the briefing was seen, the last attempt when it is still there, Gold with and without a cap, First Flight, Training Ground, practice, previews, past patrols, Restart from Pause.
+- Tests: one case in `scripts/test-guest-save.ts`, both layouts: both keys on Back and Launch, the last attempt gone under the briefing, after it and in a plain warp, then practice, the play page and First Flight. It failed on the code before. No earlier expectation changed. Fake replies and simulated pages only, not checked in a browser or on a device. Full `npm test` not run here.
+- Limits: two tabs that take off in the same instant can still both fly, the stored day has no lock. The briefing still moves the focus to Launch when it becomes ready, also from Back. The warp sound of a refused takeoff plays to its end. Nothing says why, there is no copy for it.
+- No new copy, stored shape unchanged. Commit: `git log --grep "only if chosen"`.
+
 ## 2026-12-20 PT: A refused Restart keeps the paused flight
 
 - Why: Restart on a paused Daily ended the flight even when it could not start another. On the last attempt, or in practice after midnight, it went to Base (in the app, it left the play page). If another sign-in or midnight came first, it spent that pilot's attempt, or one of the next day. If another tab spent the last attempt during the warp, it flew a fourth.
