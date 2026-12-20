@@ -4,6 +4,26 @@ Newest first. Every substantive change gets a dated entry here (what changed,
 why, commit hash, follow-ups), committed together with the work. See
 `AGENTS.md` -> "Recording your work".
 
+## 2026-12-20 PT | The lobby share keeps its rank when the profile arrives before the score's reply
+
+Found and reproduced by Sam on 456b178 with `scores.safeRetry` off, as players have it. Simulated. A pilot flies 500 on an ended session and signs in by password on the result. The stored day is an earlier pilot's of the same callsign, and the profile read fails. The score goes out, the profile then loads, and the reply comes last. The result's share had the rank, the stored best and the lobby share had none.
+
+Cause: the result was still named after the earlier pilot's day, so the reply's rank matched no day. The day was right by then: the profile had added the flight to its own pilot's.
+
+- `trySubmit` already compares the reply with the day an early flight was added to, if the result had no name. It now also does so if the result names another account than that day, and that day is the flight's own confirmed account's.
+- It is never the pilot signed in now if that is another one. The checks on where a rank may be written, and the rule that only the latest result counts, are unchanged.
+
+`src/main.ts` only. No server, app, storage format, request, launch rule, switch, scoring or wording change.
+
+This corrects the entry "An early flight's score and rank go only to the pilot who flew it" below. It says that a waiting rank is brought by the profile. That is not always so: when the profile comes last and the day already has a higher best, that best can keep its earlier rank. Not fixed here.
+
+Checks: one new case in `test:result-board`, both layouts, receipts off: the order above on an earlier pilot's equal 500. Fails on the old code (no rank on the stored best). The case with the reply first is kept as it was. The login answer is made up in the test. A higher and a lower earlier best are covered by Sam's diagnostic (`--namerank`, 4/10 before), not by a test in this repo. Expectations that changed: none.
+
+Known limits:
+- Simulated screens. Not looked at in a browser, in the app or on a phone.
+
+Local QA only. Find this commit with `git log -1 --format=%h --grep="Give the rank to the flight's own day when the profile beats the reply"`.
+
 ## 2026-12-20 PT | A second Enter after a refused Restart no longer resumes the flight
 
 Found by Sam in four isolated Chrome checks on 41fa47f. A Restart on Pause can be refused because another attempt was used elsewhere or the patrol reset. Pause was then drawn again with the keyboard on Resume, so a second, separate Enter put the pilot back in flight without a choice.

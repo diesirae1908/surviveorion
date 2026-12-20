@@ -3795,7 +3795,12 @@ function submitRun(finished: FinishedRun): void {
     // The profile can be in while another tab's pilot had the stored day: this flight joins its own day before the reply is applied.
     if (flight.early && flight.early === earlyFlights() && api.joinedAt !== null) pilotDay();
     const early = finished.countsToday && finished === latestDailyResult ? flight.early : undefined;
-    if (early?.day && !finished.dayOwner.owner) {
+    // A redraw can have named an earlier pilot of the same callsign. Only this flight's own confirmed account corrects that.
+    const flownBy = knownPilot(finished.pilot);
+    const guessedWrong =
+      !!early?.day && !!flownBy?.callsign && flownBy.joinedAt !== null &&
+      sameDailyOwner(early.day, pilotOwner(flownBy)) && !sameDailyOwner(early.day, finished.dayOwner);
+    if (early?.day && (!finished.dayOwner.owner || guessedWrong)) {
       // the profile came after the result: compare with the day the flight was added to
       finished.dayOwner = early.day;
       finished.dayBest = early.day.best?.score ?? 0;
