@@ -4,6 +4,31 @@ Newest first. Every substantive change gets a dated entry here (what changed,
 why, commit hash, follow-ups), committed together with the work. See
 `AGENTS.md` -> "Recording your work".
 
+## 2026-12-19 PT | A saved guest score shows which attempt it really was, and what is left to fly
+
+Sam's result-budget probe: a guest signs in on the result as a pilot who already filed scores today. The server and the local count were right after the save, but 20 of 24 cases still showed the old number: best attempt, button and share on the page, and the day sent to the app (14 of 16). After the third score the result still offered a ranked flight. Replies are modeled; nothing says how often it happens.
+
+Cause: the sign-in takes the higher of the two counts, so a guest's one flight disappears into the pilot's one or two. Only the save's reply (`filed`) tells. It raised the count, then the rank write put the guest's number back on the best. The button and the app's copy were made before the reply and never again.
+
+- `renderRankResult` gives the flight its confirmed number first. The stored day, this page's copy, the share and the rank all use it. A higher number already counted here (quits) stays.
+- The best is renumbered only if it is that very flight: same pilot's day, numbers and old attempt (`withKnownDay`). A better earlier best keeps its own.
+- A flight launched while the reply was out comes on top of the server's count, if it was not sent or free. It is otherwise left alone.
+- The result corrects only what flies next (`Ui.refreshGameOverNext`). A ranked button stays the same element, with its focus. After the third score it becomes Fly unranked, or "All patrols complete" with practice off, and takes the focus with it. Both layouts build this part with one function now.
+- The app gets the corrected day once, through the existing export. Not after a change of pilot.
+
+No new text, request, storage, switch, scoring, cap, server, API or Swift change. `scores.safeRetry` stays off.
+
+Checks: `test:result-board` has 25 new cases against the local server and the real launch gates, both layouts. One expectation changed: `test:app-shell` counts the places that export the session, 6 instead of 5. The stand-in DOM gained `replaceWith` and `remove`.
+
+Known limits:
+- Simulated screens, accounts and Swift bridge. Not tried in a browser or on a phone.
+- Until the reply comes the result shows the count known at sign-in, as before. Refused or lost saves correct nothing.
+- `filed` counts stored scores only. For a callsign deleted and made again the same day the server's `used` is higher, and that shows with the next profile.
+- The Gold card on the result is decided when it is drawn, so it does not appear when the correction reaches two attempts.
+- A lobby already on screen when a late reply lands shows the new count at its next repaint. The launch gate uses it at once.
+
+Local QA only. Find this commit with `git log -1 --format=%h --grep="Show the attempt a saved guest score really was"`.
+
 ## 2026-12-19 PT | A guest's score waits for its own sign-in, and a result already left stays left
 
 Sam's shell probes: Fly again pressed while the account of a native sign-in loaded dropped the score it was made for (4 of 6 cases), and a session the app put in its place meanwhile got that score (6 of 12). Its reopen probe: "Sign back in" answered after the result was left painted the result or a login over the next screen (6 of 12). Replies are modeled; nothing says how often it happens, nor that the iPhone can send a second session there.

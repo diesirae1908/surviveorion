@@ -1232,6 +1232,8 @@ interface FinishedRun {
   pilot: RunPilot | null;
   /** Put this result back after PILOT LOGIN replaced it. Display only: records and sends nothing. */
   repaint: () => void;
+  /** Bring what this result offers to fly next up to the pilot's count, in place. Display only. */
+  refreshNext: () => void;
   /** It waits for the account of the sign-in that is to save it: being asked for, or `now` can ask again after a failure. */
   save?: { asking: boolean; now: () => void };
 }
@@ -3077,6 +3079,7 @@ function showGameOverUi(): void {
       ui.showGameOver(resultStats());
       if (challengeResult && ownsChallenge()) ui.hideChallengeResult(true);
     },
+    refreshNext: () => ui.refreshGameOverNext(resultStats()),
   };
   finishedRun = finished;
   if (countsToday) latestDailyResult = finished;
@@ -3359,19 +3362,30 @@ function dropCappedRun(run: FinishedRun, flight: typeof activeFlight): void {
  * Apply a score-submit response to the run it belongs to: today's stored rank, then
  * the rank line + badge celebration if that run's result screen is still up. A rank
  * that lands after a change of pilot stays with the pilot who flew it.
+ *
+ * The reply is also the first to say which attempt this was: a guest who signs in to save it
+ * may have scores from before. `flight` is the launch it came from.
  */
-function renderRankResult(r: SubmitResult, run: FinishedRun): void {
+function renderRankResult(r: SubmitResult, run: FinishedRun, flight: typeof activeFlight): void {
   const onScreen = finishedRun === run;
   const ownRun = pilotStillOn(run);
   const pilot = ownRun ? api.user : knownPilot(run.pilot);
-  if (DAILY_ONLY && run.countsToday && r.filed) {
+  const confirmed = DAILY_ONLY && run.countsToday && !!r.filed;
+  if (confirmed) {
     // the pilot's day can have missed this run: rebuilt since, or not known at launch
     const { owner, ownerSince } = run.dayOwner.owner ? run.dayOwner : pilotOwner(knownPilot(run.pilot));
-    const best = { score: run.score, time: run.time, maxMultiplier: run.maxMultiplier, rank: null, attempt: Math.max(run.attempt, r.filed) };
-    const known: DailyAttempts = { date: run.day, used: r.filed, best, owner, ownerSince };
-    raiseDailyDay(known);
+    const was = run.attempt;
+    run.attempt = Math.max(was, r.filed!); // launches and quits counted here stay counted
+    // without a name yet, the share finds its number with the flight's day (shareCurrent)
+    if (run.share && (owner || run.share.attempt !== null)) run.share.attempt = run.attempt;
+    const best = { score: run.score, time: run.time, maxMultiplier: run.maxMultiplier, rank: null, attempt: run.attempt };
+    const known: DailyAttempts = { date: run.day, used: r.filed!, best, owner, ownerSince };
+    // a flight launched while this reply was out, and not sent itself, comes on top of the server's count
+    known.used += pageFlights.slice(pageFlights.indexOf(flight) + 1).filter((f) =>
+      f.day?.date === run.day && !!owner && sameDailyOwner(f.day, known) && !f.pilot && !(runRefunded && f === activeFlight)).length;
+    raiseDailyDay(known, was);
     if (ownRun && !pageDay && owner) pageDay = { signIn: api.signIn, day: known };
-    else if (owner) keepPageDay(known, (day) => withKnownDay(day, known));
+    else if (owner) keepPageDay(known, (day) => withKnownDay(day, known, was));
   }
   // daily-only site: the submit response carries the rank for the share card. An
   // archive rank belongs to another day's board, so it never reaches today's state.
@@ -3409,6 +3423,10 @@ function renderRankResult(r: SubmitResult, run: FinishedRun): void {
         if (model) ui.hideChallengeResult(ownsChallenge());
       });
     }
+  }
+  if (confirmed && ownRun) {
+    if (onScreen) run.refreshNext();
+    if (isShellHost()) exportNativeSession(); // the last copy Swift got was from before the reply
   }
   if (!onScreen) return;
   ui.setGameOverRank(
@@ -3663,7 +3681,7 @@ function submitRun(finished: FinishedRun): void {
       // saved before anyone's name is known: the rank waits with the flight
       early.best = withDailyResult(early, { ...early.best, score: finished.score, rank: result.dailyRank ?? null }).best;
     }
-    renderRankResult(result, finished);
+    renderRankResult(result, finished, flight);
   };
   const sayCapped = (): void => {
     if (finishedRun === finished) ui.showGameOverSignIn("All ranked attempts used for this patrol. Check the board for your best.", null);

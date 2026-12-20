@@ -87,6 +87,21 @@ class El {
     this.innerHTML = "";
     this.append(...c);
   }
+  replaceWith(...c: El[]): void {
+    const at = this.parent;
+    if (!at) return;
+    at.children.splice(at.children.indexOf(this), 1, ...c);
+    for (const x of c) x.parent = at;
+    this.parent = null;
+    this.blurred();
+  }
+  remove(): void {
+    this.replaceWith();
+  }
+  /** As a browser: an element taken out of the page loses the focus. */
+  private blurred(): void {
+    if (doc.activeElement && [this, ...this.all()].includes(doc.activeElement)) doc.activeElement = null;
+  }
   insertAdjacentElement(): void {}
   setAttribute(): void {}
   getContext(): null {
@@ -2933,8 +2948,8 @@ async function flightOwners(): Promise<void> {
 
   // --- the ranked budget: launches pressed through the real gates, and a score refused for the cap ---
 
-  /** First, who already filed `before` today, on a page where launches go through the real gates. */
-  const budget = async (v2: boolean, before: number[]) => {
+  /** First, who already filed `before` today, on a page where launches go through the real gates. `guest`: not signed in there. */
+  const budget = async (v2: boolean, before: number[], guest = false) => {
     const t = await page(v2, {
       ensureSessionRecording: noop, loadChallengeContext: () => null, sessionStorage: {}, arrivalChallengeCode: null, NATIVE_AUTO: null,
       shouldSkipFirstFlightForChallenge: () => false, shouldStartFirstFlight: () => false, shouldShowControlModal: () => false,
@@ -2944,7 +2959,7 @@ async function flightOwners(): Promise<void> {
       exportNativeSession: noop, applyCreatorAccess: noop, medalThresholdsFor: () => ({ copper: 100, silver: 400, gold: 550 }),
       todayFairness: () => ({ unrankedAfterCap: true, enforceForGold: true }),
       flights: 0, doLaunchAfterBriefing: () => (t.env.flights++, t.call.startRun()), toasts: [] as string[], painted: null, stats: null,
-    }, false, true);
+    }, guest, true);
     const { env, call } = t;
     const result = env.ui.showGameOver.bind(env.ui);
     Object.assign(env.ui, {
@@ -3484,6 +3499,173 @@ async function flightOwners(): Promise<void> {
         assert.ok(button("Retry") && t.env.stats.dailyMedal.tier === "gold" && t.env.stats.showShare, how);
         assert.equal((await t.share()).score, 600, how);
       }
+    });
+
+    // --- the reply to a save is the first to say which attempt it was ---
+
+    /** A guest flies 500 in the app, then signs in from the result as First, who filed `before` elsewhere. The score is out. */
+    const returning = async (before: number[], over: Env = {}) => {
+      const t = await budget(v2, before, true);
+      const { env } = t;
+      const exports: any[] = [];
+      let done = noop;
+      Object.assign(env, {
+        clientFlagsSnapshot: () => ({ result: { resultV2: v2 }, funnel: null }),
+        isShellHost: () => true, exportNativeSession: () => exports.push(record()), community: { showAuth: (f: () => void) => (done = f) }, ...over,
+      });
+      Object.assign(env.ui.cb, { onRestart: () => t.press(), onLaunchUnranked: () => t.press(true) });
+      t.press();
+      await t.finish(500);
+      await tap("Already a pilot? Sign in");
+      await adopt(t.api, t.first.token, score);
+      done();
+      await serve(score);
+      assert.equal(scores().length, 1);
+      const seen = watch(env); // from here on: nothing is drawn, counted or reviewed again
+      exports.length = 0;
+      return { ...t, exports, seen };
+    };
+    /** The one control that flies next, or none. */
+    const next = (): El | undefined => {
+      const found = body.all().filter((e) => e.tag === "button" && e.on.click && /^fly (again|unranked)/i.test(e.text()));
+      assert.ok(found.length <= 1);
+      return found[0];
+    };
+    const left = (n: number): RegExp => new RegExp(`^fly again\\W+${n} (attempts? )?left`, "i");
+
+    for (const before of [[], [260], [260, 420], [260, 700]]) {
+      await test(`number, ${tag}: a guest's 500 saved for a pilot with ${before.join(" and ") || "nothing"} filed is the one the server counted`, async () => {
+        const t = await returning(before);
+        const n = before.length + 1;
+        const best = Math.max(500, ...before);
+        const ranked = next()!;
+        doc.activeElement = ranked;
+        await serve();
+        t.mine(n, best);
+        assert.equal(record().best.attempt, best === 500 ? n : 2, "the best keeps its own number");
+        assert.deepEqual(t.exports, [record()], "the app gets the corrected day, once");
+        assert.equal((await t.share()).attempt, n, "the share is about this flight");
+        assert.deepEqual(filedScores(t), [...before, 500]);
+        assert.deepEqual([t.seen.paints, t.seen.reviews, t.seen.mints], [0, 0, 1]);
+        assert.match(line(), /#\d/);
+        assert.equal(doc.activeElement, next(), "focus stays on what flies next");
+        if (n < 3) {
+          assert.ok(next() === ranked && left(3 - n).test(ranked.text()), ranked.text());
+        } else {
+          assert.match(next()!.text(), /^fly unranked/i);
+          assert.match(body.text(), /All patrols complete/);
+          assert.ok(!body.querySelector(".gameover-space-hint"));
+        }
+        next()!.on.click[0]({});
+        assert.deepEqual([t.env.flights, t.env.runIsUnranked], [2, n === 3]);
+        t.mine(Math.min(n + 1, 3), best);
+      });
+    }
+
+    await test(`number, ${tag}: the third save offers no flight with practice off, and changes nothing for unlimited Gold`, async () => {
+      const off = await returning([260, 420], { todayFairness: () => null });
+      const hadFocus = (doc.activeElement = button(v2 ? "Base" : "Back to base"));
+      await serve();
+      assert.ok(!next() && /All patrols complete/.test(body.text()) && doc.activeElement === hadFocus);
+      off.mine(3, 500);
+      const gold = await returning([260, 420], { unlimitedDailyRuns: () => true, todayFairness: () => null });
+      const ranked = next()!;
+      const says = ranked.text();
+      await serve();
+      assert.ok(next() === ranked && ranked.text() === says && /daily patrol/i.test(says), says);
+      gold.mine(3, 500);
+    });
+
+    for (const then of ["flies", "quits", "dies at once"]) {
+      await test(`number, ${tag}: a reply that lands after the pilot ${then} again corrects the day and leaves the new flight alone`, async () => {
+        const t = await returning([260]);
+        next()!.on.click[0]({});
+        await serve(score);
+        assert.deepEqual([t.env.flights, t.env.state], [2, "playing"]);
+        if (then !== "flies") await tick(5000);
+        if (then === "quits") t.call.quitToMenu();
+        if (then === "dies at once") t.die(5, 10);
+        const flight = t.env.activeFlight;
+        body.innerHTML = "";
+        await serve();
+        const spent = then === "dies at once" ? 2 : 3;
+        t.mine(spent, 500);
+        assert.equal(record().best.attempt, 2);
+        assert.deepEqual(t.exports.at(-1), record());
+        assert.ok(body.children.length === 0 && t.env.activeFlight === flight && !flight.pilot, "nothing painted, nothing sent for it");
+        if (then !== "flies") return;
+        await t.finish(600);
+        assert.match(next()!.text(), /^fly unranked/i);
+        await serve();
+        t.mine(3, 600);
+        assert.equal(record().best.attempt, 3);
+        assert.deepEqual(filedScores(t), [260, 500, 600]);
+      });
+    }
+
+    await test(`number, ${tag}: a better flight since keeps the best, and the older one's late reply keeps its own number`, async () => {
+      const t = await returning([]);
+      next()!.on.click[0]({});
+      await t.finish(600);
+      const [first, second] = scores();
+      const share = t.env.lastRunShare;
+      served.add(first);
+      await relay(server, first);
+      assert.deepEqual([record().used, record().best.score, record().best.attempt, share.attempt], [2, 600, 2, 2]);
+      assert.match(next()!.text(), left(1));
+      await serve();
+      assert.equal(second.body.score, 600);
+      assert.deepEqual([record().used, record().best.attempt, share.attempt], [2, 2, 2]);
+    });
+
+    await test(`number, ${tag}: a reply after the result was left paints nothing, and one after a change of pilot is not theirs`, async () => {
+      const gone = await returning([260]);
+      gone.call.quitToMenu();
+      const lobby = body.text();
+      await serve();
+      assert.ok(body.text() === lobby && gone.env.state === "menu");
+      gone.mine(2, 500);
+      assert.equal(gone.env.lastRunShare.attempt, 2);
+      const t = await returning([260, 420]);
+      await adopt(t.api, t.next.token, score);
+      const [theirs, ranked] = [store.get("orion.dailyAttempts"), next()!];
+      const says = ranked.text();
+      await serve();
+      assert.equal(store.get("orion.dailyAttempts"), theirs);
+      const day = t.call.pilotDay();
+      assert.deepEqual([day.owner, day.used, day.best.score], [t.next.name.toLowerCase(), 1, 300]);
+      assert.ok(next() === ranked && ranked.text() === says && t.exports.length === 0);
+      assert.match(line(), /Saved for the pilot who flew this run/);
+      assert.deepEqual(filedScores(t), [260, 420, 500]);
+    });
+
+    await test(`number, ${tag}: a pilot's quit the server never saw stays counted`, async () => {
+      const t = await budget(v2, []);
+      t.env.clientFlagsSnapshot = () => ({ result: { resultV2: v2 }, funnel: null });
+      t.press();
+      await serve();
+      t.call.quitToMenu();
+      t.press();
+      await t.finish(500);
+      await serve();
+      t.mine(2, 500);
+      assert.deepEqual([record().best.attempt, t.env.lastRunShare.attempt, filedScores(t)], [2, 2, [500]]);
+      assert.match(next()!.text(), left(1));
+    });
+
+    // last: it leaves the server's clock on the next day
+    await test(`number, ${tag}: a reply that lands after midnight corrects the day it was flown, and offers the new one`, async () => {
+      const t = await returning([260, 420]);
+      const r = scores()[0];
+      served.add(r);
+      const answer = await server.call(r.method, r.url, r.body, r.headers.Authorization.slice(7));
+      await tick(RealDate.parse(`${TOMORROW}T08:00:30Z`) - at);
+      r.ok(answer.body, answer.status);
+      await serve();
+      const flown = save.loadDailyDay(TODAY);
+      assert.deepEqual([flown.used, flown.best?.score, flown.best?.attempt], [3, 500, 3]);
+      assert.deepEqual([save.loadDailyAttempts().date, save.loadDailyAttempts().used], [TOMORROW, 0]);
+      assert.match(next()!.text(), left(3));
     });
   }
   await server.stop();
@@ -5126,6 +5308,20 @@ for (const v2 of [false, true]) {
     }
   });
 }
+
+await test("number: only the confirmed flight's own best takes its number, and no count goes down", async () => {
+  const flight = (attempt: number, score = 500) => ({ score, time: 30, maxMultiplier: 1, rank: null, attempt });
+  const known = { date: TODAY, used: 2, best: flight(2) };
+  const day = (used: number, best: any) => ({ date: TODAY, used, best });
+  const after = (d: any, was?: number) => {
+    const next = save.withKnownDay(d, known, was);
+    return [next.used, next.best?.score, next.best?.attempt];
+  };
+  assert.deepEqual(after(day(1, flight(1)), 1), [2, 500, 2]);
+  assert.deepEqual(after(day(3, flight(3)), 1), [3, 500, 3], "a later flight with the same numbers");
+  assert.deepEqual(after(day(3, flight(1, 700)), 1), [3, 700, 1], "a better one");
+  assert.deepEqual(after(day(1, flight(1))), [2, 500, 1], "nothing confirmed, nothing renumbered");
+});
 
 await test("guest reopen: a sign-out pressed while it waits still wins", async () => {
   const t = await signedInApi("Alpha");

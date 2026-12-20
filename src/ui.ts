@@ -267,6 +267,29 @@ export interface GameOverStats {
   medalThresholds?: MedalThresholds;
 }
 
+/** The next flight a result offers, as drawn. */
+interface GameOverNext {
+  parts: HTMLElement[];
+  /** Its button. None when nothing is left to fly today. */
+  button?: HTMLButtonElement;
+  /** Where a ranked button says what is left. Unset for practice. */
+  count?: HTMLElement;
+  /** "Space to fly again", when shown. */
+  hint?: HTMLElement;
+}
+
+const canFlyRankedAgain = (stats: GameOverStats): boolean =>
+  !stats.unranked && (stats.attemptsLeft === undefined || stats.attemptsLeft > 0);
+
+/** What a ranked retry says is left. Retries keep the mode picked at launch, so without a cap it names that run. */
+function rankedAgainLabel(stats: GameOverStats): string {
+  const left = stats.attemptsLeft;
+  if (left !== undefined) return stats.resultV2 ? `${left} ${left === 1 ? "ATTEMPT" : "ATTEMPTS"} LEFT` : `Fly again (${left} left)`;
+  const run = stats.daily ? "Daily Patrol" : stats.gameMode === "ironrain" ? "Iron Rain" : "";
+  if (stats.resultV2) return run.toUpperCase();
+  return run ? `Fly again: ${run}` : "Fly again";
+}
+
 /**
  * Data for the game-over rank slot (see setGameOverRank): one primary rank
  * (Daily Patrol for daily runs, else World), an optional country rank, and
@@ -4199,46 +4222,11 @@ export class Ui {
 
     // NEXT ACTION: the one thing to do next, front and center.
     const capped = stats.attemptsLeft !== undefined;
-    const canRetry = !stats.unranked && (!capped || stats.attemptsLeft! > 0);
+    const canRetry = canFlyRankedAgain(stats);
 
     const actions = this.el("div", "gameover-actions", "");
-    if (stats.unranked && this.cb.onLaunchUnranked) {
-      const retryUnranked = this.button("FLY UNRANKED", true, () => this.cb.onLaunchUnranked?.());
-      retryUnranked.classList.add("gameover-primary");
-      retryUnranked.dataset.action = "fly-unranked";
-      actions.appendChild(retryUnranked);
-      actions.appendChild(
-        this.el("div", "field-hint center", "Practice run · does not affect today's rank"),
-      );
-    } else if (canRetry) {
-      // retries keep the mode picked at launch, so say which run comes next
-      const retryLabel = capped
-        ? `Fly again (${stats.attemptsLeft} left)`
-        : stats.daily
-          ? "Fly again: Daily Patrol"
-          : stats.gameMode === "ironrain"
-            ? "Fly again: Iron Rain"
-            : "Fly again";
-      const retry = this.button(retryLabel, true, () => this.cb.onRestart());
-      retry.classList.add("gameover-primary");
-      actions.appendChild(retry);
-    } else {
-      actions.appendChild(
-        this.el("div", "daily-locked", "All patrols complete."),
-      );
-      actions.appendChild(
-        this.el("div", "daily-locked-sub", `Next patrol at ${dailyResetLabel()}`),
-      );
-      if (stats.canFlyUnranked && this.cb.onLaunchUnranked) {
-        const unranked = this.button("FLY UNRANKED", false, () => this.cb.onLaunchUnranked?.());
-        unranked.classList.add("gameover-primary", "chamfer");
-        unranked.dataset.action = "fly-unranked";
-        actions.appendChild(unranked);
-        actions.appendChild(
-          this.el("div", "field-hint center", "Practice today's patrol · not ranked"),
-        );
-      }
-    }
+    const next = (this.gameOverNext = this.buildGameOverNext(stats));
+    for (const part of next.parts) actions.appendChild(part);
     const challengeBtn = this.challengeBackButton(stats.challenge);
     if (challengeBtn) actions.appendChild(challengeBtn);
     const navRow = this.el("div", "gameover-row", "");
@@ -4257,7 +4245,8 @@ export class Ui {
     }
     actions.appendChild(navRow);
     if (!stats.touchDevice && canRetry) {
-      actions.appendChild(this.el("div", "field-hint center gameover-space-hint", "Space to fly again"));
+      next.hint = this.el("div", "field-hint center gameover-space-hint", "Space to fly again");
+      actions.appendChild(next.hint);
     }
 
     this.appendGameOverClipControls(actions, stats);
@@ -4282,6 +4271,72 @@ export class Ui {
     screen.appendChild(actions);
 
     this.root.appendChild(screen);
+  }
+
+  /** What the result on screen offers to fly next, kept so a confirmed save can correct it in place. */
+  private gameOverNext: GameOverNext | null = null;
+
+  /** The next flight offered by either result layout: ranked, practice, or none left today. */
+  private buildGameOverNext(stats: GameOverStats): GameOverNext {
+    const v2 = !!stats.resultV2;
+    const practice = (primary: boolean): HTMLButtonElement => {
+      const btn = this.button(v2 ? "" : "FLY UNRANKED", primary, () => this.cb.onLaunchUnranked?.());
+      btn.classList.add("gameover-primary");
+      if (!primary) btn.classList.add("chamfer");
+      btn.dataset.action = "fly-unranked";
+      if (v2) btn.innerHTML = `<span>FLY UNRANKED</span><span class="rv-primary-sub">PRACTICE · NOT RANKED</span>`;
+      return btn;
+    };
+    if (stats.unranked && this.cb.onLaunchUnranked) {
+      const button = practice(true);
+      const parts: HTMLElement[] = [button];
+      if (!v2) parts.push(this.el("div", "field-hint center", "Practice run · does not affect today's rank"));
+      return { parts, button };
+    }
+    if (canFlyRankedAgain(stats)) {
+      const label = rankedAgainLabel(stats);
+      const button = this.button(v2 ? "" : label, true, () => this.cb.onRestart());
+      button.classList.add("gameover-primary");
+      let count: HTMLElement = button;
+      if (v2) {
+        button.appendChild(this.el("span", "", "FLY AGAIN"));
+        count = this.el("span", "rv-primary-sub", label);
+        if (label) button.appendChild(count);
+      }
+      return { parts: [button], button, count };
+    }
+    const parts = [
+      this.el("div", "daily-locked", "All patrols complete."),
+      this.el("div", "daily-locked-sub", `Next patrol at ${dailyResetLabel()}`),
+    ];
+    if (!stats.canFlyUnranked || !this.cb.onLaunchUnranked) return { parts };
+    const button = practice(false);
+    parts.push(button);
+    if (!v2) parts.push(this.el("div", "field-hint center", "Practice today's patrol · not ranked"));
+    return { parts, button };
+  }
+
+  /**
+   * The save told how many attempts are really spent: correct the next flight on the result already up, and
+   * nothing else on it. A ranked button that stays ranked is the same button, so a press or focus on it holds.
+   */
+  refreshGameOverNext(stats: GameOverStats): void {
+    const old = this.gameOverNext;
+    if (!old) return;
+    if (old.count && canFlyRankedAgain(stats)) {
+      const label = rankedAgainLabel(stats);
+      if (old.count.textContent !== label) old.count.textContent = label;
+      return;
+    }
+    const next = this.buildGameOverNext(stats);
+    if (!old.count && !next.count && !!old.button === !!next.button) return; // still practice, or still nothing
+    const focused = !!old.button && document.activeElement === old.button;
+    old.parts[0].replaceWith(...next.parts);
+    for (const part of old.parts.slice(1)) part.remove();
+    if (next.count) next.hint = old.hint;
+    else old.hint?.remove(); // Space has no ranked flight left to start
+    this.gameOverNext = next;
+    if (focused) next.button?.focus();
   }
 
   /** Result-screen slide: eased up out of the death veil (ui.result deathMoment). */
@@ -4369,37 +4424,10 @@ export class Ui {
     }
 
     const capped = stats.attemptsLeft !== undefined;
-    const canRetry = !stats.unranked && (!capped || stats.attemptsLeft! > 0);
+    const canRetry = canFlyRankedAgain(stats);
     const actions = this.el("div", "gameover-actions", "");
-    if (stats.unranked && this.cb.onLaunchUnranked) {
-      const retryUnranked = this.button("", true, () => this.cb.onLaunchUnranked?.());
-      retryUnranked.classList.add("gameover-primary");
-      retryUnranked.dataset.action = "fly-unranked";
-      retryUnranked.innerHTML = `<span>FLY UNRANKED</span><span class="rv-primary-sub">PRACTICE · NOT RANKED</span>`;
-      actions.appendChild(retryUnranked);
-    } else if (canRetry) {
-      const sub = capped
-        ? `${stats.attemptsLeft} ${stats.attemptsLeft === 1 ? "ATTEMPT" : "ATTEMPTS"} LEFT`
-        : stats.daily
-          ? "DAILY PATROL"
-          : stats.gameMode === "ironrain"
-            ? "IRON RAIN"
-            : "";
-      const retry = this.button("", true, () => this.cb.onRestart());
-      retry.classList.add("gameover-primary");
-      retry.innerHTML = `<span>FLY AGAIN</span>${sub ? `<span class="rv-primary-sub">${sub}</span>` : ""}`;
-      actions.appendChild(retry);
-    } else {
-      actions.appendChild(this.el("div", "daily-locked", "All patrols complete."));
-      actions.appendChild(this.el("div", "daily-locked-sub", `Next patrol at ${dailyResetLabel()}`));
-      if (stats.canFlyUnranked && this.cb.onLaunchUnranked) {
-        const unranked = this.button("", false, () => this.cb.onLaunchUnranked?.());
-        unranked.classList.add("gameover-primary", "chamfer");
-        unranked.dataset.action = "fly-unranked";
-        unranked.innerHTML = `<span>FLY UNRANKED</span><span class="rv-primary-sub">PRACTICE · NOT RANKED</span>`;
-        actions.appendChild(unranked);
-      }
-    }
+    const next = (this.gameOverNext = this.buildGameOverNext(stats));
+    for (const part of next.parts) actions.appendChild(part);
     // GOLD_CARD_BELOW (resultView.ts): false puts the card right under FLY AGAIN
     if (!GOLD_CARD_BELOW && stats.showGoldPatrolCta) actions.appendChild(this.goldPatrolPitch(stats.fairnessGoldCopy));
     // Place #rank-line (guest callsign save prompt & rank board) ABOVE SHARE so
@@ -4427,7 +4455,8 @@ export class Ui {
     navRow.appendChild(menuBtn);
     actions.appendChild(navRow);
     if (!stats.touchDevice && (canRetry || stats.unranked)) {
-      actions.appendChild(this.el("div", "field-hint center gameover-space-hint", "Space to fly again"));
+      next.hint = this.el("div", "field-hint center gameover-space-hint", "Space to fly again");
+      actions.appendChild(next.hint);
     }
     this.appendGameOverClipControls(actions, stats);
     actions.appendChild(this.gameOverDetailsToggle(stats));

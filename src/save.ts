@@ -522,10 +522,19 @@ export function useDailyAttempt(date = patrolDayString(), by: DailyOwner = {}): 
   return state;
 }
 
-/** Two views of one pilot's day: the higher count and the better best. */
-export function withKnownDay(day: DailyAttempts, known: DailyAttempts): DailyAttempts {
-  const better = !!known.best && known.best.score > (day.best?.score ?? 0);
-  return { ...day, used: Math.max(day.used, known.used), best: better ? known.best : day.best };
+const sameFlight = (a: DailyBestResult | null, b: DailyBestResult | null): boolean =>
+  !!a && !!b && a.score === b.score && a.time === b.time && a.maxMultiplier === b.maxMultiplier;
+
+/**
+ * Two views of one pilot's day: the higher count and the better best. `was`: the number `known.best`'s flight
+ * had here until the server confirmed it. If the day's best is that very flight, it takes the confirmed one.
+ */
+export function withKnownDay(day: DailyAttempts, known: DailyAttempts, was?: number): DailyAttempts {
+  let best = known.best && known.best.score > (day.best?.score ?? 0) ? known.best : day.best;
+  if (best && known.best && best.attempt === was && best.attempt !== known.best.attempt && sameFlight(best, known.best)) {
+    best = { ...best, attempt: known.best.attempt };
+  }
+  return { ...day, used: Math.max(day.used, known.used), best };
 }
 
 const changedHands = (a: DailyAttempts, b: DailyAttempts): boolean => (a.handovers ?? 0) !== (b.handovers ?? 0);
@@ -543,11 +552,11 @@ export function restoreDailyDay(known: DailyAttempts): DailyAttempts {
   return loadDailyDay(known.date);
 }
 
-/** Raise a pilot's stored day to what is certain. Never lowers a count and never touches another pilot's. */
-export function raiseDailyDay(known: DailyAttempts): void {
+/** Raise a pilot's stored day to what is certain. Never lowers a count and never touches another pilot's. `was`: see `withKnownDay`. */
+export function raiseDailyDay(known: DailyAttempts, was?: number): void {
   const state = loadDailyDay(known.date);
   if (!known.owner || !state.owner || !sameDailyOwner(state, known)) return;
-  const next = withKnownDay(state, known);
+  const next = withKnownDay(state, known, was);
   // a nameless attempt put back this way can still be handed back by its flight
   const adopted = Math.min(known.adopted ?? 0, next.used - state.used);
   if (adopted > 0) next.adopted = (state.adopted ?? 0) + adopted;
@@ -648,9 +657,8 @@ type DayBest = DailyBestResult | null;
 
 /** The best of a day without a refused flight. `later`: the same pilot's, the same day. */
 export function dayBestWithout(gone: Landing<DayBest>, later: Landing<DayBest>[]): (now: DayBest) => DayBest {
-  const same = (a: DayBest, b: DayBest): boolean => !!a && !!b && a.score === b.score && a.time === b.time && a.maxMultiplier === b.maxMultiplier;
   // as withDailyResult: the newer of two equal scores is kept
-  return replayWithout(gone, later, same, (a, b) => !b || (!!a && a.score >= b.score));
+  return replayWithout(gone, later, sameFlight, (a, b) => !b || (!!a && a.score >= b.score));
 }
 
 /** One flight's go at the device's all-time records, which are shared by every pilot and tab. */
