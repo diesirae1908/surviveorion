@@ -3088,6 +3088,34 @@ async function flightOwners(): Promise<void> {
       }
     });
 
+    await test(`budget, ${tag}: after a lost profile edit, a sign-out that gets its reply lets the guest fly a Daily, a lost one does not`, async () => {
+      for (const reply of [true, false]) {
+        const t = await budget(v2, []);
+        await t.open("answers");
+        const { api } = t.env;
+        const edit = assert.rejects(api.updateProfile({ country: "FR" }), /can't reach/);
+        await t.lose("offline");
+        await edit;
+        const out = api.logout();
+        assert.deepEqual([api.online, api.holdsSession], [false, false]);
+        const sent = reqs.filter((r) => !served.has(r));
+        assert.deepEqual(sent.map((r) => [r.url.endsWith("/api/auth/logout"), r.headers.Authorization]), [[true, `Bearer ${t.first.token}`]]);
+        if (!reply) {
+          served.add(sent[0]);
+          sent[0].fail();
+        }
+        await serve();
+        await out;
+        t.call.showMenu();
+        await serve();
+        assert.deepEqual([t.env.painted.online, t.env.flights], [reply, 0], "the lobby shows the connection, nothing flies by itself");
+        t.press();
+        await serve();
+        assert.deepEqual([t.env.flights, t.env.state], reply ? [1, "playing"] : [0, "menu"]);
+        if (reply) assert.deepEqual([t.env.runIsDaily, t.env.runIsUnranked], [true, false]);
+      }
+    });
+
     await test(`budget, ${tag}: a profile that never answers stops holding the press, and the next one asks afresh`, async () => {
       const t = await budget(v2, [260]);
       await t.open("waits");

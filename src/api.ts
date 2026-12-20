@@ -341,7 +341,9 @@ export class Api {
         headers,
         body: body === undefined ? undefined : JSON.stringify(body),
       });
-      if (viewer === this.signIn) this.online = true;
+      // Any reply proves the server can be reached, whoever is signed in by now (a sign-out replaces the
+      // sign-in before its own reply). A failure says so only for the current sign-in.
+      this.online = true;
     } catch {
       if (!optional && viewer === this.signIn) this.online = false;
       throw new ApiError("can't reach the community server", 0);

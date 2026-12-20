@@ -4,6 +4,27 @@ Newest first. Every substantive change gets a dated entry here (what changed,
 why, commit hash, follow-ups), committed together with the work. See
 `AGENTS.md` -> "Recording your work".
 
+## 2026-12-20 PT | A sign-out that gets its reply brings the Daily back after a lost connection
+
+Sam's reconnect probe: a profile edit fails offline, the pilot signs out and the connection is back in time for that reply. The lobby still said offline and the guest could not fly the Daily. Simulated; nothing says how often it happens.
+
+Cause: `Api.request` let a reply restore `online` only for the sign-in that sent it. Sign out replaces the sign-in before its own reply.
+
+- Any HTTP reply now sets `online`, whoever is signed in by then, also an error status.
+- Unchanged: only a failure of the current sign-in's own request sets offline, and only the current sign-in can have its session refused. A late reply still changes no account data.
+
+No new request, and no server, app, screen, launch rule, storage, switch, scoring or copy change. `scores.safeRetry` stays off.
+
+Checks: one new case in `test:result-board`, both layouts: after the lost edit and Sign out, the reply gives an online lobby and one ranked Daily; without it the lobby stays offline and nothing starts. It fails on the old code. Expectations that changed: none.
+
+Known limits:
+- Simulated connection and screens. Not tried in a browser or on a phone.
+- The lobby shows it the next time it is drawn. Nothing repaints by itself.
+- If the sign-out is lost too, it takes another request that gets a reply, or a reload.
+- Sign out from the app's own Settings is not covered.
+
+Local QA only. Find this commit with `git log -1 --format=%h --grep="Let any reply show the server is back"`.
+
 ## 2026-12-20 PT | Sign out leaves another tab's newer session on the device
 
 Sam's session probe: another tab signs in, then the earlier tab presses Sign out. The server ended only the earlier session, but the page also wiped the newer one from device storage, so a reload was signed out. Same for a new session of the same pilot. Simulated; nothing says how often it happens.
