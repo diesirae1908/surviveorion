@@ -1178,6 +1178,10 @@ let activeFlight: {
   filedBefore?: number;
   /** `filedBefore` was out of date and has had its one correction. */
   recounted?: boolean;
+  /** Where in `pageFlights` the launches that correction could not have counted begin. Only with `recounted`. */
+  recountedAt?: number;
+  /** Its quit was saved in its day's quits. */
+  quitRecorded?: boolean;
   /** scores.safeRetry: what names the flight to the server, fixed by its first send while on. */
   id?: { runToken?: string; retryKey?: string };
   /** The request in flight, or the one that filed it. */
@@ -2880,6 +2884,8 @@ function noteQuit(): void {
     // storage refused: the pilot still leaves or restarts
     return;
   }
+  // in the day's quits now, on every host: a count since a correction must not take it again
+  if (quit) flight.quitRecorded = true;
   // only for the verified pilot still on the sign-in the flight launched under
   try {
     const pilot = currentPilot();
@@ -3364,7 +3370,7 @@ function flightPilot(flight = activeFlight): RunPilot | null {
   // a score out, saved or maybe saved under a session stays with it, even if that session is refused later
   const sender = knownPilot(flight.pilot) ?? (flight.pending || flight.unsure ? flight.pilot : null);
   // the count asked for under a refused session is nobody's
-  if (flight.pilot && !sender) flight.filedBefore = flight.recounted = undefined;
+  if (flight.pilot && !sender) flight.filedBefore = flight.recounted = flight.recountedAt = undefined;
   flight.pilot = sender;
   return sender ?? flight.launchedBy;
 }
@@ -3434,7 +3440,21 @@ function rankedAttemptsLeft(): number | null {
   // A flight the server proved it had not stored, then counted again, spent its attempt on top of the scores
   // filed before it and the day's quits: the least this pilot has used. Only an ordinary flight sent on this
   // live sign-in by the verified pilot whose day this is. The highest such bound, never a sum.
+  // Plus this pilot's ranked launches on this page since the correction, the one up now too: that count
+  // can't hold them. A saved quit is in the day's quits already. A flight filed before it may be in the count.
   let used = day.used;
+  // launches at or after each position, counted once per read and only if a correction asks
+  let later: number[] | undefined;
+  const laterFrom = (at: number): number => {
+    if (!later) {
+      const counts = (f: (typeof pageFlights)[number]): boolean =>
+        !f.early && !f.preview && !f.refunded && !f.capped && !f.quitRecorded && !!api.signIn && f.launchedBy?.signIn === api.signIn &&
+        !!f.day?.owner && f.day.date === day.date && f.day.owner === day.owner && f.day.ownerSince === day.ownerSince;
+      later = new Array<number>(pageFlights.length + 1).fill(0);
+      for (let i = pageFlights.length - 1; i >= 0; i--) later[i] = later[i + 1] + (counts(pageFlights[i]) ? 1 : 0);
+    }
+    return later[Math.min(at, pageFlights.length)];
+  };
   for (const f of pageFlights) {
     if (!f.recounted || f.early || f.preview || f.refunded || f.capped) continue;
     const filed = f.filedBefore;
@@ -3448,7 +3468,7 @@ function rankedAttemptsLeft(): number | null {
       !!f.day?.owner && f.day.date === day.date && f.day.owner === owner && f.day.ownerSince === since &&
       !!sender && sender.signIn === api.signIn && sender.joinedAt === since && pilotOwner(sender).owner === owner &&
       !!pilot && pilot.signIn === api.signIn && pilotOwner(pilot).owner === owner
-    ) used = Math.max(used, filedAndQuits(day, filed) + 1);
+    ) used = Math.max(used, filedAndQuits(day, filed) + 1 + (f.recountedAt === undefined ? 0 : laterFrom(f.recountedAt)));
   }
   return Math.max(0, rankedDailyCap() - used);
 }
@@ -3832,6 +3852,8 @@ function submitRun(finished: FinishedRun): void {
       if (again) {
         flight.filedBefore = refusal.filed;
         flight.recounted = !asking;
+        // a count-only question proves nothing; otherwise this page's next launch is the first the new count can't hold
+        flight.recountedAt = flight.recounted ? pageFlights.length : undefined;
         // The result still up offers only what the proven count leaves. Its rank line and this resend stay.
         // Only that display is guarded: a refused storage write during a handover or another render error must
         // not lose the corrected score. An old button can stay up (the live budget still decides); a lost score cannot.

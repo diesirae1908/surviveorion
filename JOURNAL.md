@@ -4,6 +4,20 @@ Newest first. Every substantive change gets a dated entry here (what changed,
 why, commit hash, follow-ups), committed together with the work. See
 `AGENTS.md` -> "Recording your work".
 
+## 2026-12-20 PT | A corrected count also holds the ranked launches flown after it
+
+Plan by Sam (`qa-flylater.md`, amended after an independent review, and `qa-flylater-builder.md`). Baseline on f0cecd9 (PM diagnostic): another device filed 310, this page flew 500 knowing of no filing, got 409 DAILY_COUNT_CHANGED (filed 1, unfiled) and the corrected resend was lost. The third ranked flight filed 375, but the page still showed one left and flew a fourth (400): four ranked flights, three filed scores. The floor from 98f2122 counted the corrected flight and the filings before it, never the launches after it.
+
+- `send`, again branch: at a proven correction (not a count-only question) the flight keeps `recountedAt`, the `pageFlights` length then, set before the button refresh. `recounted` stays a boolean. The refresh guard and the resend order are unchanged. `flightPilot` clears `recountedAt` with `recounted` when it drops a refused sender.
+- `noteQuit`: marks the flight `quitRecorded` only when `recordDailyQuit` returns the saved day, before the optional app shell message, on every host. Storage and bridge failure paths unchanged.
+- `rankedAttemptsLeft`: same eligibility for the corrected flight. Its bound is now filed and quits + 1 + this pilot's ranked launches at or after `recountedAt` (the active one too): same named day, owner and creation time, launched on the live sign-in, not early, preview, refunded, capped or a saved quit. Highest bound across corrections, never a sum. No `recountedAt`: the previous bound. The suffix count is built once per read and only when a correction needs it. No storage read, persistent field, request or switch.
+
+Test (`test:result-board`, 700 to 702), both layouts, receipts off: remote 310, 500 answered with the 409, the corrected request lost, Retry still offered, the third ranked flight files 375, practice offered with none left, a fourth ranked press is refused by the real gate and only 310 and 375 are filed. Red on the untouched f0cecd9 runtime: 700/702, only the two new cases failed ("the unfiled 500 still spent its attempt", 1 left). Green 702/702. No other test or fixture changed.
+
+Checks before commit: TypeScript, `git diff --check`, `test:result-board` 702/702, `test:archive-isolation` 501, `test:challenge-pilots` 14, `test:challenge-flight`, `test:challenge`, `test:day-owner`, `test:daily-history`, `test:share-card`, `test:app-shell`, `test:app-host`, `test:result-view`, `test:gameover-rank`, `test:first-flight`, `test:lobby-state`, `test:lobby-v3`, `test:native-play`, `test:native-practice` (Swift ran), `test:no-em-dash`, sim-test. PM modes on this commit are reported to Sam.
+
+Limits: the bound is this page's memory only. A press before any answer, other tabs or dates, a reload, a changed sign-in, a count-only request, identical scores, later remote scores this page never saw and quit history lost in a handover stay outside it. All synthetic (loopback score lab, simulated page and network). No browser, app or device claim. Fresh independent review follows. Find this commit with `git log -1 --format=%h --grep="launches flown after"`.
+
 ## 2026-12-20 PT | A failed button refresh no longer stops the corrected score send
 
 Follow-up to 98f2122 below, decision by Sam (`qa-flyagain-gate.md`). Red on clean 98f2122, PM `--flyrefresh` 8/14: in both layouts the quota case (a refused storage write while catching up after a handover), its Retry variant and a synthetic paint fault threw out of `finished.refreshNext()` before the resend, so only the first request (filedBefore 0) went out and Retry sent nothing.
