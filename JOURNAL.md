@@ -4,6 +4,15 @@ Newest first. Every substantive change gets a dated entry here (what changed,
 why, commit hash, follow-ups), committed together with the work. See
 `AGENTS.md` -> "Recording your work".
 
+## 2026-12-20 PT: The briefing holds First Flight until it is answered
+
+- Why: with the lobby briefing on and the plain Skip, the briefing opened over a First Flight that kept flying. The end of the lesson, or hiding the tab, took the briefing off the screen but left it waiting: a touch pilot was stuck, and Enter over Pause launched the ranked patrol and spent an attempt.
+- What (`src/main.ts`): while the briefing is up the First Flight under it stands still, like behind a Flight School message, with no time to catch up afterwards. Pause does nothing over the briefing. Music comes back with the tab, as it does on the lobby.
+- Unchanged: the briefing itself (`src/lobby/briefing.ts`), its Back and Launch, the day it was seen, Pause everywhere else, the quick Skip, the briefing over the lobby or the calendar.
+- Tests: one case in `scripts/test-guest-save.ts`, both layouts. It failed on the code before. No earlier expectation changed. Fake replies and simulated pages only, not checked in a browser or on a device. Full `npm test` not run here.
+- Limits: First Flight stays marked done from the Skip, so Back from the briefing does not bring it back, as before.
+- No new copy, stored shape unchanged. Commit: `git log --grep "briefing holds First Flight"`.
+
 ## 2026-12-20 PT: A launch taken back spends no attempt
 
 - Why: Back during the takeoff of today's patrol from the calendar showed the lobby, then took off anyway and spent an attempt. Resume while a Restart waited for the switch rows lost the flight to that Restart and spent a second one, or went to Base after the last one. A First Flight Skip waiting the same way could launch the ranked patrol over Pause or after Resume, and Restart from that Pause flew the patrol.

@@ -2566,9 +2566,9 @@ function finishTutorial(): void {
 }
 
 function pause(): void {
-  if (state !== "playing") return;
+  if (state !== "playing" || briefingOpen) return; // the briefing already holds First Flight still, see frame()
   state = "paused";
-  if (runIsFirstFlight && !pendingFirstFlight && !briefingOpen) {
+  if (runIsFirstFlight && !pendingFirstFlight) {
     // a Skip still waiting stops there, and Restart flies First Flight again, not the patrol
     launchRequest += 1;
     pendingTraining = true;
@@ -3506,7 +3506,7 @@ document.addEventListener("visibilitychange", () => {
     audio.setThrustLevel(0);
   } else {
     audio.resume();
-    if (state === "menu" || state === "gameover" || state === "paused") {
+    if (state === "menu" || state === "gameover" || state === "paused" || briefingOpen) {
       if (!IS_NATIVE_PLAY) audio.resumeMusic();
     }
   }
@@ -3787,9 +3787,9 @@ function frame(now: number): void {
     if (!gameOverUiShown && fx.t >= deathUiAt()) showGameOverUi();
   }
 
-  if (state === "tutorial" && tutorial?.waiting) {
-    // a lesson message is up: freeze the world (and drop banked time so
-    // dismissing doesn't trigger a burst of catch-up ticks)
+  if ((state === "tutorial" && tutorial?.waiting) || (state === "playing" && briefingOpen)) {
+    // a lesson message is up, or the briefing over First Flight: freeze the world (and
+    // drop banked time so dismissing doesn't trigger a burst of catch-up ticks)
     accumulator = 0;
     audio.setThrustLevel(0);
   } else if (state === "playing" || state === "tutorial") {

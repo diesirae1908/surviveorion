@@ -2977,6 +2977,42 @@ const cases: Record<string, Case> = {
     await page.run(2600);
     check("a Restart left alone spends one", p.hook.state === "playing" && p.hook.world !== world && spent(2), now());
   },
+  async "session: the briefing holds First Flight until it is answered"(s, open) {
+    current(s);
+    const rules = s.rules.bind(s);
+    s.on("/api/config", (c) => {
+      const reply = rules(c);
+      const { flags } = (reply.body as any).features;
+      flags["ui.lobby"] = { kind: "client", versions: [{ id: 1, from: "2026-01-01", hash: "t", enabled: true, params: { tabBar: true, briefing: true, pilotTab: false } }] };
+      flags["ui.funnel"].versions[0].params.skippableFirstFlight = false; // a quick Skip has no briefing
+      return reply;
+    });
+    const storage = new FakeStorage();
+    const p = await open(storage);
+    const { page } = p;
+    for (const key of ["runCount", "firstFlightDone", "briefing.v1"]) storage.removeItem(`orion.${key}`);
+    await p.launch();
+    const lesson = p.hook.world;
+    lesson.time = 24.5; // its end is half a second away
+    page.tap(/^Skip$/);
+    await settle();
+    const briefing = page.$(".briefing");
+    const { time } = lesson;
+    const now = () => [p.hook.state, lesson.time, p.flights, p.day.used, !!page.button(/^Resume$/)];
+    const held = () => !!briefing && page.$(".briefing") === briefing && p.hook.world === lesson && lesson.time === time && !page.button(/^Resume$/) && !p.flights && !p.day.used;
+    await page.run(4500);
+    check("reading costs no lesson time", held(), now());
+    for (const hidden of [true, false]) {
+      page.document.hidden = hidden;
+      page.document.dispatchEvent(new page.window.Event("visibilitychange"));
+      await page.run(200);
+    }
+    check("the same briefing after the tab was hidden", held(), now());
+    page.key("Enter");
+    page.key("Enter");
+    await page.run(3000);
+    check("one launch, one attempt", p.hook.state === "playing" && p.hook.world !== lesson && p.flights === 1 && p.day.used === 1 && read(storage, "briefing.v1") === DAY, now());
+  },
   async "session: a checkout reply stays with its own paywall and pilot"(s, open) {
     current(s);
     const checkout = "/api/billing/checkout";
