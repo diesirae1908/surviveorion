@@ -15,7 +15,7 @@ why, commit hash, follow-ups), committed together with the work. See
 - Unchanged: Restart with an attempt left, practice, Gold with and without a cap, Training Ground, previews, past patrols, Fly again from a result, the lobby and calendar launches, Resume and Main menu over a waiting Restart.
 - Tests: one case in `scripts/test-guest-save.ts`, both layouts: ranked and practice, with the last attempt, the pilot or the day gone before the press or during the warp. It failed on the code before. No earlier expectation changed. Fake replies and simulated pages only, not checked in a browser or on a device. Full `npm test` not run here.
 - Limits: no style was added, and the plain button style has none for disabled, so a disabled Restart should look like an enabled one that does not answer. Nothing says why it is off, there is no copy for it. Pause open while the day or the last attempt goes keeps Restart enabled until it is pressed. The warp sound of a refused Restart plays to its end.
-- No new copy, stored shape unchanged. Commit: `git log --grep "refused Restart keeps"`.
+- No new copy, stored shape unchanged. Commits: `git log --grep "refused Restart keeps"`. The second one only puts back the line that spends an attempt as `scripts/test-first-flight.ts` reads it.
 
 ## 2026-12-20 PT: The briefing holds First Flight until it is answered
 

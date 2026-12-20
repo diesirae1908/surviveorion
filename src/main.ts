@@ -2396,8 +2396,8 @@ function startRun(): void {
   runGameMode = runIsDaily || runIsTraining ? "classic" : pendingGameMode;
   // an attempt is spent the moment a ranked daily run starts (quitting mid-run
   // counts); preview and unranked practice runs never spend attempts
+  if (DAILY_ONLY && runIsDaily && !PREVIEW_ACTIVE && !isArchiveRun() && !runIsUnranked) useDailyAttempt();
   runLiveDay = DAILY_ONLY && runIsDaily && !PREVIEW_ACTIVE && !isArchiveRun() ? patrolDateStr() : null;
-  if (runLiveDay !== null && !runIsUnranked) useDailyAttempt();
   runSpend = takeDailySpend(api.hasSession ? api.session : null);
   runRefunded = false;
   activeRunToken = null;
