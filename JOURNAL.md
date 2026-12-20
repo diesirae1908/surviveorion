@@ -4,6 +4,27 @@ Newest first. Every substantive change gets a dated entry here (what changed,
 why, commit hash, follow-ups), committed together with the work. See
 `AGENTS.md` -> "Recording your work".
 
+## 2026-12-20 PT | A confirmed best that comes back after a refused flight keeps its own attempt number
+
+Independent review, reproduced by Sam: a pilot with 260 and 420 filed has a 500 accepted as attempt three, but its reply lands while a local 600 is the day's best. The server then refuses the 600 for the cap. The 500 came back, on the device and in the app's copy, as attempt two. Simulated; nothing says how often it happens.
+
+Cause: the confirmed number went to the day's best only, and the 600 was in that place. What a flight found as the best when it ended, used to undo it after a refusal, kept the old number.
+
+- The confirmed number now also goes to the flight's own entry, and to what the same pilot's later flights of that day found. Same match as for the day's best (`withKnownDay`): same numbers and the number it had until then.
+- If a later flight had found a lower best than the confirmed one, the confirmed one takes its place there too.
+- Unchanged: another pilot's flights, an equal score from another flight, other days, and a better best.
+
+No server, app, storage, request, launch rule, switch, scoring or copy change. `scores.safeRetry` stays off.
+
+Checks: two new cases in `test:result-board`, both layouts. The refused flight is better, longer with the same score, or an earlier better one: all three fail on the old code. Another pilot's flight with the same numbers keeps its own: passes on both. Expectations that changed: none.
+
+Known limits:
+- Simulated connection and screens. Not tried in a browser or on a phone.
+- A reply that lands before the pilot's profile is known corrects nothing here, as before.
+- In page memory only: after a reload there is nothing left to undo.
+
+Local QA only. Find this commit with `git log -1 --format=%h --grep="Bring a confirmed best back under its own attempt number"`.
+
 ## 2026-12-20 PT | A free loss stays free when an earlier score's reply lands after the next launch
 
 Independent review, reproduced by Sam: a guest's 500 is saved but its reply is held, the connection drops, the second flight is a free loss and the pilot launches again. The late reply then said three attempts used instead of two, on the device and in the app's copy, and the next save left only practice. Simulated; nothing says how often it happens.

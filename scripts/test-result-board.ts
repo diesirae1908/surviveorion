@@ -2971,12 +2971,12 @@ async function flightOwners(): Promise<void> {
       },
       showGameOver: (stats: any) => ((env.stats = stats), result(stats)),
     });
-    const elsewhere = async (points: number): Promise<void> => {
+    const elsewhere = async (points: number, token = t.first.token): Promise<void> => {
       await tick(61_000);
       await post("/api/scores", {
         score: points, timeSurvived: 30, kills: 0, maxMultiplier: 1, mode: "desktop", gameMode: "classic", platform: "desktop",
         daily: true, dailyDate: TODAY, liveLaunch: true, fairnessAware: true,
-      }, t.first.token);
+      }, token);
     };
     for (const points of before) await elsewhere(points);
     await tick(61_000);
@@ -2999,9 +2999,9 @@ async function flightOwners(): Promise<void> {
     };
     const press = (practice = false): void => call.beginLaunch(true, "classic", false, practice);
     /** Dies with `points`. The score request and any profile request stay out. */
-    const finish = async (points: number): Promise<void> => {
-      await tick(30_000);
-      t.die(30, points);
+    const finish = async (points: number, seconds = 30): Promise<void> => {
+      await tick(seconds * 1000);
+      t.die(seconds, points);
       call.showGameOverUi();
       await serve((r) => score(r) || profile(r));
     };
@@ -3636,9 +3636,9 @@ async function flightOwners(): Promise<void> {
       served.add(r);
       const answer = await server.call(r.method, r.url, r.body, r.headers.Authorization.slice(7));
       assert.equal(answer.status, 200);
-      return async (): Promise<void> => {
+      return async (out?: (r: Req) => boolean): Promise<void> => {
         r.ok(answer.body, answer.status);
-        await serve();
+        await serve(out);
       };
     };
 
@@ -3679,6 +3679,56 @@ async function flightOwners(): Promise<void> {
         assert.match(next()!.text(), used === 2 ? left(1) : /^fly unranked/i);
       });
     }
+
+    for (const how of ["a better flight", "a longer one with the same score", "an earlier better one"]) {
+      await test(`number, ${tag}: when ${how} is refused for the cap, the confirmed best comes back as the attempt it was`, async () => {
+        const earlier = how === "an earlier better one";
+        const t = await returning(earlier ? [260] : [260, 420]);
+        const first = scores()[0];
+        const reply = earlier ? null : await hold(first);
+        served.add(first);
+        next()!.on.click[0]({});
+        await serve();
+        const points = earlier ? 450 : how === "a better flight" ? 600 : 500;
+        await t.finish(points, points === 500 ? 40 : 30);
+        const last = t.env.activeFlight;
+        if (reply) {
+          await reply(score);
+          t.mine(3, points);
+          assert.equal(record().best.attempt, 3, "the newer flight keeps its own");
+        } else {
+          await t.elsewhere(420); // so 450 is the third, here still counted as the second
+          await serve();
+          t.mine(3, 500);
+          await relay(server, first);
+        }
+        await serve();
+        const best = earlier ? 450 : 500;
+        assert.equal(!!last.capped, !earlier);
+        assert.deepEqual(filedScores(t), [260, 420, best]);
+        t.mine(3, best);
+        assert.deepEqual([record().best.attempt, record().best.time], [3, 30]);
+        assert.deepEqual([t.exports.at(-1), t.call.pilotDay().best.attempt], [record(), 3]);
+        assert.match(next()!.text(), /^fly unranked/i);
+      });
+    }
+
+    await test(`number, ${tag}: another pilot's flight with the same numbers keeps its own when the late reply lands`, async () => {
+      const t = await returning([260, 420]);
+      const reply = await hold(scores()[0]);
+      await adopt(t.api, t.next.token);
+      t.press();
+      await t.finish(500);
+      await serve();
+      t.press();
+      await t.finish(600);
+      await t.elsewhere(310, t.next.token);
+      await reply(score); // First's 500 was their third, Next's is their second
+      await serve();
+      assert.deepEqual(runs(t.next.name).map(([n]) => n), [300, 500, 310]);
+      assert.deepEqual([today(), record().best.attempt], [[t.next.name.toLowerCase(), 3, 500], 2]);
+      assert.deepEqual(filedScores(t), [260, 420, 500]);
+    });
 
     await test(`number, ${tag}: a better flight since keeps the best, and the older one's late reply keeps its own number`, async () => {
       const t = await returning([]);

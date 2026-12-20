@@ -3459,9 +3459,15 @@ function renderRankResult(r: SubmitResult, run: FinishedRun, flight: typeof acti
     if (run.share && (owner || run.share.attempt !== null)) run.share.attempt = run.attempt;
     const best = { score: run.score, time: run.time, maxMultiplier: run.maxMultiplier, rank: null, attempt: run.attempt };
     const known: DailyAttempts = { date: run.day, used: r.filed!, best, owner, ownerSince };
+    const since = pageFlights.slice(pageFlights.indexOf(flight) + 1).filter((f) =>
+      f.day?.date === run.day && !!owner && sameDailyOwner(f.day, known));
     // a flight launched while this reply was out, and not sent itself, comes on top of the server's count
-    known.used += pageFlights.slice(pageFlights.indexOf(flight) + 1).filter((f) =>
-      f.day?.date === run.day && !!owner && sameDailyOwner(f.day, known) && !f.pilot && !f.refunded).length;
+    known.used += since.filter((f) => !f.pilot && !f.refunded).length;
+    // a refusal can still put this run back as the best (dropCappedRun): under its confirmed number
+    if (owner && flight.dayBest?.own) flight.dayBest.own = { ...flight.dayBest.own, attempt: run.attempt };
+    for (const { dayBest } of since) {
+      if (dayBest) dayBest.before = withKnownDay({ ...known, best: dayBest.before }, known, was).best;
+    }
     raiseDailyDay(known, was);
     if (ownRun && !pageDay && owner) pageDay = { signIn: api.signIn, day: known };
     else if (owner) keepPageDay(known, (day) => withKnownDay(day, known, was));
