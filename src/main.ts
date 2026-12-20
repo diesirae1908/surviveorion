@@ -3833,7 +3833,15 @@ function submitRun(finished: FinishedRun): void {
         flight.filedBefore = refusal.filed;
         flight.recounted = !asking;
         // The result still up offers only what the proven count leaves. Its rank line and this resend stay.
-        if (flight.recounted && state === "gameover" && finishedRun === finished) finished.refreshNext();
+        // Only that display is guarded: a refused storage write during a handover or another render error must
+        // not lose the corrected score. An old button can stay up (the live budget still decides); a lost score cannot.
+        if (flight.recounted && state === "gameover" && finishedRun === finished) {
+          try {
+            finished.refreshNext();
+          } catch {
+            // keep the previous next action on screen
+          }
+        }
         if (session === api.signIn) return send();
       }
       // the place is taken, or no later answer could tell whether the lost one was saved

@@ -4,6 +4,17 @@ Newest first. Every substantive change gets a dated entry here (what changed,
 why, commit hash, follow-ups), committed together with the work. See
 `AGENTS.md` -> "Recording your work".
 
+## 2026-12-20 PT | A failed button refresh no longer stops the corrected score send
+
+Follow-up to 98f2122 below, decision by Sam (`qa-flyagain-gate.md`). Red on clean 98f2122, PM `--flyrefresh` 8/14: in both layouts the quota case (a refused storage write while catching up after a handover), its Retry variant and a synthetic paint fault threw out of `finished.refreshNext()` before the resend, so only the first request (filedBefore 0) went out and Retry sent nothing.
+
+- `send`, again branch only: same predicate, the one `finished.refreshNext()` call is in a `try/catch` that keeps the old next action. The sign-in check and the resend stay after it and outside the catch. A stale button is tolerable (the live budget still decides); a lost score is not.
+- Not changed: request error handling, the ordinary reply, retries, storage, gates, other render paths, tests, switches (`scores.safeRetry` stays off).
+
+Checks before commit: TypeScript, `git diff --check`, `test:result-board` 700/700, `test:archive-isolation` 501, `test:challenge-pilots` 14, `test:challenge-flight`, `test:challenge`, `test:day-owner`, `test:daily-history`, `test:share-card`, `test:app-shell`, `test:app-host`, `test:result-view`, `test:gameover-rank`, `test:first-flight`, `test:lobby-state`, `test:lobby-v3`, `test:native-play`, `test:native-practice` (Swift ran), `test:no-em-dash`, sim-test. PM modes run by the builder on this commit are in the PM report.
+
+Limits: after a failed refresh the result can show a stale next action until the next render. A storage write that keeps failing outside this call is not handled here. Fault and timing are simulated (PM score lab); no browser, app, device or player test. Not a release claim.
+
 ## 2026-12-20 PT | Fly Again obeys a corrected score count while the resend is pending
 
 Plan by Sam (`qa-flyagain.md`, amended after an independent review). Baseline on fff9b02 (PM diagnostic): a pilot quit once, another device filed 310, this page flew 500 knowing of no filing. The save got 409 DAILY_COUNT_CHANGED (filed 1, unfiled) and went out again with the corrected count. Until that resend answered, Fly Again still said one left and took off a fourth ranked flight (`--flyagain` 12/30, `--refundguard` 4/18).
