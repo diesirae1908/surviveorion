@@ -52,7 +52,7 @@ const LIFTED = [
   "datedBoard", "rivalsOn", "readCombinedDaily", "comparesWithToday", "refreshResultBoard",
   "knownPilot", "pilotOwner", "fitsPilot", "holdsDay", "pilotDay", "rankedAttemptsLeft", "flightDay", "keepPageDay", "earlyFlights", "catchUpDays",
   "budgetUnchecked", "holdLaunch", "launchWithFlags", "checkBudget", "clearedToLaunch", "refreshLobby", "dropCappedRun",
-  "doLaunch", "doLaunchAfterBriefing",
+  "doLaunch", "doLaunchAfterBriefing", "scoreGoesFirst",
 ];
 /** The frame that ends the launch warp, as one function. */
 const warpEnd = main.code.match(/else if \((state === "launching" && fx\?\.kind === "warp")\) (\{[\s\S]*?^\t\})/m);

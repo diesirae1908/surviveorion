@@ -263,6 +263,8 @@ export class Api {
   choice: object = {};
   /** The last choice sent from a login form, until its reply and its profile have come. */
   private entering: object | null = null;
+  /** The sign-in whose token the server last refused: it is over, so the app clearing it is nobody's choice. */
+  private rejected: SignIn | null = null;
   googleClientId = "";
   /** Incoming friend requests awaiting an answer (menu badge). */
   pendingFriends = 0;
@@ -349,7 +351,10 @@ export class Api {
       if (whole && res.ok) throw new ApiError("the reply was cut off", 0);
       return {};
     });
-    if (res.status === 401 && this.token && viewer === this.signIn) this.onSessionRejected?.();
+    if (res.status === 401 && this.token && viewer === this.signIn) {
+      this.rejected = viewer;
+      this.onSessionRejected?.();
+    }
     if (!res.ok) {
       throw new ApiError(
         data.error ?? `request failed (${res.status})`,
@@ -645,7 +650,9 @@ export class Api {
       country,
       guestSecret: localStorage.getItem(GUEST_SECRET_KEY) ?? undefined,
     });
-    if (viewer !== this.signIn) {
+    // a reopen replaces a session that was refused: the app ending that one meanwhile changes no pilot
+    const ended = mode === "reopen" && choice === this.choice && !this.token;
+    if (viewer !== this.signIn && !ended) {
       if (mode === "repair" && r.existing && r.guestSecret && !viewer.deleted && !localStorage.getItem(GUEST_SECRET_KEY)) {
         localStorage.setItem(GUEST_SECRET_KEY, r.guestSecret);
       }
@@ -760,7 +767,8 @@ export class Api {
   async adoptStoredSession(): Promise<void> {
     const stored = localStorage.getItem(TOKEN_KEY);
     if (!stored) {
-      if (this.token || this.user) this.choice = {}; // Settings closed by a guest ends nothing
+      // Settings closed by a guest ends nothing, and a refused session had ended already
+      if ((this.token || this.user) && this.rejected !== this.signIn) this.choice = {};
       this.clearLocalSession();
       return;
     }

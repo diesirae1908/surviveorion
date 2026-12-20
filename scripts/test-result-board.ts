@@ -183,7 +183,7 @@ const { patrolDateStr } = await import("../src/patrolDate");
 const { dailyNumber } = await import("../src/share");
 const { safeRetryOn, setRemoteFeatures, shouldRecordLocalBest, shouldSubmit } = await import("../src/flags");
 const { sanitizeCallsignForDisplay } = await import("../src/nickname");
-const { Api, ApiError, COUNT_UNKNOWN } = await import("../src/api");
+const { Api, ApiError, COUNT_UNKNOWN, sameSignIn } = await import("../src/api");
 const { Ui, deriveGameOverRank } = await import("../src/ui");
 const { lobbyPhase } = await import("../src/lobbyState");
 const { CommunityUi } = await import("../src/community");
@@ -200,6 +200,7 @@ const LIFTED = [
   "startRun", "dailySeed", "onGameOver", "shareCurrent", "dailyLobbyInfo",
   "knownPilot", "pilotOwner", "fitsPilot", "holdsDay", "pilotDay", "rankedAttemptsLeft", "flightDay", "keepPageDay", "earlyFlights", "catchUpDays",
   "budgetUnchecked", "holdLaunch", "checkBudget", "refreshLobby", "dropCappedRun",
+  "scoreGoesFirst", "answerReplaced", "settleNativeAuth",
 ];
 /** The launch path and its gates. Only the cases that press the lobby's buttons lift them; the others keep stand-ins. */
 const GATES = ["beginLaunch", "clearedToLaunch", "doLaunch", "dailyLaunchBlocked", "unrankedDailyUnlocked", "quitToMenu", "showMenu"];
@@ -212,7 +213,10 @@ const lift = (names: string[]): string => names.map((name) => {
 const noop = (): void => {};
 type Env = Record<string, any>;
 
-function boot(over: Env = {}, v2 = false, gates = false): { env: Env; call: Record<string, (...a: any[]) => any> } {
+type Calls = Record<string, (...a: any[]) => any>;
+
+/** `also`: the same functions with more of main.ts over the same state. */
+function boot(over: Env = {}, v2 = false, gates = false): { env: Env; call: Calls; also: (names: string[]) => Calls } {
   body.innerHTML = "";
   reqs = [];
   store.clear();
@@ -220,8 +224,8 @@ function boot(over: Env = {}, v2 = false, gates = false): { env: Env; call: Reco
   const ui: any = Object.create(Ui.prototype);
   Object.assign(ui, { root: body, cb: {}, pauseBtn: new El("button"), clear: () => (body.innerHTML = "") });
   const env: Env = {
-    ...save, ...medals, ...goal, patrolDateStr, dailyNumber, shouldSubmit, deriveGameOverRank, sanitizeCallsignForDisplay, ApiError, COUNT_UNKNOWN,
-    ui, api: new Api(),
+    ...save, ...medals, ...goal, patrolDateStr, dailyNumber, shouldSubmit, deriveGameOverRank, sanitizeCallsignForDisplay, ApiError, COUNT_UNKNOWN, sameSignIn,
+    ui, api: new Api(), pendingNativeAuth: null, shellSignedOutPosted: false,
     DAILY_ONLY: true, IS_NATIVE_PLAY: false, NATIVE_ARCHIVE: false, NATIVE_PATROL_DATE: null, webArchiveDate: null,
     PREVIEW_ACTIVE: false, PREVIEW_REHEARSAL_DATE: null, PREVIEW_FLAGS: {},
     state: "gameover", gameOverUiShown: false, finishedRun: null, latestDailyResult: null, lastRunShare: null,
@@ -261,9 +265,11 @@ function boot(over: Env = {}, v2 = false, gates = false): { env: Env; call: Reco
       return t[k];
     },
   });
-  const names = gates ? [...LIFTED, ...GATES] : LIFTED;
-  const call = new Function("scope", `with (scope) { ${lift(names)}\nreturn { ${names.join(", ")} }; }`)(scope);
-  return { env, call };
+  const also = (more: string[]): Calls => {
+    const names = [...LIFTED, ...more];
+    return new Function("scope", `with (scope) { ${lift(names)}\nreturn { ${names.join(", ")} }; }`)(scope);
+  };
+  return { env, call: also(gates ? GATES : []), also };
 }
 
 const row = (callsign: string, best: number): any => ({ userId: 1, callsign, country: "", best, runs: 1, bestTime: 1, mode: "desktop" });
@@ -409,7 +415,7 @@ async function shellCalendar() {
     (0, eval)(swiftScript(name, literals));
     await flush();
   };
-  return { env, call, posts, painted, send, api: env.api };
+  return { env, call, also: t.also, posts, painted, send, api: env.api };
 }
 
 await test("shell: a confirmed expiry drops the old pilot's calendar, once", async () => {
@@ -3843,7 +3849,7 @@ function twoChoices(v2 = false) {
     await flush();
     return guests().at(-1)!;
   };
-  return { env, call, ui, api: env.api, changed, popups, choose, answer, profile, error, active, toLogin, saveAs };
+  return { env, call, also: t.also, ui, api: env.api, changed, popups, choose, answer, profile, error, active, toLogin, saveAs };
 }
 
 for (const v2 of [false, true]) {
@@ -4705,6 +4711,432 @@ await test("guest repair: the profile open meanwhile is still the same pilot's",
     await flush();
     assert.deepEqual([t.api.user.callsign, t.ui.isOpen, store.get(SECRET), t.changed], ["Supernova", false, "only", ["Supernova"]]);
   }
+});
+
+// --- a score waiting for its sign-in: Fly again, a session put in its place, and a result already left ---
+
+/** The launch path over a result, up to the warp. `flights` counts the launches that got there. */
+function withLaunch(t: { env: Env; also: (names: string[]) => Calls }, v2: boolean) {
+  const { env } = t;
+  const seen = { flights: 0, toasts: [] as string[] };
+  const launch = t.also(["beginLaunch", "doLaunch", "clearedToLaunch", "dailyLaunchBlocked", "launchWithFlags"]);
+  Object.assign(env, {
+    state: "gameover", clientFlagsSnapshot: () => ({ result: { resultV2: v2 }, funnel: null }),
+    pendingDaily: true, pendingTraining: false, pendingFirstFlight: false, pendingUnranked: false, briefingOpen: false,
+    briefing: { shouldShow: () => false }, buildBriefingContext: noop, refreshPreviewActive: noop, ensureSessionRecording: noop, flagsNeedWait: () => false,
+    doLaunchAfterBriefing: () => (seen.flights++, (env.state = "launching")),
+    showMenu: () => {
+      body.innerHTML = "";
+      body.appendChild(Object.assign(new El(), { className: "daily-lobby" }));
+    },
+    quitToMenu: () => (Object.assign(env, { finishedRun: null, state: "menu" }), env.showMenu()),
+  });
+  Object.assign(env.ui, { toast: (m: string) => seen.toasts.push(m), hideToast: noop });
+  Object.assign(env.ui.cb, { onRestart: () => launch.doLaunch(true), onQuitToMenu: () => env.quitToMenu() });
+  const flyAgain = async (): Promise<void> => {
+    const b = body.all().find((e) => e.on.click && /^fly again/i.test(e.text()));
+    assert.ok(b && !b.disabled, `no Fly again in: ${body.text()}`);
+    b.on.click[0]({});
+    await flush();
+  };
+  return { seen, launch, flyAgain };
+}
+
+/** Native Settings closes with this session. Its account is still loading. */
+async function settingsWith(t: { send: (name: string, ...l: (string | null)[]) => Promise<void> }, token: string | null): Promise<void> {
+  await t.send("pushSession", token, null);
+  g.window.dispatchEvent(new Event("shellSettingsClosed"));
+  await flush();
+}
+
+/** A guest's result in the app, with "Already a pilot? Sign in" pressed. */
+async function shellGuest(v2: boolean) {
+  const t = await shellCalendar();
+  await t.send("pushSession", null, null);
+  Object.assign(t.env, { isShellHost: () => true, exports: 0, exportNativeSession: () => t.env.exports++ });
+  const l = withLaunch(t, v2);
+  t.call.showGameOverUi();
+  const asked = accounts().length;
+  await tap("Already a pilot? Sign in");
+  assert.equal(t.posts.at(-1).type, "openSettings");
+  /** The account requests since, not answered yet. */
+  const done = new Set<Req>(accounts().slice(0, asked));
+  const open = (token?: string): Req[] => accounts().filter((r) => !done.has(r) && (!token || bearer(r) === token));
+  /** Answer them, by default all with their own session's pilot. Null: the connection is lost. */
+  const account = async (me: any, token?: string, last = false): Promise<void> => {
+    const r = last ? open(token).at(-1) : open(token)[0];
+    assert.ok(r, "an account was asked for");
+    done.add(r);
+    if (me) r.ok(me);
+    else r.fail();
+    await flush();
+  };
+  return { ...t, ...l, open, account };
+}
+/** Run `fn` with the 8 s limit of an account check in the test's hands. */
+async function withLimit(fn: (expire: () => Promise<void>) => Promise<void>): Promise<void> {
+  const real = g.setTimeout;
+  const timers: (() => void)[] = [];
+  g.setTimeout = (f: () => void, ms: number) => (ms === 8000 ? timers.push(f) : real(f, ms));
+  try {
+    await fn(async () => {
+      timers.splice(0).forEach((f) => f());
+      await flush();
+    });
+  } finally {
+    g.setTimeout = real;
+  }
+}
+
+for (const v2 of [false, true]) {
+  const tag = v2 ? "result v2" : "old layout";
+
+  await test(`${tag}: Fly again while the sign-in's account loads files the score once and flies nothing; the next press flies`, async () => {
+    for (const late of [false, true]) for (const presses of [1, 3]) {
+      const t = await shellGuest(v2);
+      const used = save.loadDailyAttempts().used;
+      await settingsWith(t, "b");
+      for (let i = 0; i < presses; i++) await t.flyAgain();
+      t.launch.beginLaunch(true, "classic", false, true); // Fly unranked waits too
+      await flush();
+      assert.deepEqual([t.open("b").length, t.seen.flights, scores().length, t.env.launchCheck], [2, 0, 0, null], "one check, however often it is pressed");
+      assert.ok(input() && button("Already a pilot? Sign in"), "the result keeps its controls");
+      await t.account(BRAVO, "b", late);
+      assert.deepEqual(scores().map(bearer), ["b"]);
+      await t.account(BRAVO, "b");
+      assert.deepEqual([scores().length, t.seen.flights, t.env.state], [1, 0, "gameover"], "once, and nothing flies by itself");
+      assert.equal(save.loadDailyAttempts().used, used, "no extra attempt");
+      scores()[0].ok(SAVED);
+      await flush();
+      assert.match(line(), /#3.*Bravo/);
+      await t.flyAgain();
+      assert.deepEqual([t.seen.flights, scores().length], [1, 1]);
+    }
+  });
+
+  await test(`${tag}: once the score is on its way Fly again does not wait for the reply`, async () => {
+    const t = await shellGuest(v2);
+    await settingsWith(t, "b");
+    await t.account(BRAVO);
+    assert.equal(scores().length, 1);
+    await t.flyAgain();
+    assert.equal(t.seen.flights, 1);
+    scores()[0].ok(SAVED);
+    await flush();
+    assert.equal(scores().length, 1);
+  });
+
+  await test(`${tag}: an account that cannot be loaded offers Try again, and Fly again still puts the score first`, async () => {
+    for (const how of ["Try again", "Fly again"]) {
+      const t = await shellGuest(v2);
+      await settingsWith(t, "b");
+      await t.flyAgain();
+      while (t.open().length) await t.account(null);
+      assert.match(line(), /Couldn't check which pilot is signed in/);
+      await t.flyAgain(); // the launch gates ask, and still do not know
+      assert.deepEqual(t.open().length, 1);
+      await t.account(null);
+      assert.deepEqual([t.seen.flights, scores().length], [0, 0]);
+      assert.match(t.seen.toasts.at(-1)!, /^Can't reach patrol command/);
+      if (how === "Try again") await tap(how);
+      else await t.flyAgain();
+      await t.account(BRAVO);
+      assert.deepEqual([scores().map(bearer), t.seen.flights, t.open().length], [["b"], 0, 0], how);
+      scores()[0].ok({}, 500);
+      await flush();
+      assert.ok(button("Retry"), "a failed save keeps its own button");
+      await tap("Retry");
+      assert.deepEqual(scores()[1].body, scores()[0].body, "the same frozen run");
+      await t.flyAgain();
+      assert.equal(t.seen.flights, 1);
+    }
+  });
+
+  await test(`${tag}: a connection that hangs holds nobody: Back works, and the check ends`, async () => {
+    await withLimit(async (expire) => {
+      const t = await shellGuest(v2);
+      await settingsWith(t, "b");
+      await t.flyAgain();
+      await expire();
+      assert.match(line(), /Scoring/);
+      await t.flyAgain();
+      assert.equal(t.seen.flights, 0);
+      await expire();
+      assert.match(line(), /Couldn't check which pilot is signed in/);
+      // a launch that needs no account is not held any more
+      t.env.pendingDaily = false;
+      await t.flyAgain();
+      assert.equal(t.seen.flights, 1);
+      for (const r of t.open()) r.ok(BRAVO);
+      await flush();
+      assert.equal(scores().length, 0, "late answers send nothing under the next flight");
+
+      const left = await shellGuest(v2);
+      await settingsWith(left, "b");
+      await left.flyAgain();
+      left.env.ui.cb.onQuitToMenu();
+      const lobby = body.children[0];
+      for (const r of left.open()) r.ok(BRAVO);
+      await expire();
+      assert.deepEqual([left.env.state, scores().length, left.seen.flights, left.env.api.user.callsign], ["menu", 0, 0, "Bravo"]);
+      assert.ok(left.env.ui.lobbyInFront() && lobby, "the lobby stays, with the new sign-in");
+      left.launch.doLaunch();
+      assert.equal(left.seen.flights, 1, "and flies");
+    });
+  });
+
+  await test(`${tag}: Fly again while a named pilot's sign-in loads files their own score, and nobody else's`, async () => {
+    for (const me of [ALPHA, BRAVO]) {
+      const r = await shellResult(v2);
+      const l = withLaunch(r, v2);
+      await r.refuse();
+      await r.send("expireSession", "a");
+      await tap("Sign back in");
+      await settingsWith(r, "n");
+      await l.flyAgain();
+      for (const q of accounts().filter((q) => bearer(q) === "n")) {
+        q.ok(me);
+        await flush();
+      }
+      assert.equal(l.seen.flights, 0);
+      if (me === ALPHA) assert.deepEqual(scores().map(bearer), ["a", "n"]);
+      else {
+        assert.equal(scores().length, 1);
+        assert.match(line(), /Alpha flew this run and you are signed in as Bravo/);
+        assert.ok(button("Switch pilot"));
+      }
+      await l.flyAgain();
+      assert.equal(l.seen.flights, 1);
+    }
+  });
+
+  await test(`${tag}: a session put in place of the one that was to save the score gets nothing until it is asked for`, async () => {
+    for (const me of [BRAVO, { ...ALPHA, joinedAt: 2 }, ALPHA]) for (const last of [false, true]) for (const pressed of [false, true]) {
+      const t = await shellGuest(v2);
+      await settingsWith(t, "a");
+      if (pressed) await t.flyAgain();
+      await settingsWith(t, "b");
+      for (const token of last ? ["b", "a"] : ["a", "b"]) while (t.open(token).length) await t.account(token === "a" ? ALPHA : me, token);
+      assert.deepEqual([scores().length, t.seen.flights, t.env.pendingNativeAuth], [0, 0, null]);
+      assert.equal(t.env.api.joinedAt, me.joinedAt);
+      await tap("Already a pilot? Sign in");
+      await settingsWith(t, "b");
+      await t.account(me, "b");
+      assert.deepEqual(scores().map(bearer), ["b"], "asked for now");
+    }
+  });
+
+  await test(`${tag}: nor does it while the result asks for the account again, or after that has failed`, async () => {
+    for (const when of ["asking", "failed"]) {
+      const t = await shellGuest(v2);
+      await settingsWith(t, "a");
+      await t.account(null);
+      assert.match(line(), /Scoring/);
+      if (when === "failed") await t.account(null);
+      await settingsWith(t, "b");
+      await t.account(BRAVO, "b");
+      if (when === "failed") await tap("Try again");
+      else await t.account(ALPHA, "a");
+      assert.equal(scores().length, 0, when);
+      assert.match(line(), /Score not saved\. The pilot changed/);
+      await tap("Switch pilot");
+      await settingsWith(t, "b");
+      await t.account(BRAVO, "b");
+      assert.deepEqual(scores().map(bearer), ["b"], when);
+    }
+  });
+
+  await test(`${tag}: the same session sent again still saves once, and so does the same pilot's newer one for their own run`, async () => {
+    const t = await shellGuest(v2);
+    await settingsWith(t, "b");
+    await settingsWith(t, "b");
+    while (t.open().length) await t.account(BRAVO);
+    assert.deepEqual(scores().map(bearer), ["b"]);
+
+    for (const last of [false, true]) {
+      const r = await shellResult(v2);
+      await r.refuse();
+      await r.send("expireSession", "a");
+      await tap("Sign back in");
+      await settingsWith(r, "n");
+      await settingsWith(r, "m");
+      const asked = accounts().slice(-2);
+      for (const q of last ? asked.reverse() : asked) {
+        q.ok(ALPHA);
+        await flush();
+      }
+      for (const q of accounts().filter((q) => bearer(q) === "m")) q.ok(ALPHA);
+      await flush();
+      assert.deepEqual(scores().map(bearer), ["a", "m"], String(last));
+    }
+  });
+
+  await test(`${tag}: a sign-in refused or expired before its account loads leaves a guest who can save or fly`, async () => {
+    for (const how of ["refused", "expired"]) for (const then of ["save", "fly"]) {
+      const t = await shellGuest(v2);
+      await settingsWith(t, "a");
+      const request = t.open()[0];
+      if (how === "expired") await t.send("expireSession", "a");
+      request.ok(how === "refused" ? { error: "not signed in" } : ALPHA, how === "refused" ? 401 : 200);
+      await flush();
+      assert.ok(input() && scores().length === 0, how);
+      if (then === "fly") {
+        await t.flyAgain();
+        assert.equal(t.seen.flights, 1);
+        continue;
+      }
+      input()!.value = "Nova";
+      await tap("Save score");
+      guests().at(-1)!.ok({ token: "g", user: PILOTS.Nova.user, guestSecret: "s" });
+      await flush();
+      accounts().at(-1)!.ok(PILOTS.Nova);
+      await flush();
+      assert.deepEqual(scores().map(bearer), ["g"], how);
+    }
+  });
+
+  await test(`${tag}: Settings closed without signing in leaves Fly again alone, and signing in drops a launch still waiting`, async () => {
+    const t = await shellGuest(v2);
+    await settingsWith(t, null);
+    await t.flyAgain();
+    assert.equal(t.seen.flights, 1);
+
+    const u = await shellCalendar();
+    await u.send("pushSession", null, null);
+    u.env.isShellHost = () => true;
+    u.env.exportNativeSession = noop;
+    const l = withLaunch(u, v2);
+    let rows = noop;
+    Object.assign(u.env, { flagsNeedWait: () => true, flagsReady: () => new Promise<void>((r) => (rows = r)) });
+    u.call.showGameOverUi();
+    await l.flyAgain();
+    await tap("Already a pilot? Sign in");
+    u.env.flagsNeedWait = () => false;
+    rows();
+    await flush();
+    assert.equal(l.seen.flights, 0, "nothing takes off under Settings");
+    await settingsWith(u, "b");
+    accounts().at(-1)!.ok(BRAVO);
+    await flush();
+    assert.deepEqual(scores().map(bearer), ["b"]);
+  });
+
+  await test(`${tag}: a guest reopened after the result was left changes nothing on screen, whatever the answer`, async () => {
+    for (const where of ["lobby", "pilot record", "briefing"]) for (const reply of ["ok", "profile lost", "refused", "offline"])
+      for (const when of ["before", "credentials", "Try again"]) {
+        const name = [where, reply, when].join(", ");
+        const t = twoChoices(v2);
+        const l = withLaunch(t, v2);
+        const nova = t.api.guestSignup("Nova", "CA");
+        reqs.at(-1)!.ok({ token: "old", user: PILOTS.Nova.user, guestSecret: "s" });
+        await flush();
+        accounts().at(-1)!.ok(PILOTS.Nova);
+        await nova;
+        t.call.showGameOverUi();
+        scores()[0].ok({ error: "not signed in" }, 401);
+        await flush();
+        await tap("Sign back in");
+        if (when === "Try again") {
+          guests().at(-1)!.fail();
+          await flush();
+          await tap("Try again");
+        }
+        const reopen = guests().at(-1)!;
+        const leave = (): void => {
+          const held = {};
+          if (where === "lobby") t.env.showMenu();
+          else if (where === "pilot record") t.ui.showPilot("Ace", noop);
+          else {
+            t.env.showMenu();
+            body.appendChild(Object.assign(new El(), { className: "briefing" }));
+            Object.assign(t.env, { briefingOpen: true, launchCheck: held });
+          }
+        };
+        const signsIn = reply === "ok" || reply === "profile lost";
+        if (when !== "credentials") leave();
+        else if (!signsIn) continue;
+        if (signsIn) reopen.ok({ token: "new", user: PILOTS.Nova.user, existing: true });
+        else if (reply === "refused") reopen.ok({ error: "registered" }, 409);
+        else reopen.fail();
+        if (when === "credentials") {
+          await flush();
+          leave();
+        }
+        const [front, held] = [body.children.slice(), t.env.launchCheck];
+        await flush();
+        for (const r of accounts().filter((r) => bearer(r) === "new")) {
+          if (reply === "ok") r.ok(PILOTS.Nova);
+          else r.fail();
+          await flush();
+        }
+        assert.deepEqual(body.children, front, name);
+        assert.ok(t.env.launchCheck === held && t.env.state === "gameover", name);
+        assert.deepEqual([scores().length, l.seen.flights, store.get(HELD)], [1, 0, signsIn ? "new" : "old"], name);
+      }
+  });
+
+  await test(`${tag}: a guest name that now needs a login opens none over a popup, and the button still does`, async () => {
+    const t = twoChoices(v2);
+    const nova = t.api.guestSignup("Nova", "CA");
+    reqs.at(-1)!.ok({ token: "old", user: PILOTS.Nova.user, guestSecret: "s" });
+    await flush();
+    accounts().at(-1)!.ok(PILOTS.Nova);
+    await nova;
+    t.call.showGameOverUi();
+    scores()[0].ok({}, 401);
+    await flush();
+    await tap("Sign back in");
+    const popup = body.appendChild(new El());
+    guests().at(-1)!.ok({ error: "registered" }, 409);
+    await flush();
+    assert.ok(body.children.at(-1) === popup && !t.ui.isOpen);
+    body.children.pop();
+    await tap("Sign back in");
+    guests().at(-1)!.ok({ error: "registered" }, 409);
+    await flush();
+    assert.ok(t.ui.isOpen);
+    await t.answer(await t.choose("password", "Nova"), "Nova");
+    await t.profile("Nova");
+    assert.deepEqual(scores().map(bearer), ["old", "Nova"]);
+    assert.deepEqual(scores()[1].body, scores()[0].body, "the same frozen run, on the same result");
+  });
+
+  await test(`${tag}: the old session's expiry during a reopen does not stop it, a newer sign-in does`, async () => {
+    for (const when of ["before", "credentials", "newer"]) {
+      const { env, send, refuse } = await shellResult(v2, true);
+      store.set(SECRET, "s");
+      await refuse();
+      await tap("Sign back in");
+      const reopen = guests().at(-1)!;
+      if (when === "before") await send("expireSession", "a");
+      if (when === "newer") {
+        await settingsWith({ send }, "b");
+        accounts().at(-1)!.ok(BRAVO);
+        await flush();
+      }
+      reopen.ok({ token: "g", user: ALPHA.user, existing: true });
+      await flush();
+      if (when === "credentials") await send("expireSession", "a");
+      if (when !== "newer") accounts().at(-1)!.ok({ ...ALPHA, guest: true });
+      await flush();
+      assert.deepEqual(scores().map(bearer), when === "newer" ? ["a"] : ["a", "g"], when);
+      assert.deepEqual([env.api.user.callsign, store.get(HELD)], when === "newer" ? ["Bravo", "b"] : ["Alpha", "g"], when);
+      await send("expireSession", "a");
+      assert.equal(store.get(HELD), when === "newer" ? "b" : "g", "a later notice about the old token changes nothing");
+    }
+  });
+}
+
+await test("guest reopen: a sign-out pressed while it waits still wins", async () => {
+  const t = await signedInApi("Alpha");
+  const reopen = t.api.guestSignup("Alpha", "CA", "reopen").catch((e: any) => e.code);
+  const request = reqs.at(-1)!;
+  const out = t.api.logout();
+  reqs.at(-1)!.ok({});
+  await out;
+  request.ok({ token: "g", user: ALPHA.user, existing: true });
+  assert.equal(await reopen, "PILOT_CHANGED");
+  assert.deepEqual(t.held(), [undefined, undefined]);
 });
 
 if (!process.exitCode) console.log("\nAll result-board checks passed.");

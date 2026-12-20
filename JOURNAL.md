@@ -4,6 +4,32 @@ Newest first. Every substantive change gets a dated entry here (what changed,
 why, commit hash, follow-ups), committed together with the work. See
 `AGENTS.md` -> "Recording your work".
 
+## 2026-12-19 PT | A guest's score waits for its own sign-in, and a result already left stays left
+
+Sam's shell probes: Fly again pressed while the account of a native sign-in loaded dropped the score it was made for (4 of 6 cases), and a session the app put in its place meanwhile got that score (6 of 12). Its reopen probe: "Sign back in" answered after the result was left painted the result or a login over the next screen (6 of 12). Replies are modeled; nothing says how often it happens, nor that the iPhone can send a second session there.
+
+- Fly again and Fly unranked, while the result waits for the account that is to save its score, fly nothing and say "Checking your attempts…" (`scoreGoesFirst`). The score is filed once when the account is known, and the next press flies. Nothing launches later by itself. Back works, and keeps the sign-in.
+- Each account check ends after 8 s (`Api.confirmAccount`, also used by the result itself now). Then "Try again" shows, and the launch gates decide again as before. If they find the account, the score still goes first.
+- A guest's score goes only to the session that answered their sign-in. One that replaces it files nothing, whatever its callsign, until the guest asks: "Already a pilot? Sign in", or "Switch pilot" where the result says the pilot changed (that message had no button). A named pilot's run is still checked against its own pilot, so their newer session files it.
+- A sign-in refused before its account loads brings back a working guest form.
+- Signing in from the result drops a launch still waiting, so none takes off under native Settings.
+- A late reopen, refusal, profile or Try again paints only on the result itself, or over the PILOT LOGIN it opened. After another screen it sends and paints nothing, and the session is kept.
+- `api.ts`: the app clearing a session the server had already refused is nobody's choice, so it no longer stops a guest reopen already sent. A sign-out or a newer sign-in still does.
+
+No new text, setting, stored data, tracking, scoring, cap, server or Swift change. `scores.safeRetry` stays off.
+
+Checks: `test:result-board` has 27 new cases over the real result, launch gates, Api, login screens and Swift session scripts. Expectations that changed: none. Four other fixtures lift the new launch check.
+
+Known limits:
+- Simulated screens, replies, clock and accounts. Not tried in a browser or on a phone.
+- On a connection that hangs, Fly again can take two checks (16 s) to reach "Try again". Back works throughout.
+- With no press, a hung sign-in leaves the guest form as it is, with no time limit of its own.
+- Fly again during a guest reopen still launches and leaves that score, as before. If the reopen is accepted during the warp and its profile is not in yet, the launch goes back to the lobby without spending an attempt, as before.
+- A score whose result was left for another screen is not sent, as before.
+- A popup over the result is redrawn away when the guest's sign-in completes, as before.
+
+Local QA only, not committed by the builder. Find the commit with `git log -1 --format=%h -- scripts/test-result-board.ts`.
+
 ## 2026-12-19 PT | An account screen acts only for the pilot it was opened for
 
 Follow-up to the entry below. Sam's forms probe: a late sign-in could replace the pilot behind an open profile, and the old screen then saved, signed out or deleted the new one (14 of 14 cases, also with a reused callsign). Its repeat probe: a second tap on Create pilot was refused as taken and dropped the first (4 of 6). Replies are modeled; nothing says how often it happens.

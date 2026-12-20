@@ -125,6 +125,7 @@ const LIFTED = [
   "beginLaunch", "launchOnTilt", "clearedToLaunch", "doLaunch", "holdLaunch", "checkBudget", "budgetUnchecked", "dailyLaunchBlocked",
   "enableTilt", "failTiltToStick", "setStickMode", "currentPilot", "launchPilot", "knownPilot", "pilotStillOn", "showMenu", "refreshLobby", "playArchiveDay",
   "launchWithFlags", "repaintMenu", "loadChallengeTarget", "bootShellHost", "shellRepaint",
+  "scoreGoesFirst", "answerReplaced", "settleNativeAuth",
 ];
 const js = [...new Set(LIFTED)].map((name) => { // a probe may add a name that is already here
   const fn = main.match(new RegExp(`^(?:async )?function ${name}\\([\\s\\S]*?^}`, "m"));
@@ -206,7 +207,7 @@ function page(o: Opts = {}) {
   const env: Env = {
     ui, api, input, TiltControl, shouldShowControlModal,
     controls: { mode: o.mode ?? "tilt", tiltPromptSeen: true }, saved: [] as string[], saveControlPrefs: (c: any) => env.saved.push(c.mode),
-    state: "menu", launchCheck: null, pendingNativeAuth: null, shellSignedOutPosted: false, applyCreatorAccess: noop, tiltAsk: null, briefingOpen: false, webArchiveDate: null, calendarMonth: null,
+    state: "menu", finishedRun: null, launchCheck: null, pendingNativeAuth: null, shellSignedOutPosted: false, applyCreatorAccess: noop, tiltAsk: null, briefingOpen: false, webArchiveDate: null, calendarMonth: null,
     pendingDaily: false, pendingTraining: false, pendingFirstFlight: false, pendingUnranked: false, pendingGameMode: "classic",
     DAILY_ONLY: true, PREVIEW_ACTIVE: false, PREVIEW_FLAGS: {}, PHONE_LANDING: false, NATIVE_AUTO: null, NATIVE_ARCHIVE: false, IS_NATIVE_PLAY: !!o.native,
     left: 3, rankedAttemptsLeft: () => env.left, unrankedDailyUnlocked: () => env.left === 0, unlimitedDailyRuns: () => false, isArchiveRun: () => !!env.webArchiveDate,

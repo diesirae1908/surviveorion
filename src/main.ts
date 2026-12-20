@@ -4,7 +4,7 @@ import "./styles/pilot.css"; // pilot dossier (lobby v3 PILOT tab)
 import "./styles/lobby.css"; // lobby v3 + tab bar (ui.lobby)
 import "./styles/briefing.css"; // mission briefing (ui.lobby.briefing)
 import "./styles/orders.css"; // orders panel, result block, ladder, board chips (orders)
-import { Api, ApiError, COUNT_UNKNOWN, type BoardMode, type DailyCombinedResponse, type DailyHistoryEntry, type PaywallSource, type PaywallStep, type SignIn, type SubmitResult } from "./api";
+import { Api, ApiError, COUNT_UNKNOWN, sameSignIn, type BoardMode, type DailyCombinedResponse, type DailyHistoryEntry, type PaywallSource, type PaywallStep, type SignIn, type SubmitResult } from "./api";
 import { AudioSystem, PATROL_COMPLETE_TRACK, PATROL_COMPLETE_VOLUME } from "./audio";
 import { badgeInfo } from "./badges";
 import { CommunityUi } from "./community";
@@ -768,6 +768,28 @@ function holdLaunch(): HeldLaunch {
   return held;
 }
 
+/**
+ * Fly again pressed while the result waits for the account that is to save its score: the score goes first
+ * and nothing flies, now or later by itself. The check ends after 8 s at most. Once it has failed, the
+ * launch gates decide again, and only an account they then find known brings the score back first.
+ */
+function scoreGoesFirst(): boolean {
+  const run = finishedRun;
+  if (!run || state !== "gameover" || !api.holdsSession || !document.getElementById("rank-line")) return false;
+  const auth = pendingNativeAuth?.answered && pendingNativeAuth.run === run ? pendingNativeAuth : null;
+  if (!auth && !run.save?.asking) {
+    if (!run.save || api.accountPending) return false;
+    run.save.now();
+    return true;
+  }
+  ui.toast("Checking your attempts…");
+  void api.confirmAccount().then(() => {
+    if (finishedRun === run) ui.hideToast();
+    if (auth && pendingNativeAuth === auth) settleNativeAuth(auth);
+  });
+  return true;
+}
+
 /** Launch once the switch rows are in (1.5 s at most), if that is still what this pilot is waiting for. */
 async function launchWithFlags(quick = false): Promise<void> {
   const check = holdLaunch();
@@ -1210,6 +1232,8 @@ interface FinishedRun {
   pilot: RunPilot | null;
   /** Put this result back after PILOT LOGIN replaced it. Display only: records and sends nothing. */
   repaint: () => void;
+  /** It waits for the account of the sign-in that is to save it: being asked for, or `now` can ask again after a failure. */
+  save?: { asking: boolean; now: () => void };
 }
 /** The run whose result screen is up; null once the pilot leaves it. */
 let finishedRun: FinishedRun | null = null;
@@ -2111,7 +2135,7 @@ function renderPatrolCalendar(): void {
  */
 function beginLaunch(daily: boolean, gameMode: GameMode = "classic", training = false, unranked = false, tapped = true): void {
   ensureSessionRecording();
-  if (state === "launching") return;
+  if (state === "launching" || scoreGoesFirst()) return;
   launchCheck = null; // this press replaces one still being checked
   // before the offline gate: a profile lost to the connection is asked for again here
   if (daily && !training && budgetUnchecked() && !(unranked && unrankedDailyUnlocked())) {
@@ -2259,7 +2283,7 @@ function clearedToLaunch(again: () => void): boolean {
 }
 
 function doLaunch(quick = false): void {
-  if (state === "launching" || briefingOpen) return;
+  if (state === "launching" || briefingOpen || scoreGoesFirst()) return;
   // An expired creator preview must not keep sandboxing the next real run.
   refreshPreviewActive();
   // First launch of a session with stale or no switch rows: give the server a
@@ -3470,6 +3494,22 @@ function submitRun(finished: FinishedRun): void {
     finished.dayBest = local.best?.score ?? 0;
   };
   let pilot = (finished.pilot = flightPilot(flight) ?? currentPilot());
+  /** Who was signed in when this result was drawn: a score that is nobody's yet goes to no later session by itself. */
+  const drawnFor = api.signIn;
+  /** The result is still on screen. What is said here goes into its own line and covers nothing else. */
+  const shown = (): boolean => finishedRun === finished && !!document.getElementById("rank-line");
+  /** Sign in to save this result. In the app it stays up under native Settings, so it is noted as waiting. */
+  const signInToSave = (done: () => void, onBack?: () => void): void => {
+    community.showAuth(done, onBack);
+    if (pendingNativeAuth?.done !== done) return;
+    pendingNativeAuth.run = finished;
+    launchCheck = null; // asked for after that launch, which must not go off under Settings
+  };
+  const signInAsGuest = (): void => signInToSave(showGameOverUi);
+  const pilotChanged = (): void => {
+    if (finishedRun !== finished) return;
+    ui.showGameOverSignIn("Score not saved. The pilot changed during signup.", { label: "Switch pilot", onClick: signInAsGuest });
+  };
   const promptGuest = (): void => {
     if (api.online) void api.logRun(run).catch(() => {}); // analytics only, fire-and-forget
     // past midnight a guest can only be filed with launch proof and the switch on: without
@@ -3481,9 +3521,6 @@ function submitRun(finished: FinishedRun): void {
       return;
     }
     const formSession = api.signIn;
-    const pilotChanged = (): void => {
-      if (finishedRun === finished) ui.showGameOverSignIn("Score not saved. The pilot changed during signup.", null);
-    };
     const guestHandlers = {
       onSave: async (name: string) => {
         if (finished.pilot) return;
@@ -3518,7 +3555,7 @@ function submitRun(finished: FinishedRun): void {
         // the name matched this device's existing guest pilot: scores merge
         if (reusedName && saved && finishedRun === finished && pilotStillOn(finished)) ui.appendGameOverRankNote(`Welcome back, “${name.trim()}”: this run counts for your existing pilot.`);
       },
-      onSignIn: () => community.showAuth(showGameOverUi),
+      onSignIn: signInAsGuest,
       awaitingRank: comparesWithToday(finished),
     };
     ui.showGameOverGuestPrompt(guestHandlers);
@@ -3668,6 +3705,7 @@ function submitRun(finished: FinishedRun): void {
   let reclaiming = false;
   const signBackIn = async (): Promise<void> => {
     if (reclaiming || finishedRun !== finished) return;
+    const front = ui.frontScreen();
     if (pilot?.guest) {
       // a guest has no password: this device's secret reopens the account, as in the save form
       reclaiming = true;
@@ -3688,13 +3726,14 @@ function submitRun(finished: FinishedRun): void {
         if (!(e instanceof ApiError) || e.status !== 409) {
           return askAgain(`${unsaved()} Couldn't reach the leaderboard.`, signBackIn);
         }
-        // 409: the name now needs a real sign-in
+        // 409: the name now needs a real sign-in, but never over a screen opened since
+        if (ui.frontScreen() !== front) return;
       } finally {
         reclaiming = false;
       }
     }
-    community.showAuth(
-      () => void afterSignIn(),
+    signInToSave(
+      () => void afterSignIn(true),
       () => {
         if (finishedRun !== finished) return showMenu();
         finished.repaint();
@@ -3702,13 +3741,31 @@ function submitRun(finished: FinishedRun): void {
       },
     );
   };
-  /** Runs once per completed sign-in: file the frozen run for its own pilot, or say why not. */
-  const afterSignIn = async (): Promise<void> => {
-    if (finishedRun === finished && api.joinedAt === null) await api.refreshAccount();
+  /**
+   * Runs once per completed sign-in: file the frozen run for its own pilot, or say why not. `fromLogin`: PILOT
+   * LOGIN may have taken the screen, and gives it back if it is still up. A result left for another screen stays left.
+   */
+  const afterSignIn = async (fromLogin = false): Promise<void> => {
+    const login = fromLogin ? ui.baseScreen() : null;
+    const now = (): void => void afterSignIn();
+    if (finishedRun === finished && api.accountPending) {
+      finished.save = { asking: true, now };
+      await api.confirmAccount();
+    }
+    finished.save = undefined;
     if (finishedRun !== finished || sent) return;
-    if (!document.getElementById("rank-line")) finished.repaint(); // PILOT LOGIN took the screen
-    if (api.joinedAt === null && api.holdsSession) return askAgain(`${unsaved()} Couldn't check which pilot is signed in.`, afterSignIn);
-    pilot = finished.pilot = flightPilot(flight) ?? knownPilot(pilot) ?? currentPilot();
+    if (!shown()) {
+      if (!login || ui.baseScreen() !== login) return;
+      finished.repaint();
+    }
+    const owner = flightPilot(flight) ?? knownPilot(pilot);
+    // not the pilot the guest signed in as to save it
+    if (!owner && api.holdsSession && !sameSignIn(api.signIn, drawnFor)) return pilotChanged();
+    if (api.accountPending) {
+      finished.save = { asking: false, now };
+      return askAgain(`${unsaved()} Couldn't check which pilot is signed in.`, afterSignIn);
+    }
+    pilot = finished.pilot = owner ?? currentPilot();
     if (!pilot) return promptGuest();
     if (!pilotStillOn(finished)) return askForPilot();
     ui.showGameOverScoring();
@@ -4194,7 +4251,35 @@ const arrivalChallengeCode = parseChallengePath(location.pathname, location.sear
  * A native sign-in the web asked for (showAuth in the shell): run its follow-up once, on the same screen
  * (a repaint by the page itself moves `screen` along). `answered`: signed in, the account is loading.
  */
-let pendingNativeAuth: { done: () => void; state: AppState; screen: Element | null; answered: boolean } | null = null;
+interface NativeAuth {
+  done: () => void;
+  state: AppState;
+  screen: Element | null;
+  answered: boolean;
+  /** The sign-in that answered. */
+  signIn?: SignIn;
+  /** Asked for to save this result. */
+  run?: FinishedRun;
+}
+let pendingNativeAuth: NativeAuth | null = null;
+
+/** A guest's score goes to the session that answered their sign-in, never to one the app put in its place since. */
+function answerReplaced(auth: NativeAuth): boolean {
+  return !!auth.run && !knownPilot(auth.run.pilot) && api.holdsSession && api.signIn !== auth.signIn;
+}
+
+/**
+ * The account of a native sign-in has loaded, or could not be: go on where it was asked for. Settings has
+ * closed by now, so the pilot may have gone to another screen or launched meanwhile.
+ */
+function settleNativeAuth(auth: NativeAuth): void {
+  const here = pendingNativeAuth === auth && auth.state === state && auth.screen === ui.baseScreen();
+  if (pendingNativeAuth === auth) pendingNativeAuth = null;
+  if (!here) return refreshLobby();
+  // a result says itself what is left to do when the session was refused
+  if (shellSignedOutPosted && !auth.run) return shellRepaint();
+  auth.done();
+}
 
 /** Repaint the lobby after a native change (tier, session) when nothing else is on screen. */
 function shellRepaint(): void {
@@ -4236,15 +4321,13 @@ async function bootShellHost(): Promise<void> {
     // a late expiry notice does not answer a sign-in still open; shellSettingsClosed ends that one
     const pending = signedIn && !pendingNativeAuth?.answered ? pendingNativeAuth : null;
     if (pending) pending.answered = true;
-    void api.adoptStoredSession().then(() => {
+    const adopted = api.adoptStoredSession(); // the session changes at once, its account comes later
+    if (pending) pending.signIn = api.signIn;
+    else if (pendingNativeAuth?.answered && answerReplaced(pendingNativeAuth)) pendingNativeAuth = null;
+    void adopted.then(() => {
       applyCreatorAccess(api.clipInbox);
-      if (!pending) return shellRepaint();
-      // Settings has closed by now: the pilot may have gone to another screen or launched meanwhile
-      const here = pendingNativeAuth === pending && pending.state === state && pending.screen === ui.baseScreen();
-      if (pendingNativeAuth === pending) pendingNativeAuth = null;
-      if (!here) refreshLobby();
-      else if (shellSignedOutPosted) shellRepaint();
-      else pending.done();
+      if (pending) settleNativeAuth(pending);
+      else shellRepaint();
     });
   });
   window.addEventListener("shellSettingsClosed", () => {
