@@ -10,13 +10,13 @@ why, commit hash, follow-ups), committed together with the work. See
 - What (`src/main.ts`): the launch remembers what its briefing showed (`briefed`). `briefingOutdated()` compares its patrol date and its mutators, in order, with what would fly now, previews included.
 - What (under the briefing): a change closes it through its own Back (`cancelBriefing()` in `src/lobby/briefing.ts`): one lobby, no key still armed, nothing spent, marked or launched. The next press shows the patrol as it is now. With the same conditions, the same briefing and focus stay.
 - What (after Launch): `launchAllowed()` asks the same at Launch and at the end of the warp, before the world is replaced. Refused, the lobby comes up with no flash, token or attempt.
-- What (seen mark): the day is marked as briefed when the flight takes off, not when Launch is pressed. So a launch refused or taken back during the warp is briefed again. Same key, same rule (never for a preview), and nothing removes a mark another tab left.
+- What (seen mark): the day is marked as briefed when the confirmed launch ends, not when Launch is pressed, and not at all if the patrol changed. A launch refused for another reason, such as the last attempt spent elsewhere, still marks it, so practice after it starts at once as before. Same key, same rule (never for a preview), and nothing removes a mark another tab left.
 - Midnight: a briefing that names yesterday's patrol launches nothing. It stays up until it is answered, then the lobby comes back.
 - Unchanged: flights with no briefing, a flight already in progress, quick retries, Restart, past patrols, First Flight, practice, the app's play page, Back, Escape, held keys, the ready delay, the last attempt, who gets a preview.
 - Tests: one new case in `scripts/test-guest-save.ts`, both layouts: both directions, under the briefing and in the warp, the same rows again, a creator preview, a crew link, midnight, another tab's mark, the flight after. It failed on the code before. No earlier expectation changed. Fake replies and simulated pages only, not checked in a browser or on a device. Full `npm test` not run here.
 - Limits: the warp sound of a refused takeoff plays to its end, and nothing says why the lobby came back, there is no copy for it. A launch with no briefing still flies the day as it stands at takeoff, whatever the lobby showed.
 - Seen, not changed: a creator preview that swaps the day's mutator and runs out by the clock leaves that mutator in the overlay cache until the switch rows or the profile load again. The crew pilot's next ranked patrol is then briefed and flown with it.
-- No new copy, stored shape unchanged. Commit: `git log --grep "only the patrol it showed"`.
+- No new copy, stored shape unchanged. Commits: `git log --grep "only the patrol it showed"`. The second one only puts back the seen mark of a launch refused over an unchanged patrol: the first left it out, and practice was briefed again.
 
 ## 2026-12-20 PT: The open briefing stays in charge of its launch
 

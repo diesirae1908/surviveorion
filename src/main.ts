@@ -2045,7 +2045,7 @@ let launchRequest = 0;
 function cancelLaunch(): void {
   launchRequest += 1;
   setWebArchive(null);
-  briefed = null;
+  settleBriefed();
 }
 
 /**
@@ -2184,6 +2184,15 @@ function briefingOutdated(): boolean {
   return briefed.patrolDate !== currentPatrolDateStr() || mutatorIds(briefed.mutators) !== mutatorIds(todaysMutators());
 }
 
+/**
+ * The launch its briefing confirmed is over: it took off, was refused or was stopped. The day counts
+ * as briefed, unless the patrol changed since: that one is briefed again.
+ */
+function settleBriefed(): void {
+  if (briefed && !briefingOutdated()) briefing.recordSeen(briefed);
+  briefed = null;
+}
+
 /** Take an outdated briefing down, through its own Back. The next launch shows the patrol as it is now. */
 function dropOutdatedBriefing(): void {
   if (briefingOpen && briefingOutdated()) briefing.cancelBriefing();
@@ -2286,6 +2295,7 @@ function doLaunch(quick = false, request?: number): void {
     pendingPreview ||= briefingCtx.preview; // its own PREVIEW tag is what LAUNCH answers
     void briefing.maybeShowBriefing(briefingCtx).then((go) => {
       briefingOpen = false;
+      if (!go) briefed = null; // taken back: nothing was confirmed
       if (go && launchAllowed()) doLaunchAfterBriefing(quick);
       else quitToMenu();
     });
@@ -2550,8 +2560,7 @@ function startRun(): void {
   popups.clear();
   accumulator = 0;
   state = "playing";
-  if (briefed) briefing.recordSeen(briefed); // only now: a launch refused or taken back is briefed again
-  briefed = null;
+  settleBriefed();
   ui.hideAll();
   if (runIsFirstFlight) {
     lastFirstFlightHint = firstFlightHint(0, isTouchDevice(), world.rules.overdrive !== null);

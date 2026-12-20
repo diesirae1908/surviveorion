@@ -163,7 +163,7 @@ function el<K extends keyof HTMLElementTagNameMap>(
   return n;
 }
 
-/** The flight this briefing led to took off: its patrol date is written, never for previews. */
+/** This briefing was answered with LAUNCH: its patrol date is written, never for previews. */
 export function recordSeen(ctx: BriefingContext): void {
   if (shouldRecordSeen(ctx, true)) writeSeen(ctx.patrolDate);
 }
