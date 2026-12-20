@@ -252,7 +252,7 @@ function page(o: Opts = {}) {
       root.appendChild(Object.assign(new El(), { className: "daily-lobby" }));
     },
     cb: {
-      ...cb, getControls: () => ({ mode: env.controls.mode, tiltSupported: TiltControl.supported() }),
+      ...cb, getControls: () => ({ mode: env.controls.mode, tiltSupported: TiltControl.supported() }), restartOffer: () => "free",
       onResume: () => {
         env.state = "playing";
         ui.hideAll();

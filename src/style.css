@@ -424,6 +424,15 @@ button.launch:disabled {
   filter: none;
 }
 
+/* Pause: Restart can't replace the paused flight */
+button.pause-restart:disabled {
+  opacity: 0.4;
+  cursor: default;
+  border-color: var(--orion-bronze);
+  color: var(--orion-flare);
+  box-shadow: none;
+}
+
 @keyframes launchGlow {
   0% {
     filter: drop-shadow(0 0 16px rgba(255, 215, 0, 0.28));

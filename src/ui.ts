@@ -103,6 +103,9 @@ function appStoreCtaLive(): boolean {
   return APP_STORE_LISTING_LIVE && !isAppBinary();
 }
 
+/** What Restart on Pause takes: one ranked attempt, nothing, or null when it can't replace the paused flight. */
+export type RestartOffer = "attempt" | "free" | null;
+
 export interface UiCallbacks {
   onPlay: (gameMode: GameMode) => void;
   /** Launch today's Daily Patrol (shared-seed run, daily board — always Classic). */
@@ -110,7 +113,11 @@ export interface UiCallbacks {
   /** Launch an unranked practice replay of today's Daily Patrol (strictly after ranked cap). */
   onLaunchUnranked?: () => void;
   onResume: () => void;
+  /** Fly again from a result. */
   onRestart: () => void;
+  /** Restart from Pause, for what the button said it takes. */
+  onRestartPaused: (shown: RestartOffer) => void;
+  restartOffer: () => RestartOffer;
   onQuitToMenu: () => void;
   onPauseRequest: () => void;
   onTutorial: () => void;
@@ -3880,15 +3887,28 @@ export class Ui {
     this.root.appendChild(screen);
   }
 
+  /** Restart on the Pause screen last drawn. */
+  private pauseRestart: HTMLButtonElement | null = null;
+
   showPause(): void {
+    const pressed = !!this.pauseRestart && document.activeElement === this.pauseRestart;
     this.clear();
     this.pauseBtn.style.display = "none";
 
     const screen = this.el("div", "screen", "");
     screen.appendChild(this.el("div", "heading gold", "PAUSED"));
     screen.appendChild(this.el("div", "divider", ""));
-    screen.appendChild(this.button("Resume", true, () => this.cb.onResume()));
-    screen.appendChild(this.button("Restart", false, () => this.cb.onRestart()));
+    const resume = this.button("Resume", true, () => this.cb.onResume());
+    screen.appendChild(resume);
+    const offer = this.cb.restartOffer();
+    const restart = this.button(offer === "attempt" ? "Restart (uses 1 attempt)" : "Restart", false, () =>
+      this.cb.onRestartPaused(offer),
+    );
+    // refused, it keeps its place: a second tap must not land on Main menu
+    restart.disabled = offer === null;
+    restart.classList.add("pause-restart");
+    this.pauseRestart = restart;
+    screen.appendChild(restart);
     screen.appendChild(this.button("Main menu", false, () => this.cb.onQuitToMenu()));
     screen.appendChild(this.toggleRow([
       ["sound", "Sound"],
@@ -3940,6 +3960,7 @@ export class Ui {
       }
     }
     this.root.appendChild(screen);
+    if (pressed) resume.focus(); // the keyboard was on a Restart that was refused
   }
 
   /**

@@ -4,6 +4,31 @@ Newest first. Every substantive change gets a dated entry here (what changed,
 why, commit hash, follow-ups), committed together with the work. See
 `AGENTS.md` -> "Recording your work".
 
+## 2026-12-20 PT | A paused flight stays playable until its Restart really starts
+
+Sam's pause probe: Restart on the last ranked attempt threw the paused flight away and flew nothing (in the app it left the game). After a change of pilot or of patrol it flew on the next pilot's or the new day's attempts. Simulated; nothing says how often it happens.
+
+Cause: Pause used the result's Fly again (`doLaunch`). That path has no flight to lose, so every refusal goes to the lobby, and it asks whether the pilot now on the page can fly today's patrol, not whether the pilot of the paused flight can fly that one again.
+
+- Pause has its own Restart (`restartPaused`). `restartOffer` decides: same pilot as at launch, same patrol, same kind of flight, and an attempt left if it takes one. It is asked when Pause is drawn, on the press, after a wait and at the end of the warp.
+- Refused at any of these, the pilot is back on Pause over the same flight. Nothing is spent, refunded, requested or left.
+- Where it can't be used, Restart is disabled and keeps its place, so a second tap never lands on Main menu. A keyboard on it goes to Resume.
+- A capped ranked flight says "Restart (uses 1 attempt)". PROVISIONAL COPY, needs approval. All others say "Restart". A press flies only for the cost that was shown.
+- Resume, Main menu or another screen during a wait drops the restart. The app's page, which stays up for a moment after leaving, starts nothing more.
+- A new patrol, or a preview that has ended, is launched from the lobby.
+
+Lobby launches and Fly again are unchanged. No server, Swift, storage, tracking, scoring, cap or setting change. `scores.safeRetry` stays off.
+
+Checks: `test:archive-isolation` has the real Pause screen, callbacks, launch, warp, day record and result. Expectations that changed: none. `test:tilt-launch` needed a stand-in for the new callback on its Pause screen.
+
+Known limits:
+- Simulated screen, rows and accounts. Not tried in a browser or on a phone.
+- Pause is not redrawn by itself: if the last attempt goes elsewhere while it is up, Restart turns off on the press.
+- While a new session's account loads, a redrawn Pause has Restart off until it is drawn again.
+- The full game's Daily also keeps to its patrol: after midnight it is launched from the menu.
+
+Local QA only. Find this commit with `git log -1 --format=%h --grep="Keep a paused flight until its Restart really starts"`.
+
 ## 2026-12-19 PT | A saved guest score shows which attempt it really was, and what is left to fly
 
 Sam's result-budget probe: a guest signs in on the result as a pilot who already filed scores today. The server and the local count were right after the save, but 20 of 24 cases still showed the old number: best attempt, button and share on the page, and the day sent to the app (14 of 16). After the third score the result still offered a ranked flight. Replies are modeled; nothing says how often it happens.

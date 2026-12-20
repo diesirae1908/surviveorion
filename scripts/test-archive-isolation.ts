@@ -39,7 +39,7 @@ const goal = await import("../src/gameOverGoal");
 const { patrolDateStr } = await import("../src/patrolDate");
 const { buildShareText, dailyNumber } = await import("../src/share");
 const { shouldRecordLocalBest, shouldSubmit } = await import("../src/flags");
-const { deriveGameOverRank } = await import("../src/ui");
+const { deriveGameOverRank, Ui } = await import("../src/ui");
 const { ApiError, COUNT_UNKNOWN } = await import("../src/api");
 const { hashString } = await import("../src/math");
 const { getMutatorsForDateStr } = await import("../src/mutators");
@@ -53,7 +53,17 @@ const LIFTED = [
   "knownPilot", "pilotOwner", "fitsPilot", "holdsDay", "pilotDay", "rankedAttemptsLeft", "flightDay", "keepPageDay", "earlyFlights", "catchUpDays",
   "budgetUnchecked", "holdLaunch", "launchWithFlags", "checkBudget", "clearedToLaunch", "refreshLobby", "dropCappedRun",
   "doLaunch", "doLaunchAfterBriefing", "scoreGoesFirst",
+  "pause", "resume", "restartOffer", "restartPaused", "backToPause", "skipFirstFlight",
 ];
+/** What main.ts gives the Pause screen, its pause key, and what a resize does to the world. */
+const PAUSE_CALLBACKS = ["onResume", "onRestartPaused", "restartOffer", "onQuitToMenu"].map((name) => {
+  const line = main.code.match(new RegExp(`^\\t${name}: (.*?),?$`, "m"));
+  if (!line) throw new Error(`main.ts no longer has ${name}`);
+  return `${name}: ${line[1]}`;
+}).join(", ");
+const pauseKey = main.code.match(/^input\.onPause = (\(\) => \{[\s\S]*?^\});/m)?.[1];
+const resize = main.code.match(/^const handleResize = (\(\) => \{[\s\S]*?^\});/m)?.[1];
+if (!pauseKey || !resize) throw new Error("main.ts no longer has the pause key or handleResize");
 /** The frame that ends the launch warp, as one function. */
 const warpEnd = main.code.match(/else if \((state === "launching" && fx\?\.kind === "warp")\) (\{[\s\S]*?^\t\})/m);
 if (!warpEnd) throw new Error("main.ts no longer ends the launch warp in frame()");
@@ -106,7 +116,7 @@ function boot(over: Env = {}): { env: Env; pending: Pending[]; ui: Record<string
     bestScore: 0, bestTime: 0, prevBestScore: 0, prevBestTime: 0, lastRunWasBest: false, lastRunWasBestTime: false,
     recordBeaten: false, reviewCandidate: null, lastRunShare: null, finishedRun: null, latestDailyResult: null,
     // the launch, up to the flight: no switch rows to wait for and no briefing unless a case asks
-    briefingOpen: false, briefing: { shouldShow: () => false }, buildBriefingContext: noop, refreshPreviewActive: noop, flagsNeedWait: () => false,
+    briefingOpen: false, briefing: { shouldShow: () => false }, buildBriefingContext: noop, refreshPreviewActive: noop, previewOn: () => env.PREVIEW_ACTIVE, flagsNeedWait: () => false,
     warpSeconds: 0, WARP_SECONDS: 2.1, RETRY_WARP_SECONDS: 0.5, leaves: 0, postNativeLeave: () => void env.leaves++,
     activeRunToken: null, activeRunTokenSeq: 0, activeFlight: {}, pageDay: null, launchCheck: null, pageFlights: [], safeRetryOn: () => false, activeRecording: null, sessionRecording: null, lastClipBlob: null,
     lastClipReady: null, lastClipCapped: false, lastClipSidecar: null, lastClipBasename: null, clipPowerLog: [],
@@ -129,7 +139,7 @@ function boot(over: Env = {}): { env: Env; pending: Pending[]; ui: Record<string
     resolveRunRules: () => ({ preview: false, overdrive: null }), rulesetStamp: () => "base", ordersParamsFor: () => null,
     createWorld: newWorld, mutatorViewScale: () => 1, clamp01: (n: number) => n,
     // drawing, sound, recording
-    renderer: { viewW: 1, viewH: 1 }, canvas: { clientWidth: 1, clientHeight: 1 },
+    renderer: { viewW: 1, viewH: 1, resize: noop }, canvas: { clientWidth: 1, clientHeight: 1 },
     input: { tiltActive: false }, settings: {}, audio: quiet(), particles: quiet(), popups: quiet(), pace: quiet(),
     orders: { onRunStart: (ctx: any) => void env.started.push(ctx), runStats: () => null },
     ui: new Proxy({}, { get: (_t, k: string) => (...a: any[]) => void (calls[k] ??= []).push(a) }),
@@ -160,7 +170,7 @@ function boot(over: Env = {}): { env: Env; pending: Pending[]; ui: Record<string
   // startRun reads import.meta.env.DEV (dev console handle): off here
   const body = js.replaceAll("import.meta.env.DEV", "false");
   const warpFrame = `function warpFrame(dt) { if (${warpEnd![1]}) ${warpEnd![2]} }`;
-  const call = new Function("scope", `with (scope) { ${body}\n${warpFrame}\nreturn { ${LIFTED.join(", ")}, warpFrame }; }`)(scope);
+  const call = new Function("scope", `with (scope) { ${body}\n${warpFrame}\nreturn { ${LIFTED.join(", ")}, warpFrame, pauseKey: ${pauseKey}, handleResize: ${resize}, pauseScreen: () => ({ ${PAUSE_CALLBACKS} }) }; }`)(scope);
   return { env, pending, ui: calls, call };
 }
 type Tab = ReturnType<typeof boot>;
@@ -941,6 +951,318 @@ await scenario("briefing: Back", async () => {
   as(t, "Second");
   await pressed("warp", t, noop);
   check("briefing: after Back, the next pilot's own press flies", flights(t) === 1 && today().used === 2, [flights(t), today()]);
+});
+
+// --- Restart on Pause: the paused flight is kept until the new one really starts ---
+// The real Pause screen and its callbacks, launch, warp, day record and result. The DOM, rows and account are stand-ins.
+
+class El {
+  className = "";
+  textContent = "";
+  innerHTML = "";
+  disabled = false;
+  style = {};
+  dataset = {};
+  children: El[] = [];
+  clicks: (() => void)[] = [];
+  classList = { add: (c: string) => void (this.className += ` ${c}`), contains: (c: string) => this.className.split(" ").includes(c) };
+  get lastElementChild(): El | null {
+    return this.children.at(-1) ?? null;
+  }
+  appendChild(c: El): void {
+    this.children.push(c);
+  }
+  addEventListener(type: string, f: () => void): void {
+    if (type === "click") this.clicks.push(f);
+  }
+  focus(): void {
+    page.activeElement = this;
+  }
+}
+const page: Env = { activeElement: null, createElement: () => new El() };
+Object.assign(globalThis, {
+  document: page, location: { search: "", hostname: "x" },
+  window: { innerWidth: 900, matchMedia: () => ({ matches: false }), addEventListener: noop, location: { search: "", hostname: "x" } },
+});
+
+type Kind = "daily" | "archive" | "unranked" | "training" | "first flight" | "classic";
+const COST = "Restart (uses 1 attempt)";
+/** A flight by Alpha (null: a guest) `used` attempts into the day counting its own, 11 seconds in with 111 points, on Pause. */
+async function pausedFlight(kind: Kind, used: number, over: Env = {}, who: string | null = "Alpha") {
+  seed({ ...SEED, used: kind === "daily" && !over.PREVIEW_ACTIVE && over.DAILY_ONLY !== false ? used - 1 : used });
+  const t = boot({ gold: kind === "archive", fair: true, token: "first token", ...over });
+  const { env, call } = t;
+  as(t, who);
+  env.api.confirmAccount = () => new Promise<boolean>((r) => (env.account = r));
+  env.flagsReady = () => new Promise<void>((r) => (env.rows = r));
+  const root = new El();
+  const ui: any = Object.create(Ui.prototype);
+  Object.assign(ui, {
+    root, pauseBtn: new El(), clear: () => (root.children = []), toggleRow: () => new El(), senseButton: () => new El(),
+    cb: { ...call.pauseScreen(), getControls: () => env.controls ?? { mode: "stick", tiltSupported: false }, onControlModeChange: async () => (env.controls = { mode: "stick", tiltSupported: false }) },
+  });
+  const recorded = env.ui;
+  env.ui = new Proxy({}, { get: (_t, k: string) => (["showPause", "hideAll", "frontScreen", "lobbyInFront", "fadeOutScreens"].includes(k) ? ui[k].bind(ui) : recorded[k]) });
+  Object.assign(env, { showMenu: () => void (root.children = [new El()]), emitNativePlayGameOver: async () => {}, resizeWorld: (_w: any, w: number) => void (env.resized = w), markFirstFlightDone: noop, firstFlightHint: () => "" });
+  if (kind === "archive") env.webArchiveDate = PAST;
+  Object.assign(env, { pendingDaily: !["training", "classic"].includes(kind), pendingTraining: kind === "training" || kind === "first flight", pendingFirstFlight: kind === "first flight", pendingUnranked: kind === "unranked" });
+  call.startRun();
+  await flush();
+  Object.assign(env.world, { score: 111, time: 11 });
+  env.token = "second token";
+  call.pause();
+  const world = env.world;
+  const flight = env.activeFlight;
+  const day = today();
+  const list = (): El[] => root.children[0]?.children.filter((c) => c.clicks.length) ?? [];
+  const named = (label: string): El | undefined => list().find((b) => b.textContent.startsWith(label));
+  const p = {
+    t, env, call, ui, list, named, day,
+    restart: (): El => named("Restart")!,
+    press: async (label: string): Promise<void> => {
+      const b = named(label);
+      if (!b) throw new Error(`no "${label}" on Pause`);
+      b.focus();
+      if (!b.disabled) b.clicks.forEach((f) => f());
+      await flush();
+    },
+    warp: async (): Promise<void> => {
+      for (let i = 0; i < 4; i++) call.warpFrame(1.1);
+      await flush();
+    },
+    starts: (): number => env.started.length - 1,
+    /** On Pause over the very flight that was paused, with nothing launched, asked for or left since. */
+    kept: (): boolean => env.state === "paused" && env.fx === null && env.launchCheck === null && env.world === world && world.score === 111 && world.time === 11 &&
+      env.activeFlight === flight && env.started.length === 1 && env.activeRunToken === (kind === "daily" && !over.PREVIEW_ACTIVE ? "first token" : env.activeRunToken) && env.leaves === 0 && !!named("Resume"),
+    /** A new flight of the same kind, and one only. */
+    flew: (): boolean => env.state === "playing" && env.started.length === 2 && env.world !== world && env.activeFlight !== flight && env.launchCheck === null && env.leaves === 0 &&
+      env.runIsUnranked === (kind === "unranked") && env.runIsFirstFlight === (kind === "first flight") && env.runIsTraining === (kind === "training" || kind === "first flight") && env.runPatrolDate === (kind === "archive" ? PAST : TODAY),
+  };
+  return p;
+}
+type Paused = Awaited<ReturnType<typeof pausedFlight>>;
+const say = (p: Paused): unknown => [p.env.state, p.starts(), p.env.leaves, p.named("Restart")?.textContent, p.named("Restart")?.disabled, today()];
+const UNLIMITED = { gold: true, fair: false };
+const APP = { IS_NATIVE_PLAY: true };
+
+for (const [name, kind, used, label, over, who] of [
+  ["first of three", "daily", 1, COST, {}],
+  ["second of three", "daily", 2, COST, {}],
+  ["a guest", "daily", 2, COST, {}, null],
+  ["capped Gold", "daily", 2, COST, { gold: true }],
+  ["the app", "daily", 2, COST, APP],
+  ["unlimited Gold", "daily", 3, "Restart", UNLIMITED],
+  ["practice", "unranked", 3, "Restart", {}],
+  ["practice in the app", "unranked", 3, "Restart", APP],
+  ["archive", "archive", 3, "Restart", {}],
+  ["training", "training", 3, "Restart", {}],
+  ["First Flight", "first flight", 0, "Restart", {}],
+  ["preview", "daily", 3, "Restart", { PREVIEW_ACTIVE: true }],
+  ["full game classic", "classic", 3, "Restart", { DAILY_ONLY: false }],
+  ["full game Daily", "daily", 3, "Restart", { DAILY_ONLY: false }],
+] as [string, Kind, number, string, Env, (string | null)?][]) {
+  await scenario(`Pause, ${name}`, async () => {
+    const p = await pausedFlight(kind, used, over, who);
+    check(`Pause, ${name}: says "${label}"`, p.restart().textContent === label && !p.restart().disabled, say(p));
+    await p.press("Restart");
+    await p.press("Restart"); // a double tap: the first is already on its way
+    check(`Pause, ${name}: nothing is spent before the warp ends`, p.starts() === 0 && same(today(), p.day), say(p));
+    await p.warp();
+    const spends = kind === "daily" && !over.PREVIEW_ACTIVE && over.DAILY_ONLY !== false;
+    check(`Pause, ${name}: Restart flies once, the same kind, and spends ${spends ? "one attempt with no refund" : "nothing"}`,
+      p.flew() && today().used === used + (spends ? 1 : 0), say(p));
+    const tokens = kind === "daily" && !over.PREVIEW_ACTIVE || kind === "archive" || kind === "classic" ? 2 : 0;
+    check(`Pause, ${name}: ${tokens ? "one new run token" : "no run token"}`, p.env.mints.length === tokens, p.env.mints);
+  });
+}
+
+/** Resume the kept flight and land it: it is still the run it was launched as. */
+async function landsAsLaunched(name: string, p: Paused, ranked = true): Promise<void> {
+  await p.press("Resume");
+  const { env } = p;
+  check(`${name}: Resume goes on with the same flight`, env.state === "playing" && env.started.length === 1 && env.world.score === 111 && env.world.time === 11, say(p));
+  for (let i = 0; i < 4; i++) p.call.warpFrame(1.1);
+  await p.ui.cb.onRestartPaused("attempt"); // a press that was still on its way
+  await flush();
+  check(`${name}: and nothing takes off later`, env.state === "playing" && env.started.length === 1, say(p));
+  if (!ranked) return;
+  die(p.t, 60, 800);
+  check(`${name}: and files it on its own patrol with its own token`, p.t.pending.length === 1 && p.t.pending[0].run.runToken === "first token" && p.t.pending[0].run.dailyDate === TODAY && p.t.pending[0].run.score === 800, p.t.pending.map((x) => x.run));
+}
+
+for (const [name, over] of [["", {}], [", capped Gold", { gold: true }], [", in the app", APP]] as [string, Env][]) {
+  await scenario(`last attempt${name}`, async () => {
+    const p = await pausedFlight("daily", 3, over);
+    const slot = p.list().indexOf(p.restart());
+    check(`last attempt${name}: Restart is off, in its usual place`, p.restart().disabled && p.restart().textContent === "Restart" && slot === 1 && p.list()[2].textContent === "Main menu", say(p));
+    for (const shown of ["attempt", "free", null]) {
+      p.ui.cb.onRestartPaused(shown);
+      await p.warp();
+    }
+    check(`last attempt${name}: a stale press changes nothing`, p.kept() && p.env.mints.length === 1 && same(today(), p.day), say(p));
+    await landsAsLaunched(`last attempt${name}`, p);
+
+    const free = await pausedFlight("daily", 3, over);
+    free.ui.cb.onRestartPaused("attempt");
+    await free.press("Resume");
+    die(free.t, 14, 200);
+    check(`last attempt${name}: a death inside 15 s after Resume still gives the attempt back`, free.env.runRefunded && today().used === 2, today());
+
+    const exit = await pausedFlight("daily", 3, over);
+    await exit.press("Main menu");
+    check(`last attempt${name}: Main menu leaves, with the attempt spent`, (over.IS_NATIVE_PLAY ? exit.env.leaves === 1 : exit.env.state === "menu") && exit.starts() === 0 && today().used === 3, say(exit));
+  });
+}
+
+await scenario("Pause: keys and settings", async () => {
+  for (const [used, label, off] of [[2, COST, false], [3, "Restart", true]] as const) {
+    const p = await pausedFlight("daily", used);
+    p.env.controls = { mode: "tilt", tiltSupported: true };
+    (globalThis as any).window.matchMedia = () => ({ matches: true });
+    p.ui.showPause();
+    await p.press("Switch to touch");
+    (globalThis as any).window.matchMedia = () => ({ matches: false });
+    check(`Pause drawn again after a settings choice keeps Restart ${off ? "off" : "and its cost"}`, p.restart().textContent === label && p.restart().disabled === off && p.kept(), say(p));
+    p.call.pauseKey();
+    check("the pause key resumes", p.env.state === "playing" && p.starts() === 0, say(p));
+    p.call.pauseKey();
+    check("and pauses the same flight again", p.kept() && p.restart().disabled === off, say(p));
+  }
+});
+
+// What can happen between drawing Pause and the flight. `left`: what the day's record then says of the attempts used.
+const tomorrow = (): void => void (clock += 86_400_000);
+const CHANGES: [string, Kind, number, (p: Paused) => unknown, Env?, (string | null)?][] = [
+  ["the last attempt is flown elsewhere", "daily", 2, () => setUsed(3)],
+  ["another pilot signs in", "daily", 2, (p) => (as(p.t, "BravoQA"), save.syncDailyAttemptsFromServer({ date: TODAY, used: 0, best: 0 }, "BravoQA", 7))],
+  ["the pilot signs out", "daily", 2, (p) => as(p.t, null)],
+  ["a pilot signs in over a guest's flight", "daily", 1, (p) => as(p.t, "BravoQA"), {}, null],
+  ["the patrol changes", "daily", 2, tomorrow],
+  ["the patrol changes for unlimited Gold", "daily", 2, tomorrow, UNLIMITED],
+  ["the patrol changes in the app", "daily", 2, tomorrow, APP],
+  ["the patrol changes under practice", "unranked", 3, tomorrow],
+  ["practice is locked again", "unranked", 3, () => setUsed(2)],
+  ["another pilot signs in under practice", "unranked", 3, (p) => as(p.t, "BravoQA")],
+  ["another pilot signs in in the app", "daily", 2, (p) => as(p.t, "BravoQA"), APP],
+  ["another pilot signs in under an archive day", "archive", 3, (p) => as(p.t, "BravoQA")],
+  ["the preview ends", "daily", 1, (p) => (p.env.previewOn = () => false), { PREVIEW_ACTIVE: true }],
+  ["a free Restart starts to cost an attempt", "daily", 2, (p) => (p.env.fair = true), UNLIMITED],
+];
+for (const [name, kind, used, change, over, who] of CHANGES) {
+  for (const when of ["before the press", "while the rows load", "in the warp"]) {
+    await scenario(`${name} ${when}`, async () => {
+      const p = await pausedFlight(kind, used, over, who);
+      if (p.restart().disabled) throw new Error("Restart should be on");
+      let after: unknown;
+      const vary = (): void => {
+        change(p);
+        after = save.loadDailyAttempts();
+      };
+      if (when === "before the press") vary();
+      if (when === "while the rows load") p.env.flagsNeedWait = () => true;
+      await p.press("Restart");
+      if (when === "while the rows load") {
+        if (p.env.state !== "paused" || p.starts()) throw new Error("not waiting");
+        vary();
+        p.env.rows();
+        await flush();
+      }
+      if (when === "in the warp") {
+        if (p.env.state !== "launching") throw new Error("not launching");
+        vary();
+      }
+      await p.warp();
+      check(`${name} ${when}: back on Pause with the same flight, and nothing spent`, p.kept() && p.env.mints.length <= 1 && same(save.loadDailyAttempts(), after), say(p));
+      const costs = name.startsWith("a free Restart");
+      check(`${name} ${when}: Restart is ${costs ? "on with its cost" : "off"}, and the keyboard is on Resume`,
+        p.restart().disabled === !costs && p.restart().textContent === (costs ? COST : "Restart") && page.activeElement === p.named("Resume"), say(p));
+      if (name === "the preview ends") check(`${name} ${when}: the paused flight is still a preview`, p.env.PREVIEW_ACTIVE === true);
+      await landsAsLaunched(`${name} ${when}`, p, kind === "daily" && !over?.PREVIEW_ACTIVE && who !== null && !/signs|Gold|Restart/.test(name));
+    });
+  }
+}
+
+await scenario("a restart the pilot has left", async () => {
+  for (const [kind, over] of [["daily", {}], ["daily", APP], ["archive", {}]] as [Kind, Env][]) {
+    const name = `${kind}${over.IS_NATIVE_PLAY ? " in the app" : ""}`;
+    const back = await pausedFlight(kind, 2, over);
+    back.env.flagsNeedWait = () => true;
+    await back.press("Restart");
+    await back.press("Resume");
+    back.env.rows();
+    await back.warp();
+    check(`${name}: Resume while the rows load drops the restart, and the flight keeps its patrol`, back.env.state === "playing" && back.starts() === 0 && back.env.launchCheck === null &&
+      back.call.isArchiveRun() === (kind === "archive") && same(today(), back.day), say(back));
+    back.call.pause();
+    check(`${name}: and Pause still offers it`, back.kept() && !back.restart().disabled, say(back));
+
+    const gone = await pausedFlight(kind, 2, over);
+    gone.env.flagsNeedWait = () => true;
+    await gone.press("Restart");
+    await gone.press("Main menu");
+    gone.env.rows();
+    await gone.warp();
+    // the app's page stays up for a moment
+    if (over.IS_NATIVE_PLAY) {
+      gone.env.flagsNeedWait = () => false;
+      await gone.press("Restart");
+      await gone.warp();
+    }
+    check(`${name}: nor after Main menu`, gone.starts() === 0 && gone.env.launchCheck === null && gone.env.leaves === (over.IS_NATIVE_PLAY ? 1 : 0) && same(today(), gone.day), say(gone));
+
+    const late = await pausedFlight(kind, 2, over);
+    await late.press("Restart");
+    await late.press("Main menu"); // the keyboard still reaches the fading screen
+    await late.warp();
+    check(`${name}: nor after Main menu in the warp`, late.starts() === 0 && late.env.launchCheck === null && same(today(), late.day), say(late));
+  }
+});
+
+await scenario("a press that waits", async () => {
+  const p = await pausedFlight("daily", 2);
+  p.env.flagsNeedWait = () => true;
+  await p.press("Restart");
+  const first = p.env.rows;
+  await p.press("Restart");
+  first();
+  p.env.rows();
+  await flush();
+  await p.warp();
+  check("two presses while the rows load fly once, for one attempt", p.flew() && today().used === 3, say(p));
+
+  for (const [answer, who] of [[true, "Alpha"], [true, "BravoQA"], [false, "Alpha"]] as const) {
+    const q = await pausedFlight("daily", 2);
+    unnamed(q.t); // a new session on the page, its account still loading
+    await q.press("Restart");
+    check("an account still loading is asked for first", q.kept() === false && q.env.state === "paused" && q.starts() === 0 && last(q.t, "toast") === "Checking your attempts…", say(q));
+    if (answer) as(q.t, who);
+    q.env.account(answer);
+    await flush();
+    await q.warp();
+    if (!answer) check("no answer: still on Pause, told to try again", q.kept() && q.env.leaves === 0 && /Try again/.test(last(q.t, "toast")) && same(today(), q.day), say(q));
+    else if (who === "Alpha") check("the same pilot: one flight", q.flew() && today().used === 3, say(q));
+    else check("another pilot: back on Pause, with nothing spent", q.kept() && q.restart().disabled && same(today(), q.day), say(q));
+  }
+});
+
+await scenario("what the paused flight is, not what was asked since", async () => {
+  const p = await pausedFlight("first flight", 0);
+  p.call.resume();
+  p.env.flagsNeedWait = () => true;
+  p.call.skipFirstFlight(); // waits for the rows, with the Daily asked for
+  const skip = p.env.rows;
+  p.call.pause();
+  skip();
+  await flush();
+  p.env.flagsNeedWait = () => false;
+  await p.press("Restart");
+  await p.warp();
+  check("a First Flight with a dropped skip restarts as a First Flight, for nothing", p.flew() && today().used === 0, say(p));
+
+  const pit = await pausedFlight("daily", 2, { mutatorViewScale: () => 0.5 });
+  await pit.press("Restart");
+  pit.call.handleResize();
+  check("a resize in the warp keeps the paused flight's arena", pit.env.resized === 0.5, pit.env.resized);
 });
 
 if (failures > 0) {

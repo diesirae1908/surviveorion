@@ -215,7 +215,7 @@ import { TiltControl } from "./tilt";
 import { Tutorial } from "./tutorial";
 import type { FxContext, World } from "./types";
 import { deriveGameOverRank, Ui, type CalendarCell, type MenuCommunity, type PatrolCalendarMonth } from "./ui";
-import type { DailyLobbyInfo } from "./ui";
+import type { DailyLobbyInfo, RestartOffer } from "./ui";
 import { buildPilotDossier, pilotDossierModel, type PilotDossierCallbacks, type PilotDossierData } from "./lobby/pilotView";
 import { DAILY_HISTORY_MAX_SPAN_DAYS, patrolCalendarBoundsFor } from "./dailyHistory";
 import {
@@ -733,6 +733,8 @@ interface HeldLaunch {
   canFly: () => boolean;
   /** Tidy up after a launch that is no longer wanted. */
   dropped: () => void;
+  /** Restart on Pause: the paused flight is kept until this one starts, and refused means back to it. */
+  overPause?: boolean;
 }
 /** The launch being held, until startRun. The latest press wins. */
 let launchCheck: HeldLaunch | null = null;
@@ -815,6 +817,65 @@ async function checkBudget(launch: () => void): Promise<void> {
   if (known) return launch();
   ui.toast(api.online ? "Couldn't check your attempts. Try again." : "Can't reach patrol command. Training Ground is open offline.");
   if (IS_NATIVE_PLAY && state !== "gameover") quitToMenu(); // nothing to press again here: back to Home
+}
+
+/**
+ * What Restart on Pause would do now: replace the paused flight for one more attempt, for nothing, or
+ * not at all (null). Only for the pilot who launched it, as the same kind of flight on the same patrol:
+ * a new patrol, or a preview that has ended, is launched from the lobby.
+ */
+function restartOffer(): RestartOffer {
+  const pilot = activeFlight.launchedBy;
+  if (activeFlight.left || !(knownPilot(pilot) ? pilotStillOn({ pilot: pilot ?? null }) : !launchPilot())) return null;
+  // checked before anything is refreshed: a refusal leaves the paused flight the preview it is
+  if (previewOn() !== !!activeFlight.preview) return null;
+  refreshPreviewActive();
+  if (!runIsDaily) return "free";
+  if (!PREVIEW_ACTIVE && currentPatrolDateStr() !== runPatrolDate) return null;
+  if (runIsUnranked) return unrankedDailyUnlocked() ? "free" : null;
+  if (dailyLaunchBlocked()) return null;
+  return DAILY_ONLY && !PREVIEW_ACTIVE && !isArchiveRun() && !unlimitedDailyRuns() ? "attempt" : "free";
+}
+
+/**
+ * Restart on Pause, for what the button said it costs (`shown`). The paused flight stays as it is until
+ * the new one starts. Refused on the press, after a wait or at the end of the warp, the pilot is back on
+ * Pause. Resume, Main menu or any other screen meanwhile drops it.
+ */
+async function restartPaused(shown: RestartOffer): Promise<void> {
+  if (state !== "paused" || activeFlight.left) return;
+  const held = holdLaunch();
+  held.overPause = true;
+  held.canFly = () => shown !== null && restartOffer() === shown;
+  /** The latest press, on the Pause screen it was made on, with the flight not left. */
+  const wanted = (): boolean => launchCheck === held && held.here() && !activeFlight.left;
+  let known = true;
+  if (flagsNeedWait()) await flagsReady(1500);
+  if (wanted() && api.accountPending && !held.canFly()) {
+    ui.toast("Checking your attempts…");
+    known = await api.confirmAccount();
+    if (!launchCheck || launchCheck === held) ui.hideToast();
+  }
+  if (!wanted() || !known) {
+    if (wanted()) ui.toast("Couldn't check your attempts. Try again.");
+    if (launchCheck === held) launchCheck = null;
+    return;
+  }
+  if (!held.canFly()) return backToPause();
+  // the flight that is paused, whatever was asked for since (a First Flight skip that was still waiting)
+  pendingDaily = runIsDaily || runIsFirstFlight;
+  pendingTraining = runIsTraining;
+  pendingFirstFlight = runIsFirstFlight;
+  pendingUnranked = runIsUnranked;
+  doLaunchAfterBriefing(true);
+}
+
+/** A restart fell through: Pause again, over the flight it was asked from. */
+function backToPause(): void {
+  launchCheck = null;
+  state = "paused";
+  fx = null;
+  ui.showPause();
 }
 
 /** Repaint the lobby if it is what the pilot is looking at. */
@@ -930,12 +991,18 @@ function syncPreview(): void {
   refreshPreviewActive();
 }
 
-/** Recompute PREVIEW_ACTIVE only (no URL re-parse), so a time-expired creator preview drops out. */
-function refreshPreviewActive(): void {
-  PREVIEW_ACTIVE =
+/** Whether a launch now would be a sandboxed preview. */
+function previewOn(): boolean {
+  return (
     (previewGateOpen() && (PREVIEW_MUTATORS.length > 0 || PREVIEW_DAY !== null)) ||
     Object.keys(PREVIEW_FLAGS).length > 0 ||
-    activeCreatorPreview() !== null;
+    activeCreatorPreview() !== null
+  );
+}
+
+/** Recompute PREVIEW_ACTIVE only (no URL re-parse), so a time-expired creator preview drops out. */
+function refreshPreviewActive(): void {
+  PREVIEW_ACTIVE = previewOn();
 }
 
 syncPreview();
@@ -1087,6 +1154,10 @@ let activeRunTokenSeq = 0;
 let activeFlight: {
   /** Who was signed in at launch, null for a guest. Read through `flightPilot`. No other account may file it. */
   launchedBy?: RunPilot | null;
+  /** Launched as a sandboxed preview. */
+  preview?: boolean;
+  /** The pilot went back to the menu or the app's Home. The app's play page stays up for a moment after that. */
+  left?: boolean;
   /** The launch day's local record with this attempt in it. Unset when no attempt was taken from it. */
   day?: DailyAttempts;
   /** Set when the launch had no name to count under. Its attempt is in here until that gives it a day. */
@@ -1456,6 +1527,8 @@ const ui = new Ui(settings, {
   // restarts keep the mode chosen at launch (no picker friction) and use the
   // quick warp — the "one more go" loop stays under ~1.5s
   onRestart: () => doLaunch(true),
+  onRestartPaused: (shown) => void restartPaused(shown),
+  restartOffer: () => restartOffer(),
   onQuitToMenu: quitToMenu,
   onPauseRequest: pause,
   onTutorial: startTutorial,
@@ -2475,6 +2548,7 @@ function startRun(): void {
   reviewCandidate = null; // a new run voids any held review ask
   const held = launchCheck;
   launchCheck = null;
+  if (held?.overPause && !held.canFly()) return backToPause();
   // during the launch warp the pilot changed, the last attempt was flown elsewhere, or the patrol
   // rolled over (practice is locked again on the new one)
   if (held?.canFly() === false || (pendingUnranked && !unrankedDailyUnlocked())) {
@@ -2496,7 +2570,7 @@ function startRun(): void {
   // Read the clock once: everything below, the result and the submit use this date,
   // so a run that lasts past midnight stays on the patrol it was launched on.
   runPatrolDate = currentPatrolDateStr();
-  activeFlight = { launchedBy: launchPilot() };
+  activeFlight = { launchedBy: launchPilot(), preview: PREVIEW_ACTIVE };
   pageFlights.push(activeFlight);
   // an attempt is spent the moment a ranked daily run starts (quitting mid-run
   // counts); preview and unranked practice runs never spend attempts
@@ -2773,6 +2847,7 @@ function resume(): void {
 }
 
 function quitToMenu(): void {
+  activeFlight.left = true; // no restart of it takes off any more
   webArchiveDate = null;
   finishedRun = null;
   pendingUnranked = false;
@@ -2789,6 +2864,7 @@ function quitToMenu(): void {
     postNativeLeave();
     return;
   }
+  if (launchCheck?.overPause) launchCheck = null;
   state = "menu";
   fx = null;
   tutorial = null;
@@ -3830,7 +3906,8 @@ window.addEventListener("orion-native-pause", () => {
 const handleResize = (): void => {
   renderer.resize();
   // keep a mutated day's arena-size override (e.g. THE PIT) through rotates/resizes
-  const scale = state === "playing" || state === "paused" ? currentViewScale : 1;
+  // and the paused flight's under a restart's warp, which may still go back to it
+  const scale = state === "playing" || state === "paused" || launchCheck?.overPause ? currentViewScale : 1;
   resizeWorld(world, renderer.viewW * scale, renderer.viewH * scale);
 };
 window.addEventListener("resize", handleResize);
