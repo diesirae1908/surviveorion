@@ -3495,6 +3495,141 @@ const cases: Record<string, Case> = {
     await p.page.run(300);
     check("a sign-in with no launch since opens Wingmates", !!p.page.$(".wingmate-panel"), now(p));
   },
+  async "session: a briefed launch flies only the patrol it showed"(s, open) {
+    current(s);
+    const rules = s.rules.bind(s);
+    const me = s.me.bind(s);
+    const day = "2026-12-29"; // THE PASSAGE replaces TITANFALL while its switch is on
+    let passage = false;
+    let crew: "" | "preview" | "link" = ""; // what the account brings once its profile lands
+    const overlay = (on: boolean) => ({ entries: { "twin-orbs": { on } } });
+    s.me = (pilot) => ({
+      ...me(pilot),
+      ...(crew ? { clipInbox: true } : {}),
+      ...(crew === "preview" ? { creatorPreview: { expiresAt: Date.parse(`${day}T23:00:00Z`), flags: { "mutators.overlay": { enabled: true, params: overlay(true) } } } } : {}),
+    });
+    s.rules = (c) => {
+      const reply = rules(c);
+      if (c.path !== "/api/config") return reply;
+      const { features } = reply.body as any;
+      features.today = day;
+      const row = { id: 1, from: "2026-01-01", hash: "t", enabled: true };
+      features.flags["ui.lobby"] = { kind: "client", versions: [{ ...row, params: { tabBar: s.layout === "current", briefing: true, pilotTab: false } }] };
+      features.flags["mutators.overlay"] = { kind: "gameplay", versions: [{ ...row, params: overlay(passage) }] };
+      return reply;
+    };
+    const config: Call = { path: "/api/config", body: {}, pilot: null, token: null, limit: null };
+    const NAMES = { off: "TITANFALL", on: "THE PASSAGE" };
+    /** The briefing up from the switches this device kept, with the newer ones (or the profile) still out. */
+    const briefed = async (from: boolean, to: boolean, o: { crew?: typeof crew; search?: string; time?: string } = {}) => {
+      crew = o.crew ?? "";
+      s.calls = [];
+      passage = from;
+      const kept = (s.rules(config).body as any).features;
+      const at = Date.parse(o.time ?? `${day}T20:00:00Z`);
+      const storage = new FakeStorage();
+      storage.setItem("orion.session", s.session("OrbitQA"));
+      storage.setItem("orion.flags.v1", JSON.stringify({ fetchedAt: at - 60_000, payload: kept }));
+      const release = s.hold(crew ? "/api/me" : "/api/config");
+      passage = to;
+      const p = await open(storage, at, o.search ? { search: o.search, host: "surviveorion.com" } : {});
+      storage.removeItem("orion.briefing.v1");
+      p.page.$(".launch")!.click();
+      await p.page.run(4500);
+      return { p, page: p.page, release, dialog: p.page.$(".briefing") };
+    };
+    const name = (p: Pilot) => p.page.text(".briefing-name");
+    const seen = (p: Pilot) => read(p.page.storage, "briefing.v1");
+    const now = (p: Pilot) => [p.hook.state, name(p), p.flights, p.day.used, seen(p)];
+    const cancelled = (p: Pilot) => p.hook.state === "menu" && !!p.page.$(LOBBY) && !p.page.$(".briefing") && !p.page.$(".fade-out") && !p.flights && !p.day.used && !seen(p);
+    /** One press shows the patrol as it is now, and its Launch flies that one, once. */
+    const next = async (tag: string, p: Pilot, shows: string, free = false, date = day): Promise<void> => {
+      p.page.$(".launch")!.click();
+      await p.page.run(4500);
+      check(`${tag}: one press briefs ${shows}`, name(p) === shows && !!p.page.$(".briefing-ready") && !p.flights, now(p));
+      p.page.key("Enter");
+      await p.airborne();
+      await p.page.run(1000);
+      check(`${tag}: flown once`, p.flights === (free ? 0 : 1) && (p.day.used ?? 0) === (free ? 0 : 1) && seen(p) === (free ? null : date) && !p.page.errors.length, now(p));
+    };
+
+    for (const from of [false, true]) {
+      const shown = from ? NAMES.on : NAMES.off;
+      const other = from ? NAMES.off : NAMES.on;
+      for (const when of ["briefing", "warp"]) {
+        // The rows change the day: the launch is off, and no key left over from it flies anything.
+        const tag = `${shown}, changed in the ${when}`;
+        const { p, page, release } = await briefed(from, !from);
+        check(`${tag}: shown first`, name(p) === shown, now(p));
+        if (when === "warp") {
+          page.$(".briefing-launch")!.click();
+          await page.run(200);
+          check(`${tag}: confirmed, not flown or marked yet`, p.hook.state === "launching" && !p.flights && !seen(p), now(p));
+        }
+        await release();
+        if (when === "briefing") check(`${tag}: closed at once`, cancelled(p), now(p));
+        await page.run(3000);
+        page.document.activeElement.blur();
+        page.key("Enter");
+        await page.run(3000);
+        check(`${tag}: at Base, nothing spent or marked`, cancelled(p), now(p));
+        if (cancelled(p)) await next(tag, p, other);
+
+        // The same rows again: the briefing or the warp goes on.
+        const same = await briefed(from, from);
+        if (when === "warp") same.page.$(".briefing-launch")!.click();
+        else same.page.$(".briefing-back")!.focus();
+        await same.release();
+        if (when === "briefing") {
+          check(`${shown}, unchanged: the same briefing and focus`, same.page.$(".briefing") === same.dialog && same.page.document.activeElement === same.page.$(".briefing-back"), now(same.p));
+          same.page.$(".briefing-launch")!.click();
+        }
+        await same.p.airborne();
+        await same.p.crash(520);
+        await settle();
+        check(`${shown}, unchanged in the ${when}: flown as shown, once`, s.to("/api/scores").at(-1)?.body.mutator === (from ? "twin-orbs" : "titanfall") && same.p.flights === 1 && seen(same.p) === day, now(same.p));
+      }
+    }
+
+    // What the profile brings can change it too: a creator preview, or the crew's own ?mutator= link.
+    for (const brings of ["preview", "link"] as const) {
+      const { p, release } = await briefed(false, false, { crew: brings, search: brings === "link" ? "?mutator=twin-orbs" : "" });
+      check(`${brings}: the live patrol first`, name(p) === NAMES.off && !p.page.$(".briefing-preview"), now(p));
+      await release();
+      await p.page.run(300);
+      check(`${brings}: closed`, cancelled(p), now(p));
+      if (cancelled(p)) await next(brings, p, NAMES.on, true);
+    }
+
+    // Midnight passes under it: the patrol it names is over.
+    const late = await briefed(false, false, { time: "2026-12-30T07:59:50Z" });
+    await late.release();
+    await late.page.run(8000);
+    const tonight = late.page.$(".briefing") === late.dialog && late.page.text(".briefing-patrol").includes(day);
+    late.page.key("Enter");
+    await late.page.run(3000);
+    check("midnight: yesterday's briefing launches nothing", tonight && cancelled(late.p), now(late.p));
+
+    // Changed in the warp while another tab flew this patrol: the mark that tab left stays.
+    const tab = await briefed(false, true);
+    tab.page.$(".briefing-launch")!.click();
+    await tab.page.run(200);
+    const warping = tab.p.hook.state === "launching" && !seen(tab.p);
+    tab.page.storage.setItem("orion.briefing.v1", day);
+    await tab.release();
+    await tab.page.run(3000);
+    check("another tab's mark is left alone", warping && tab.p.hook.state === "menu" && seen(tab.p) === day && !tab.p.flights, now(tab.p));
+
+    // Flown, the briefing is done with: rows that change the day later do not stop the next flight.
+    const again = await briefed(false, true);
+    again.page.$(".briefing-launch")!.click();
+    await again.p.airborne();
+    await again.release();
+    await again.p.crash(520);
+    await settle();
+    await again.p.launch();
+    check("the next flight has nothing left to compare", again.p.flights === 2 && again.p.day.used === 2, now(again.p));
+  },
   async "session: a checkout reply stays with its own paywall and pilot"(s, open) {
     current(s);
     const checkout = "/api/billing/checkout";

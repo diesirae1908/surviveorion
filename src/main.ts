@@ -787,8 +787,13 @@ onFlagsChange(() => {
   const before = getMutatorsForDateStr(patrolDateStr());
   invalidateOverlayCache();
   const after = getMutatorsForDateStr(patrolDateStr());
-  if (state === "menu" && before.map((m) => m.id).join() !== after.map((m) => m.id).join()) showMenu();
+  dropOutdatedBriefing();
+  if (mutatorIds(before) !== mutatorIds(after)) repaintMenu();
 });
+
+function mutatorIds(mutators: { id?: string }[]): string {
+  return mutators.map((m) => m.id).join();
+}
 
 function addIsoDays(dateStr: string, n: number): string {
   const [y, m, d] = dateStr.split("-").map(Number);
@@ -809,6 +814,7 @@ function upcomingPatrols(n = 14): Array<{ date: string; names: string }> {
 function applyCreatorAccess(on: boolean): void {
   creatorAccess = on;
   syncPreview();
+  dropOutdatedBriefing(); // a crew link's ?day= or ?mutator= starts or stops counting here
 }
 
 function setRehearsalDay(dateStr: string | null): void {
@@ -2035,10 +2041,11 @@ function syncPatrolCalendar(): void {
 /** The latest launch asked for. One that waits (switches, tilt, the control picker) goes on only while it is this one. */
 let launchRequest = 0;
 
-/** Drop a launch still waiting, with its past patrol. */
+/** Drop a launch still waiting, with its past patrol and its briefing. */
 function cancelLaunch(): void {
   launchRequest += 1;
   setWebArchive(null);
+  briefed = null;
 }
 
 /**
@@ -2168,6 +2175,20 @@ function beginLaunch(
 /** True while the mission briefing is up: launch handlers (Space, taps, retries) are ignored. */
 let briefingOpen = false;
 
+/** What the briefing of the launch under way showed, until that launch takes off or is dropped. */
+let briefed: briefing.BriefingContext | null = null;
+
+/** The patrol to fly is no longer the one the briefing showed: its date or its conditions changed. */
+function briefingOutdated(): boolean {
+  if (!briefed) return false;
+  return briefed.patrolDate !== currentPatrolDateStr() || mutatorIds(briefed.mutators) !== mutatorIds(todaysMutators());
+}
+
+/** Take an outdated briefing down, through its own Back. The next launch shows the patrol as it is now. */
+function dropOutdatedBriefing(): void {
+  if (briefingOpen && briefingOutdated()) briefing.cancelBriefing();
+}
+
 /**
  * Restart may replace the flight in progress: the same pilot, the same patrol and the same kind of
  * flight, with an attempt left if it needs one. Asked when Pause is drawn, at the press, after a
@@ -2197,11 +2218,11 @@ function previewChoiceOver(): boolean {
 
 /**
  * The launch under way may still fly: its past patrol is still its pilot's, a free preview is still
- * one, and a ranked Daily has an attempt left. Another tab can spend the last one under the briefing
- * or during the warp.
+ * one, the patrol is the one its briefing showed, and a ranked Daily has an attempt left. Another tab
+ * can spend the last one under the briefing or during the warp.
  */
 function launchAllowed(): boolean {
-  if (!webArchiveAllowed() || previewChoiceOver()) return false;
+  if (!webArchiveAllowed() || previewChoiceOver() || briefingOutdated()) return false;
   return !pendingDaily || pendingTraining || pendingUnranked || !dailyLaunchBlocked();
 }
 
@@ -2261,6 +2282,7 @@ function doLaunch(quick = false, request?: number): void {
   if (briefing.shouldShow(briefingCtx)) {
     audio.unlock();
     briefingOpen = true;
+    briefed = briefingCtx;
     pendingPreview ||= briefingCtx.preview; // its own PREVIEW tag is what LAUNCH answers
     void briefing.maybeShowBriefing(briefingCtx).then((go) => {
       briefingOpen = false;
@@ -2528,6 +2550,8 @@ function startRun(): void {
   popups.clear();
   accumulator = 0;
   state = "playing";
+  if (briefed) briefing.recordSeen(briefed); // only now: a launch refused or taken back is briefed again
+  briefed = null;
   ui.hideAll();
   if (runIsFirstFlight) {
     lastFirstFlightHint = firstFlightHint(0, isTouchDevice(), world.rules.overdrive !== null);
