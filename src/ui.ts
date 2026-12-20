@@ -1695,7 +1695,8 @@ export class Ui {
   /**
    * The day's count or best changed while the lobby, or a screen opened from it, is up. The last
    * lobby's info is updated where it stands, so every way back paints the new day. If the lobby is
-   * in front, only what changed is repainted: no refetch, popup, scroll or open menu.
+   * in front, only what changed is repainted: no refetch, popup, scroll or open menu. A lobby left
+   * in the other layout is painted again whole, from the same info and board.
    */
   refreshDailyLobby(next: DailyLobbyInfo, paint = true, switched = false): void {
     const info = this.lobbyInfo;
@@ -1705,6 +1706,8 @@ export class Ui {
     Object.assign(info, next);
     const screen = this.root.querySelector<HTMLElement>(".daily-lobby");
     if (!screen || !paint) return;
+    // the layout changed under it, as when a crew preview ends: its parts cannot be mended one by one
+    if (screen.classList.contains("lobby-v3") !== (!!this.lobbyParams && this.lobbyAllowed())) return this.showDailyLobby(info);
 
     const bestMoved = JSON.stringify(info.best) !== JSON.stringify(was.best);
     const countMoved = was.attemptsLeft !== info.attemptsLeft;

@@ -4,6 +4,15 @@ Newest first. Every substantive change gets a dated entry here (what changed,
 why, commit hash, follow-ups), committed together with the work. See
 `AGENTS.md` -> "Recording your work".
 
+## 2026-12-20 PT: A deletion after a crew preview lands on the live lobby
+
+- Why: a crew preview can swap the lobby's layout (`ui.lobby`). A pilot who pressed Delete account, then Back before the reply, kept the preview's layout once it came. With the newer layout kept over a live older one, the old pilot, the rehearsal controls and the free label stayed too, and that button asked for a ranked token and spent a guest attempt. The other way round only the layout was wrong. Same with or without a change to the day's mutator. Not covered by the entry "A sign-out or a deletion keeps its own next screen" below, which fixed the same reply on the profile and under the Full Board.
+- What (`src/ui.ts`): `refreshDailyLobby()` first compares the layout on screen with the one `showDailyLobby()` would pick. If they differ it paints the lobby again through `showDailyLobby()`, from the info and board already kept. No extra read, no navigation.
+- Unchanged: a lobby already in the right layout is still mended in place, with its focus and board rows. Any other screen stays in front. The "sign-out" reason is as it was.
+- Applies to every refresh of a lobby in front, not only a deletion: if the layout switch changed since it was painted, the next refresh repaints it whole, which closes an open menu and drops focus that once.
+- Tests: the case "the patrol after a crew preview is the live one" in `scripts/test-guest-save.ts` now also checks a deletion answered after Back, both layouts, with a preview that swaps the layout, the mutator or both: layout, controls, label, one board read, then one ranked flight. It failed on the code before. No earlier expectation changed. Fake replies and simulated pages only, not checked in a browser or on a device. Full `npm test` not run here.
+- No new copy, stored shape unchanged. Commit: `git log --grep "lands on the live lobby"`.
+
 ## 2026-12-20 PT: A sign-out or a deletion keeps its own next screen
 
 - Why: corrects the entry "The patrol after a crew preview is the live one" below. Ending a preview that had swapped the day's mutator repainted the lobby in the middle of the sign-out, before the sign-out's own next step. The board was read twice, and losing just the second read could block the guest's next launch. A deletion answered after Back put the lobby over the Full Board. One answered on the profile could leave the lobby in the preview's layout.

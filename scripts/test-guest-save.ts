@@ -3746,6 +3746,65 @@ const cases: Record<string, Case> = {
         check(`${tag}: filed under the live patrol`, sent?.body.mutator === IDS[live] && s.to("/api/scores").length === (guest ? 0 : 1) && !page.errors.length, [sent?.body.mutator, ...now()]);
       }
     }
+    // a preview can swap the lobby's layout too: the reply to a deletion comes once Back has shown it
+    const v3 = s.layout === "current"; // the live layout
+    const params = { tabBar: true, briefing: true, pilotTab: false };
+    s.shell = false;
+    for (const swaps of ["layout and mutator", "layout", "mutator"]) {
+      const tag = `deleted after Back, the preview swaps ${swaps}`;
+      const other = swaps.startsWith("layout");
+      const flags = {
+        ...(swaps.endsWith("mutator") ? { "mutators.overlay": { enabled: true, params: overlay(true) } } : {}),
+        ...(other ? { "ui.lobby": { enabled: !v3, params } } : {}),
+      };
+      s.calls = [];
+      s.filed = [];
+      s.me = (pilot) => {
+        const armed = pilot === "OrbitQA";
+        return { ...me(pilot), clipInbox: armed, creatorPreview: armed ? { expiresAt: at + 60_000, flags } : null };
+      };
+      s.rules = (c) => {
+        if (c.path === "/api/leaderboard/daily") return { body: { date: day, entries: [{ callsign: "AceQA", best: 9000, mode: "desktop" }], me: null } };
+        const reply = rules(c);
+        if (c.path !== "/api/config") return reply;
+        const { features } = reply.body as any;
+        features.today = day;
+        features.flags["ui.lobby"] = { kind: "client", versions: [{ id: 1, from: "2026-01-01", hash: "t", enabled: v3, params }] };
+        return reply;
+      };
+      const storage = new FakeStorage();
+      storage.setItem("orion.session", s.session("OrbitQA"));
+      const p = await open(storage, at);
+      const { page } = p;
+      const isV3 = () => !!page.$(".lobby-v3");
+      const reads = () => s.to("/api/leaderboard/daily").length;
+      const now = () => [p.hook.state, isV3(), p.flights, p.day.used, page.text().slice(0, 160)];
+      await openProfile(p);
+      const deletion = pressDelete(p, s);
+      p.back();
+      await page.run(300);
+      const lobby = page.$(".daily-lobby");
+      check(`${tag}: the preview's lobby`, !!lobby && isV3() === (other ? !v3 : v3) && /PREVIEW/.test(page.text()) && !!page.$(".creator-day-select"), now());
+      const before = reads();
+      const focused = page.$("#daily-lobby-board-wrap button");
+      focused?.focus();
+      await deletion.reply();
+      await page.run(300);
+      check(`${tag}: one lobby, in the live layout`, isV3() === v3 && page.document.querySelectorAll(".daily-lobby").length === 1, now());
+      if (!other) check(`${tag}: the same lobby and focus`, page.$(".daily-lobby") === lobby && !!focused && page.document.activeElement === focused, now());
+      check(`${tag}: signed out, crew controls gone`, /sign in/i.test(page.text(".lobby-id-btn, .v3-id")) && !page.$(".creator-day-select") && !/OrbitQA/i.test(page.text()), now());
+      check(`${tag}: the offer is the ranked one`, /LAUNCH PATROL/i.test(page.text(".launch")) && !/PREVIEW|not scored/i.test(page.text()), now());
+      check(`${tag}: board rows up, one read`, /AceQA/.test(page.text("#daily-lobby-board-wrap")) && reads() === before + 1, reads() - before);
+      storage.removeItem("orion.briefing.v1");
+      page.$(".launch")!.click();
+      if (v3) {
+        await page.run(4500);
+        check(`${tag}: briefed on the live patrol, nothing spent`, page.text(".briefing-name") === NAMES.off && !page.$(".briefing-preview") && !p.flights && !p.day.used, now());
+        page.$(".briefing-launch")?.click();
+      }
+      await p.airborne();
+      check(`${tag}: one ranked flight`, p.flights === 1 && p.day.used === 1 && !page.errors.length, now());
+    }
   },
   async "session: a ranked briefing never turns into a free flight"(s, open) {
     current(s);
