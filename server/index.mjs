@@ -1362,7 +1362,16 @@ const routes = {
           }
           return {
             errorStatus: 429,
-            errorBody: { error: "daily attempt limit reached, next patrol at midnight Pacific" },
+            errorBody: {
+              // clients already out there match this sentence: keep it word for word
+              error: "daily attempt limit reached, next patrol at midnight Pacific",
+              code: "DAILY_LIMIT",
+              daily: {
+                date: dailyDate,
+                used: filedBefore,
+                best: store.getUserCombinedDailyBest(user.id, dailyDate),
+              },
+            },
           };
         }
       }
@@ -1412,7 +1421,11 @@ const routes = {
         store.awardBadge(user.id, id),
       );
       const best = store.getUserBest(user.id, run.mode, gameMode);
-      return { errorStatus: 0, unrankedLegacy: false, worldRank, newBadges, ordersResult, best };
+      // The day as this filing left it, read here so another filing cannot slip in between.
+      const daily = dailyDate
+        ? { date: dailyDate, used: filedBefore + 1, best: store.getUserCombinedDailyBest(user.id, dailyDate) }
+        : null;
+      return { errorStatus: 0, unrankedLegacy: false, worldRank, newBadges, ordersResult, best, daily };
     });
 
     if (txResult.errorStatus) return json(res, txResult.errorStatus, txResult.errorBody);
@@ -1428,7 +1441,7 @@ const routes = {
     }
 
     if (dailyDate) invalidateDailyBoard(dailyDate);
-    const { worldRank, newBadges, ordersResult, best } = txResult;
+    const { worldRank, newBadges, ordersResult, best, daily } = txResult;
     const dailyRankInfo = dailyDate ? dailyRankCombinedWithBots(user.id, dailyDate, now) : null;
 
     // Daily Patrol returns combined daily rank and skips all-time worldRank /
@@ -1452,6 +1465,7 @@ const routes = {
           : store.nextWingmateAbove(user.id, run.mode, gameMode),
       ),
       newBadges,
+      ...(daily ? { daily } : {}),
       ...(ordersResult ? { orders: ordersResult } : {}),
     });
   },

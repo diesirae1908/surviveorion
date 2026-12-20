@@ -25,7 +25,7 @@ import {
 } from "./lobbyState";
 import { isCoarsePointerDevice, shouldShowLobbyActivateChip } from "./funnel";
 import { provisionalRank } from "./gameOverGoal";
-import { buildChallengeLine, buildResultTop, GOLD_CARD_BELOW, SLIDE_MS } from "./resultView";
+import { buildChallengeLine, buildMedalBar, buildResultTop, GOLD_CARD_BELOW, SLIDE_MS } from "./resultView";
 import type { BannerModel, ChallengeResultModel } from "./challenge";
 import { DAILY_EPOCH_DATE } from "./share";
 import type {
@@ -1668,17 +1668,71 @@ export class Ui {
     this.showDailyLobbyCurrent(info);
   }
 
-  /** Lobby v3 (ui.lobby): one hero, a launch slab, a podium board, a flight log and the tab bar. */
-  private showDailyLobbyV3(info: DailyLobbyInfo): void {
-    const params = this.lobbyParams;
+  /**
+   * The day's count or best changed while the lobby, or a screen opened from it, is up. The last
+   * lobby's info is updated where it stands, so every way back paints the new day. If the lobby is
+   * in front, only its hero and launch are repainted: no refetch, popup, scroll or open menu.
+   */
+  refreshDailyLobby(next: DailyLobbyInfo): void {
+    const info = this.lobbyInfo;
+    if (!info) return;
+    const phase = lobbyPhase(info, loadRunCount());
+    const bestWas = JSON.stringify(info.best);
+    const countWas = info.attemptsLeft;
+    Object.assign(info, next);
+    const screen = this.root.querySelector<HTMLElement>(".daily-lobby");
+    const bestMoved = JSON.stringify(info.best) !== bestWas;
+    if (!screen || (!bestMoved && countWas === info.attemptsLeft)) return;
+
+    const sub = screen.querySelector(".lobby-launch-sub");
+    const block = screen.querySelector(".lobby-result");
+    if (lobbyPhase(info, loadRunCount()) === phase && !!block === !!info.best) {
+      // same buttons: leave them be, a press on one may be under way
+      if (block && bestMoved) block.replaceWith(this.resultBlock(info, phase));
+      if (sub && countWas !== info.attemptsLeft) sub.innerHTML = this.launchSubHtml(info, phase);
+    } else {
+      this.replaceLobbyHero(screen, info);
+    }
+    if (bestMoved) this.setLobbyWeekServer([...this.lobbyWeekServer.values()]);
+  }
+
+  private replaceLobbyHero(screen: HTMLElement, info: DailyLobbyInfo): void {
+    const phase = lobbyPhase(info, loadRunCount());
+    const model = screen.classList.contains("lobby-v3") ? this.lobbyModel(info) : null;
+    const swap = (selector: string, build: () => HTMLElement): void => {
+      const old = screen.querySelector<HTMLElement>(selector);
+      if (!old) return;
+      const focused = old.contains(document.activeElement);
+      const fresh = build();
+      old.replaceWith(fresh);
+      if (!focused) return;
+      // never onto a button: the key meant for the old one would press the new one
+      fresh.tabIndex = -1;
+      fresh.focus({ preventScroll: true });
+    };
+    if (model) {
+      swap(".v3-hero", () => this.lobbyV3HeroText(info, model, phase));
+      swap(".v3-launch", () => this.lobbyV3Launch(info, phase));
+    } else {
+      swap(".lobby-hero", () => this.todayHero(info));
+    }
+  }
+
+  private lobbyModel(info: DailyLobbyInfo): LobbyV3Model | null {
     const ladderTier = ladderTierToday();
-    const model = lobbyV3Model(info, params, {
+    return lobbyV3Model(info, this.lobbyParams, {
       width: typeof window !== "undefined" ? window.innerWidth : 0,
       streak: this.lobbyStreak(info),
       phase: lobbyPhase(info, loadRunCount()),
       patrolDate: patrolDateStr(),
       ...(ladderTier !== null ? { ladder: { tier: ladderTier } } : {}),
     });
+  }
+
+  /** Lobby v3 (ui.lobby): one hero, a launch slab, a podium board, a flight log and the tab bar. */
+  private showDailyLobbyV3(info: DailyLobbyInfo): void {
+    const params = this.lobbyParams;
+    const model = this.lobbyModel(info);
     if (!model || !params) return this.showDailyLobbyCurrent(info);
 
     const keepWeek = this.lobbyWeekServer;
@@ -2426,25 +2480,25 @@ export class Ui {
         this.cb.onDaily(),
       );
       launch.classList.add("launch", "chamfer");
-      const sub = this.el("span", "lobby-launch-sub", "");
-      if (info.preview) {
-        sub.textContent = "unlimited attempts, not scored";
-      } else if (info.unlimitedDaily) {
-        sub.textContent = phase === "pre" && !info.best ? "Unlimited today · Gold Patrol" : "FLY AGAIN · unlimited";
-      } else {
-        sub.innerHTML =
-          `${this.pipsHtml(info.attemptsLeft, info.maxAttempts)} ` +
-          (info.attemptsLeft === 1
-            ? "last attempt today"
-            : `${info.attemptsLeft} attempts left · best one counts`);
-      }
-      launch.appendChild(sub);
+      launch.appendChild(this.el("span", "lobby-launch-sub", this.launchSubHtml(info, phase)));
       wrap.appendChild(launch);
     }
     if (phase === "mid" || (phase === "unlimited" && info.best)) {
       wrap.appendChild(this.shareButton());
     }
     return wrap;
+  }
+
+  private launchSubHtml(info: DailyLobbyInfo, phase: LobbyPhase): string {
+    if (info.preview) return "unlimited attempts, not scored";
+    if (info.unlimitedDaily) {
+      return phase === "pre" && !info.best ? "Unlimited today · Gold Patrol" : "FLY AGAIN · unlimited";
+    }
+    const left = info.attemptsLeft;
+    return (
+      `${this.pipsHtml(left, info.maxAttempts)} ` +
+      (left === 1 ? "last attempt today" : `${left} attempts left · best one counts`)
+    );
   }
 
   private pipsHtml(left: number, max: number): string {
@@ -4151,46 +4205,8 @@ export class Ui {
 
     // NEXT ACTION: the one thing to do next, front and center.
     const capped = stats.attemptsLeft !== undefined;
-    const canRetry = !stats.unranked && (!capped || stats.attemptsLeft! > 0);
-
     const actions = this.el("div", "gameover-actions", "");
-    if (stats.unranked && this.cb.onLaunchUnranked) {
-      const retryUnranked = this.button("FLY UNRANKED", true, () => this.cb.onLaunchUnranked?.());
-      retryUnranked.classList.add("gameover-primary");
-      retryUnranked.dataset.action = "fly-unranked";
-      actions.appendChild(retryUnranked);
-      actions.appendChild(
-        this.el("div", "field-hint center", "Practice run · does not affect today's rank"),
-      );
-    } else if (canRetry) {
-      // retries keep the mode picked at launch, so say which run comes next
-      const retryLabel = capped
-        ? `Fly again (${stats.attemptsLeft} left)`
-        : stats.daily
-          ? "Fly again: Daily Patrol"
-          : stats.gameMode === "ironrain"
-            ? "Fly again: Iron Rain"
-            : "Fly again";
-      const retry = this.button(retryLabel, true, () => this.cb.onRestart());
-      retry.classList.add("gameover-primary");
-      actions.appendChild(retry);
-    } else {
-      actions.appendChild(
-        this.el("div", "daily-locked", "All patrols complete."),
-      );
-      actions.appendChild(
-        this.el("div", "daily-locked-sub", `Next patrol at ${dailyResetLabel()}`),
-      );
-      if (stats.canFlyUnranked && this.cb.onLaunchUnranked) {
-        const unranked = this.button("FLY UNRANKED", false, () => this.cb.onLaunchUnranked?.());
-        unranked.classList.add("gameover-primary", "chamfer");
-        unranked.dataset.action = "fly-unranked";
-        actions.appendChild(unranked);
-        actions.appendChild(
-          this.el("div", "field-hint center", "Practice today's patrol · not ranked"),
-        );
-      }
-    }
+    this.appendResultPrimary(actions, stats);
     const challengeBtn = this.challengeBackButton(stats.challenge);
     if (challengeBtn) actions.appendChild(challengeBtn);
     const navRow = this.el("div", "gameover-row", "");
@@ -4208,9 +4224,7 @@ export class Ui {
       }
     }
     actions.appendChild(navRow);
-    if (!stats.touchDevice && canRetry) {
-      actions.appendChild(this.el("div", "field-hint center gameover-space-hint", "Space to fly again"));
-    }
+    this.syncSpaceHint(navRow, stats, true);
 
     this.appendGameOverClipControls(actions, stats);
 
@@ -4234,6 +4248,139 @@ export class Ui {
     screen.appendChild(actions);
 
     this.root.appendChild(screen);
+  }
+
+  /** The result's next action as built, so a late count can correct it without a rebuild. */
+  private resultPrimary: { stats: GameOverStats; kind: string; nodes: HTMLElement[]; button: HTMLElement | null } | null =
+    null;
+
+  private canFlyAgain(stats: GameOverStats): boolean {
+    return !stats.unranked && (stats.attemptsLeft === undefined || stats.attemptsLeft > 0);
+  }
+
+  /** FLY AGAIN's text. Retries keep the mode picked at launch, so it says which run comes next. */
+  private flyAgainHtml(stats: GameOverStats): string {
+    const left = stats.attemptsLeft;
+    const mode = stats.daily ? "Daily Patrol" : stats.gameMode === "ironrain" ? "Iron Rain" : "";
+    if (!stats.resultV2) {
+      return left !== undefined ? `Fly again (${left} left)` : `Fly again${mode ? `: ${mode}` : ""}`;
+    }
+    const sub = left !== undefined ? `${left} ${left === 1 ? "ATTEMPT" : "ATTEMPTS"} LEFT` : mode.toUpperCase();
+    return `<span>FLY AGAIN</span>${sub ? `<span class="rv-primary-sub">${sub}</span>` : ""}`;
+  }
+
+  /** Both result layouts: fly again, or the end of the day's patrols with the practice run it opens. */
+  private buildResultPrimary(stats: GameOverStats): NonNullable<Ui["resultPrimary"]> {
+    const v2 = !!stats.resultV2;
+    const nodes: HTMLElement[] = [];
+    let button: HTMLElement | null = null;
+    const practice = (primary: boolean, hint: string): void => {
+      button = this.button("", primary, () => this.cb.onLaunchUnranked?.());
+      button.classList.add("gameover-primary");
+      if (!primary) button.classList.add("chamfer");
+      button.dataset.action = "fly-unranked";
+      button.innerHTML = v2
+        ? `<span>FLY UNRANKED</span><span class="rv-primary-sub">PRACTICE · NOT RANKED</span>`
+        : "FLY UNRANKED";
+      nodes.push(button);
+      if (!v2) nodes.push(this.el("div", "field-hint center", hint));
+    };
+    let kind: string;
+    if (stats.unranked && this.cb.onLaunchUnranked) {
+      kind = "practice";
+      practice(true, "Practice run · does not affect today's rank");
+    } else if (this.canFlyAgain(stats)) {
+      kind = "again";
+      button = this.button("", true, () => this.cb.onRestart());
+      button.classList.add("gameover-primary");
+      button.innerHTML = this.flyAgainHtml(stats);
+      nodes.push(button);
+    } else {
+      const open = !!stats.canFlyUnranked && !!this.cb.onLaunchUnranked;
+      kind = open ? "done+practice" : "done";
+      nodes.push(this.el("div", "daily-locked", "All patrols complete."));
+      nodes.push(this.el("div", "daily-locked-sub", `Next patrol at ${dailyResetLabel()}`));
+      if (open) practice(false, "Practice today's patrol · not ranked");
+    }
+    return { stats, kind, nodes, button };
+  }
+
+  private appendResultPrimary(actions: HTMLElement, stats: GameOverStats): void {
+    this.resultPrimary = this.buildResultPrimary(stats);
+    for (const node of this.resultPrimary.nodes) actions.appendChild(node);
+  }
+
+  /** "Space to fly again", shown only while Space does that. */
+  private syncSpaceHint(navRow: Element | null, stats: GameOverStats, spaceFlies: boolean): void {
+    const old = this.root.querySelector(".gameover-space-hint");
+    const show =
+      spaceFlies && !stats.touchDevice && (this.canFlyAgain(stats) || (!!stats.resultV2 && !!stats.unranked));
+    if (!show) old?.remove();
+    else if (!old) {
+      navRow?.insertAdjacentElement(
+        "afterend",
+        this.el("div", "field-hint center gameover-space-hint", "Space to fly again"),
+      );
+    }
+  }
+
+  /** No result is up, or the sign-in screen covers it: its state is read again when it comes back. */
+  private resultIsUp(): boolean {
+    return !!this.resultPrimary && this.root.contains(this.resultPrimary.nodes[0] ?? null);
+  }
+
+  /** Space flies again, or does nothing while the score still waits for its Retry. */
+  setResultSpaceFlies(spaceFlies: boolean): void {
+    if (!this.resultIsUp()) return;
+    this.syncSpaceHint(this.root.querySelector(".gameover-row"), this.resultPrimary!.stats, spaceFlies);
+  }
+
+  /**
+   * The day's count turned out different while a result is up: correct its next action in place,
+   * nothing else. A button that changes what it does is replaced, so a key or a repeated press
+   * meant for the old one is not taken by the new one.
+   */
+  updateGameOverDay(
+    next: Pick<GameOverStats, "attemptsLeft" | "canFlyUnranked">,
+    spaceFlies: boolean,
+  ): void {
+    if (!this.resultIsUp()) return;
+    const old = this.resultPrimary!;
+    const stats = { ...old.stats, attemptsLeft: next.attemptsLeft, canFlyUnranked: next.canFlyUnranked };
+    const built = this.buildResultPrimary(stats);
+    if (built.kind === old.kind) {
+      old.stats = stats;
+      if (built.kind === "again" && old.button && built.button && old.button.innerHTML !== built.button.innerHTML) {
+        old.button.innerHTML = built.button.innerHTML;
+      }
+    } else {
+      const hadFocus = old.nodes.some((n) => n.contains(document.activeElement));
+      const first = old.nodes[0]!;
+      for (const node of built.nodes) first.insertAdjacentElement("beforebegin", node);
+      if (hadFocus) this.focusRankSlot();
+      for (const node of old.nodes) node.remove();
+      this.resultPrimary = built;
+      this.noteKeysMoved();
+    }
+    this.setResultSpaceFlies(spaceFlies);
+  }
+
+  /**
+   * The medal this result shows, once the day's filed best is known. The original layout names the
+   * best of the day; layout 2's bar is this run's own, so it changes only when `barScore` says the
+   * run does not count.
+   */
+  updateGameOverMedal(medal: NonNullable<GameOverStats["dailyMedal"]>, barScore?: number): void {
+    if (!this.resultIsUp()) return;
+    const line = document.getElementById("medal-earned");
+    if (line) {
+      line.className = `medal-earned${medal.tier ? ` ${medal.tier}` : ""}`;
+      line.innerHTML = medal.tier ? `${medalIconHtml(medal.tier)} ${MEDAL_LABEL[medal.tier]} MEDAL` : (medal.hint ?? "");
+    }
+    const bar = this.root.querySelector(".rv-medal");
+    const { stats } = this.resultPrimary!;
+    const next = bar && barScore !== undefined ? buildMedalBar({ ...stats, score: barScore }) : null;
+    if (next) bar!.replaceWith(next);
   }
 
   /** Result-screen slide: eased up out of the death veil (ui.result deathMoment). */
@@ -4321,37 +4468,8 @@ export class Ui {
     }
 
     const capped = stats.attemptsLeft !== undefined;
-    const canRetry = !stats.unranked && (!capped || stats.attemptsLeft! > 0);
     const actions = this.el("div", "gameover-actions", "");
-    if (stats.unranked && this.cb.onLaunchUnranked) {
-      const retryUnranked = this.button("", true, () => this.cb.onLaunchUnranked?.());
-      retryUnranked.classList.add("gameover-primary");
-      retryUnranked.dataset.action = "fly-unranked";
-      retryUnranked.innerHTML = `<span>FLY UNRANKED</span><span class="rv-primary-sub">PRACTICE · NOT RANKED</span>`;
-      actions.appendChild(retryUnranked);
-    } else if (canRetry) {
-      const sub = capped
-        ? `${stats.attemptsLeft} ${stats.attemptsLeft === 1 ? "ATTEMPT" : "ATTEMPTS"} LEFT`
-        : stats.daily
-          ? "DAILY PATROL"
-          : stats.gameMode === "ironrain"
-            ? "IRON RAIN"
-            : "";
-      const retry = this.button("", true, () => this.cb.onRestart());
-      retry.classList.add("gameover-primary");
-      retry.innerHTML = `<span>FLY AGAIN</span>${sub ? `<span class="rv-primary-sub">${sub}</span>` : ""}`;
-      actions.appendChild(retry);
-    } else {
-      actions.appendChild(this.el("div", "daily-locked", "All patrols complete."));
-      actions.appendChild(this.el("div", "daily-locked-sub", `Next patrol at ${dailyResetLabel()}`));
-      if (stats.canFlyUnranked && this.cb.onLaunchUnranked) {
-        const unranked = this.button("", false, () => this.cb.onLaunchUnranked?.());
-        unranked.classList.add("gameover-primary", "chamfer");
-        unranked.dataset.action = "fly-unranked";
-        unranked.innerHTML = `<span>FLY UNRANKED</span><span class="rv-primary-sub">PRACTICE · NOT RANKED</span>`;
-        actions.appendChild(unranked);
-      }
-    }
+    this.appendResultPrimary(actions, stats);
     // GOLD_CARD_BELOW (resultView.ts): false puts the card right under FLY AGAIN
     if (!GOLD_CARD_BELOW && stats.showGoldPatrolCta) actions.appendChild(this.goldPatrolPitch(stats.fairnessGoldCopy));
     // Place #rank-line (guest callsign save prompt & rank board) ABOVE SHARE so
@@ -4378,9 +4496,7 @@ export class Ui {
     menuBtn.classList.add("small-btn", "chamfer");
     navRow.appendChild(menuBtn);
     actions.appendChild(navRow);
-    if (!stats.touchDevice && (canRetry || stats.unranked)) {
-      actions.appendChild(this.el("div", "field-hint center gameover-space-hint", "Space to fly again"));
-    }
+    this.syncSpaceHint(navRow, stats, true);
     this.appendGameOverClipControls(actions, stats);
     actions.appendChild(this.gameOverDetailsToggle(stats));
     // GOLD_CARD_BELOW (resultView.ts): true = below the actions, the chips and the board

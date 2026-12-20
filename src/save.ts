@@ -220,7 +220,7 @@ export interface DailyBestResult {
   maxMultiplier: number;
   /** Daily board rank at submit time (null = unranked / signed out). */
   rank: number | null;
-  /** 1-based attempt number that produced this result. */
+  /** 1-based attempt number that produced this result; 0 when this device does not know. */
   attempt: number;
 }
 
@@ -339,11 +339,193 @@ export function dailyAttemptsLeft(maxAttempts = DAILY_MAX_ATTEMPTS): number {
   return Math.max(0, cap - loadDailyAttempts().used);
 }
 
+// --- The day's count, squared with the server's ---
+//
+// The stored `used` mixes launches from this page with filings the server already counted.
+// Adding the two charges a flight twice, and the larger of the two drops a quit the server
+// never hears about. So each launch from this page is remembered until the day is over, with
+// what is proven about it, and the count is worked out again from those facts whenever the
+// server speaks. In memory only: a reload starts over from the stored number, which a reply
+// never lowers. Limit: launches in another tab, or before a reload, are known only through
+// that number, so one of those that never filed can be missing next to other devices' filings.
+
+/** One ranked launch from this page. */
+export interface DailySpend {
+  /** Patrol date it is charged to. */
+  date: string;
+  /** Owner of the stored day it was charged on. */
+  owner: string | undefined;
+  /** Sign-in it counts for (Api.session); null for a guest's flight nobody filed. */
+  session: number | null;
+  /** The stored count right after its launch. */
+  launchUsed: number;
+  /** When its first send that may have been stored left; null while none may have been. */
+  sentAt: number | null;
+  /** The server said it stored this flight. */
+  stored: boolean;
+  /** The server's count with this flight in it, when it said so. */
+  filed: number | null;
+  result: Pick<DailyBestResult, "score" | "time" | "maxMultiplier"> | null;
+}
+
+/** What the server reported for one sign-in and date. */
+interface ReportedDay {
+  date: string;
+  session: number;
+  /** Each count it reported, and when that first arrived. */
+  counts: Map<number, number>;
+  best: number;
+  bestAt: number;
+  /** Count in the reply the best's rank came from: an older reply has an older rank. */
+  rankedAt: number;
+}
+
+/** In launch order. */
+let spends: DailySpend[] = [];
+let latestSpend: DailySpend | null = null;
+let reported: ReportedDay | null = null;
+/** The best entry known to be on the board, kept while an unfiled flight stands in its place. */
+let filedBest: { date: string; owner: string | undefined; best: DailyBestResult; at: number } | null = null;
+/** Orders sends and replies. */
+let clock = 0;
+
+function spendsOf(session: number | null, date: string): DailySpend[] {
+  return session === null ? [] : spends.filter((s) => s.session === session && s.date === date);
+}
+
+/**
+ * Filings the server counted that cannot be this page's own. A report includes every own flight
+ * the server numbered up to it, and may include any that had left by the time it arrived.
+ * `upTo` looks only at the reports as of that count.
+ */
+function filedElsewhere(session: number, date: string, upTo = Infinity): number {
+  if (!reported || reported.session !== session || reported.date !== date) return 0;
+  const own = spendsOf(session, date);
+  let most = 0;
+  for (const [count, at] of reported.counts) {
+    if (count > upTo) continue;
+    const maybeOwn = own.filter((s) =>
+      s.filed !== null ? s.filed <= count : s.sentAt !== null && s.sentAt < at,
+    ).length;
+    most = Math.max(most, count - maybeOwn);
+  }
+  return most;
+}
+
+/** The fewest attempts this sign-in can have used: filings from elsewhere plus every launch here. */
+function provenUsed(session: number | null, date: string): number {
+  return session === null ? 0 : filedElsewhere(session, date) + spendsOf(session, date).length;
+}
+
+/** Which attempt of the day this launch was, by everything known now. */
+export function dailySpendAttempt(spend: DailySpend): number {
+  const nth = spendsOf(spend.session, spend.date).indexOf(spend) + 1;
+  // filed on an older server, without a number: later reports cannot say what came before it
+  const unnumbered = spend.stored && spend.filed === null;
+  if (spend.session === null || nth === 0 || unnumbered) return Math.max(1, spend.launchUsed);
+  return Math.max(spend.launchUsed, filedElsewhere(spend.session, spend.date, spend.filed ?? Infinity) + nth);
+}
+
+function noteReport(session: number | null, date: string, used: number, best: number): void {
+  if (session === null) return;
+  if (!reported || reported.session !== session || reported.date !== date) {
+    reported = { date, session, counts: new Map(), best: 0, bestAt: 0, rankedAt: 0 };
+  }
+  clock += 1;
+  if (!reported.counts.has(used)) reported.counts.set(used, clock);
+  if (best > reported.best) Object.assign(reported, { best, bestAt: clock });
+}
+
+/** On the board for certain: it carries a rank, or it came from the server in the first place. */
+function isFiledEntry(b: DailyBestResult): boolean {
+  return b.rank !== null || b.attempt < 1;
+}
+
+function rememberFiled(state: DailyAttempts, best: DailyBestResult): void {
+  const same = filedBest?.date === state.date && filedBest.owner === state.owner && filedBest.best.score === best.score;
+  filedBest = { date: state.date, owner: state.owner, best: { ...best }, at: same ? filedBest!.at : ++clock };
+}
+
+/** The flight from this page an entry describes. */
+function flownHere(b: DailyBestResult, date: string): DailySpend | undefined {
+  return spends.find((s) => s.date === date && s.result?.score === b.score && s.result.time === b.time);
+}
+
+/** A launch's number can turn out higher once the server has told of filings from elsewhere. */
+function refreshAttempt(date: string, best: DailyBestResult | null): void {
+  const spend = best && best.attempt > 0 ? flownHere(best, date) : undefined;
+  if (best && spend && spend.session !== null) best.attempt = dailySpendAttempt(spend);
+}
+
+/**
+ * The day's filed best, with only the details proven to be its own. A score the server named but
+ * this device cannot place has no time, multiplier, rank or attempt (0 = unknown; the app's
+ * decoder needs a number): never those of a flight that merely scored the same.
+ */
+function filedEntry(state: DailyAttempts, session: number | null, score: number): DailyBestResult | null {
+  if (score <= 0) return null;
+  const kept =
+    filedBest?.date === state.date && filedBest.owner === state.owner && filedBest.best.score === score
+      ? filedBest
+      : null;
+  const stored = state.best?.score === score && isFiledEntry(state.best) ? state.best : null;
+  const known = kept && kept.best.attempt > 0 ? kept.best : stored && stored.attempt > 0 ? stored : null;
+  // a score already on the board before this flight was sent is some other flight's
+  const knownAt = Math.min(
+    kept?.at ?? Infinity,
+    reported?.session === session && reported.date === state.date && reported.best === score
+      ? reported.bestAt
+      : Infinity,
+  );
+  const flown = spendsOf(session, state.date).find(
+    (s) => s.stored && s.result?.score === score && s.sentAt !== null && s.sentAt < knownAt,
+  );
+  // a rank told before the flight could be placed is this same best's
+  const rank = (kept?.best ?? stored)?.rank ?? null;
+  const entry: DailyBestResult = known
+    ? { ...known }
+    : flown?.result
+      ? { ...flown.result, rank, attempt: dailySpendAttempt(flown) }
+      : { score, time: 0, maxMultiplier: 1, rank, attempt: 0 };
+  refreshAttempt(state.date, entry);
+  return entry;
+}
+
+/**
+ * Make the stored day this pilot's. A day nobody owned is taken over as it is. Another pilot's is
+ * started over, with only what this sign-in flew, so Account A's attempts/best never lock out
+ * Account B or unlock unranked early.
+ */
+function claimDay(state: DailyAttempts, owner: string | undefined, session: number | null): DailyAttempts {
+  if (!owner || state.owner === owner) return state;
+  if (!state.owner) {
+    for (const s of spends) if (s.date === state.date) s.owner ??= owner;
+    if (filedBest?.date === state.date) filedBest.owner ??= owner;
+    return { ...state, owner };
+  }
+  const next: DailyAttempts = { date: state.date, used: 0, best: null, owner };
+  for (const s of spendsOf(session, state.date)) {
+    s.owner = owner;
+    next.used += 1;
+    if (s.result && s.result.score >= (next.best?.score ?? 0)) {
+      next.best = { ...s.result, rank: null, attempt: dailySpendAttempt(s) };
+    }
+  }
+  return next;
+}
+
+/** The stored count includes this launch: the day has not turned, nor changed hands, since. */
+function chargedOn(state: DailyAttempts, spend: DailySpend): boolean {
+  return spend.date === state.date && (!spend.owner || spend.owner === state.owner);
+}
+
+const normCallsign = (callsign?: string | null): string | undefined => callsign?.trim().toLowerCase() || undefined;
+
 /**
  * Fold server-reported today attempts & best (from GET /api/me `dailyToday`)
  * into localStorage so cross-device play (desktop -> phone) never shows stale
- * attempts remaining. Uses Math.max(localUsed, serverUsed) and keeps the
- * higher daily best.
+ * attempts remaining. Never lowers this pilot's count or best. `session` is the
+ * sign-in it was read for; without one the larger count simply wins.
  */
 export function syncDailyAttemptsFromServer(
   server: {
@@ -352,59 +534,19 @@ export function syncDailyAttemptsFromServer(
     best: number;
   },
   ownerCallsign?: string | null,
+  session: number | null = null,
 ): DailyAttempts {
-  const state = loadDailyAttempts();
-  if (!server || server.date !== state.date) return state;
+  const before = loadDailyAttempts();
+  if (!server || server.date !== before.date) return before;
   const serverUsed = Number.isFinite(server.used) ? Math.max(0, Math.floor(server.used)) : 0;
   const serverBest = Number.isFinite(server.best) ? Math.max(0, Math.floor(server.best)) : 0;
-  const normOwner =
-    typeof ownerCallsign === "string" && ownerCallsign.trim().length > 0
-      ? ownerCallsign.trim().toLowerCase()
-      : undefined;
-
-  // Switching to a different signed-in account on the same device: overwrite
-  // with the new account's server state so Account A's attempts/best never
-  // lock out Account B or unlock unranked early.
-  if (state.owner && normOwner && state.owner !== normOwner) {
-    const next: DailyAttempts = {
-      date: state.date,
-      used: serverUsed,
-      best:
-        serverBest > 0
-          ? {
-              score: serverBest,
-              time: 0,
-              maxMultiplier: 1,
-              rank: null,
-              attempt: Math.max(1, serverUsed),
-            }
-          : null,
-      owner: normOwner,
-    };
-    saveDailyAttempts(next);
-    return next;
-  }
-
-  let dirty = false;
-  if (normOwner && state.owner !== normOwner) {
-    state.owner = normOwner;
-    dirty = true;
-  }
-  if (serverUsed > state.used) {
-    state.used = serverUsed;
-    dirty = true;
-  }
-  if (serverBest > 0 && (!state.best || serverBest > state.best.score)) {
-    state.best = {
-      score: serverBest,
-      time: state.best?.time ?? 0,
-      maxMultiplier: state.best?.maxMultiplier ?? 1,
-      rank: state.best?.rank ?? null,
-      attempt: Math.max(1, state.used),
-    };
-    dirty = true;
-  }
-  if (dirty) saveDailyAttempts(state);
+  const was = JSON.stringify(before);
+  const state = claimDay(before, normCallsign(ownerCallsign), session);
+  noteReport(session, state.date, serverUsed, serverBest);
+  state.used = Math.max(state.used, serverUsed, provenUsed(session, state.date));
+  if (serverBest > (state.best?.score ?? 0)) state.best = filedEntry(state, session, serverBest);
+  else refreshAttempt(state.date, state.best);
+  if (JSON.stringify(state) !== was) saveDailyAttempts(state);
   return state;
 }
 
@@ -413,14 +555,127 @@ export function useDailyAttempt(): DailyAttempts {
   const state = loadDailyAttempts();
   state.used += 1;
   saveDailyAttempts(state);
+  latestSpend = {
+    date: state.date,
+    owner: state.owner,
+    session: null,
+    launchUsed: state.used,
+    sentAt: null,
+    stored: false,
+    filed: null,
+    result: null,
+  };
+  spends = [...spends.filter((s) => s.date === state.date), latestSpend];
   return state;
 }
 
+/** The attempt useDailyAttempt just consumed, put down to the sign-in that flies it. Null if none was. */
+export function takeDailySpend(session: number | null): DailySpend | null {
+  const spend = latestSpend;
+  latestSpend = null;
+  if (spend) spend.session = session;
+  return spend;
+}
+
 /** Return an attempt (death inside the free-death window — the run is free). */
-export function refundDailyAttempt(): void {
+export function refundDailyAttempt(spend?: DailySpend | null): void {
   const state = loadDailyAttempts();
-  state.used = Math.max(0, state.used - 1);
+  if (spend) {
+    spends = spends.filter((s) => s !== spend);
+    if (!chargedOn(state, spend)) return;
+  }
+  state.used = Math.max(0, state.used - 1, spend ? provenUsed(spend.session, state.date) : 0);
   saveDailyAttempts(state);
+}
+
+/**
+ * This flight's score is leaving for `session`. It, and any later launch that had no pilot yet,
+ * count for that sign-in; an earlier guest flight stays only in the stored count. Returns what to
+ * call when this send is proven not to have been stored.
+ */
+export function dailySpendSent(spend: DailySpend, session: number): () => void {
+  const from = spends.indexOf(spend);
+  if (from >= 0) for (const s of spends.slice(from)) s.session ??= session;
+  spend.session = session;
+  const before = spend.sentAt;
+  spend.sentAt ??= ++clock;
+  return () => {
+    spend.sentAt = before;
+  };
+}
+
+/** Who a score reply is for: the sign-in it was sent under and its callsign. */
+export interface DailyPilot {
+  session: number;
+  callsign: string;
+}
+
+/**
+ * The server filed this flight and said how the day stands. Charges it to the day it was really
+ * filed on, once. False when that is not today: the new day is left alone.
+ */
+export function recordDailyFiling(
+  spend: DailySpend | null,
+  pilot: DailyPilot,
+  day: { date: string; used: number; best: number },
+  rank: number | null,
+): boolean {
+  let state = loadDailyAttempts();
+  if (spend) Object.assign(spend, { stored: true, filed: day.used });
+  if (day.date !== state.date) return false;
+  if (spend && spend.date !== day.date) {
+    // launched before midnight, filed after: it is the new day's, ahead of anything launched since
+    spends = [spend, ...spends.filter((s) => s !== spend)];
+    Object.assign(spend, { date: day.date, launchUsed: 0 });
+  }
+  state = claimDay(state, normCallsign(pilot.callsign), pilot.session);
+  if (spend) spend.owner = state.owner;
+  noteReport(pilot.session, day.date, day.used, day.best);
+  state.used = Math.max(state.used, day.used, provenUsed(pilot.session, day.date));
+  const filed = filedEntry(state, pilot.session, reported!.best);
+  if (filed) {
+    // the rank is that of the day's best, whichever flight the reply was for
+    if (rank !== null && filed.score === day.best && day.used >= reported!.rankedAt) {
+      filed.rank = rank;
+      reported!.rankedAt = day.used;
+    }
+    rememberFiled(state, filed);
+    if (!state.best || state.best.score <= filed.score) state.best = filed;
+  }
+  refreshAttempt(state.date, state.best);
+  saveDailyAttempts(state);
+  return true;
+}
+
+/**
+ * The server refused this flight because the day's ranked attempts were already filed. Gives its
+ * launch back, takes the reported count, and puts the filed best back in place of any flight the
+ * board does not have. A null `best` is an older server that does not say: then only a flight
+ * known not to be on the board is dropped, for the best filed one this device knows of.
+ */
+export function recordDailyRefusal(
+  spend: DailySpend | null,
+  pilot: DailyPilot,
+  day: { date: string; used: number; best: number | null },
+): boolean {
+  let state = loadDailyAttempts();
+  const shown = state.best ? flownHere(state.best, state.date) : undefined;
+  spends = spends.filter((s) => s !== spend);
+  if (day.date !== state.date) return false;
+  if (spend && chargedOn(state, spend)) state.used = Math.max(0, state.used - 1);
+  state = claimDay(state, normCallsign(pilot.callsign), pilot.session);
+  noteReport(pilot.session, day.date, day.used, day.best ?? 0);
+  state.used = Math.max(state.used, day.used, provenUsed(pilot.session, day.date));
+  const unfiled = !!shown && (shown === spend || (!shown.stored && shown.sentAt === null));
+  if (day.best !== null) {
+    state.best = filedEntry(state, pilot.session, reported!.best);
+  } else if (state.best && unfiled && !isFiledEntry(state.best)) {
+    const kept = filedBest?.date === state.date && filedBest.owner === state.owner ? filedBest.best.score : 0;
+    state.best = filedEntry(state, pilot.session, Math.max(reported!.best, kept));
+  }
+  if (state.best && isFiledEntry(state.best)) rememberFiled(state, state.best);
+  saveDailyAttempts(state);
+  return true;
 }
 
 // Patrol Complete popup: once per Pacific patrol day, the first time
@@ -450,11 +705,17 @@ export function consumePatrolCompletePopup(
 }
 
 /** Record a finished daily run if it beats (or first sets) today's best. */
-export function recordDailyResult(result: Omit<DailyBestResult, "attempt">): DailyBestResult {
+export function recordDailyResult(
+  result: Omit<DailyBestResult, "attempt">,
+  spend?: DailySpend | null,
+): DailyBestResult {
   const state = loadDailyAttempts();
   const attempt = Math.max(1, state.used);
   const entry: DailyBestResult = { ...result, attempt };
+  if (spend) spend.result = { score: result.score, time: result.time, maxMultiplier: result.maxMultiplier };
   if (!state.best || entry.score >= state.best.score) {
+    // not on the board yet: keep the filed best it covers in case it never gets there
+    if (state.best && result.rank === null && isFiledEntry(state.best)) rememberFiled(state, state.best);
     state.best = entry;
     saveDailyAttempts(state);
     return entry;

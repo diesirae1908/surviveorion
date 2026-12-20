@@ -115,6 +115,8 @@ export interface SubmitResult {
   nextWingmate?: { callsign: string; score: number } | null;
   /** Rank on today's Daily Patrol board (daily runs only). */
   dailyRank?: number | null;
+  /** Daily filings: the patrol date it was filed on, with that day's count and best. Older servers leave it out. */
+  daily?: DailyTodayInfo;
   /** Daily Orders result, present only while the `orders` switch is on for the date. */
   orders?: { done: string[]; new: string[]; ladder: LadderInfo & { tierUp: boolean } };
 }
@@ -192,9 +194,22 @@ export class ApiError extends Error {
     message: string,
     readonly status: number,
     readonly code?: string,
+    /** How the day stands, when the Daily limit refused a score. Older servers leave it out. */
+    readonly daily?: DailyTodayInfo,
   ) {
     super(message);
   }
+}
+
+/** A reply's `daily` facts, or undefined when they are absent or not usable as a whole. */
+function readDaily(v: unknown): DailyTodayInfo | undefined {
+  if (!v || typeof v !== "object") return undefined;
+  const { date, used, best } = v as Partial<Record<keyof DailyTodayInfo, unknown>>;
+  if (typeof date !== "string" || !/^\d{4}-\d{2}-\d{2}$/.test(date)) return undefined;
+  // every reply that carries them counts at least one filing
+  if (!Number.isInteger(used) || (used as number) < 1) return undefined;
+  if (typeof best !== "number" || !Number.isFinite(best) || best < 0) return undefined;
+  return { date, used: used as number, best: Math.floor(best) };
 }
 
 const TOKEN_KEY = "orion.session";
@@ -220,6 +235,7 @@ export const SUPERSEDED = "CLIENT_SUPERSEDED";
 export function scoreFailure(e: unknown): "retry" | "refused" | "unsure" {
   if (!(e instanceof ApiError)) return "unsure";
   if (e.code === UNSENT) return "retry";
+  if (isDailyCap(e)) return "refused";
   if (e.status < 400 || e.status >= 500 || e.status === 408) return "unsure";
   // request() builds this text when the body carried no reason, so a proxy may have answered
   if (e.message === `request failed (${e.status})`) return "unsure";
@@ -229,8 +245,21 @@ export function scoreFailure(e: unknown): "retry" | "refused" | "unsure" {
   return "refused";
 }
 
+/** The server's words for a Daily filed past the day's ranked attempts. */
+export const DAILY_CAP_REASON = "daily attempt limit reached, next patrol at midnight Pacific";
+
+/**
+ * The day's ranked attempts were already filed. Other limits are a 429 too, so only the server's
+ * code says it, or the exact sentence of a server from before that code.
+ */
+export function isDailyCap(e: ApiError): boolean {
+  return e.status === 429 && (e.code === "DAILY_LIMIT" || e.message === DAILY_CAP_REASON);
+}
+
 export class Api {
   private token: string | null = localStorage.getItem(TOKEN_KEY);
+  /** Sign-ins and sign-outs on this page. A callsign cannot tell two of them apart. Never stored. */
+  private sessions = 0;
   user: UserInfo | null = null;
   googleClientId = "";
   /** Incoming friend requests awaiting an answer (menu badge). */
@@ -269,6 +298,11 @@ export class Api {
   /** A session is held, even while /api/me has not named its pilot yet. */
   get hasSession(): boolean {
     return !!this.token;
+  }
+
+  /** Number of the sign-in held now: a reply to a request from another one may not write here. */
+  get session(): number {
+    return this.sessions;
   }
 
   /** False once another tab signed this device in as someone else (or out). */
@@ -310,12 +344,14 @@ export class Api {
         data.error ?? `request failed (${res.status})`,
         res.status,
         typeof data.code === "string" ? data.code : undefined,
+        readDaily(data.daily),
       );
     }
     return data as T;
   }
 
   private setSession(token: string, user: UserInfo): void {
+    this.sessions += 1;
     this.token = token;
     this.user = user;
     localStorage.setItem(TOKEN_KEY, token);
@@ -354,7 +390,7 @@ export class Api {
       this.dailyToday = me.dailyToday;
       try {
         // the local day belongs to whoever this device is signed in as now
-        if (this.ownsDevice) syncDailyAttemptsFromServer(me.dailyToday, this.user?.callsign);
+        if (this.ownsDevice) syncDailyAttemptsFromServer(me.dailyToday, this.user?.callsign, this.session);
       } catch {
         // private mode / storage unavailable
       }
@@ -415,6 +451,7 @@ export class Api {
       return; // server offline — community features hidden
     }
     if (this.token) {
+      const session = this.session;
       try {
         const me = await this.request<{
           user: UserInfo;
@@ -429,6 +466,7 @@ export class Api {
           stripeCustomer?: boolean;
           stripeBilling?: boolean;
         }>("GET", "/api/me");
+        if (this.session !== session) return; // someone signed in meanwhile: not their profile
         this.user = me.user;
         this.pendingFriends = me.pendingFriends ?? 0;
         this.hasPassword = me.hasPassword ?? true;
@@ -443,7 +481,8 @@ export class Api {
           }
         }
       } catch (e) {
-        if (e instanceof ApiError && e.status === 401) {
+        if (e instanceof ApiError && e.status === 401 && this.session === session) {
+          this.sessions += 1;
           this.token = null;
           localStorage.removeItem(TOKEN_KEY);
         }
@@ -558,6 +597,7 @@ export class Api {
   }
 
   private clearLocalSession(): void {
+    this.sessions += 1;
     this.token = null;
     this.user = null;
     this.clipInbox = false;
@@ -589,6 +629,7 @@ export class Api {
   /** Re-fetch GET /api/me (after Stripe checkout return, etc.). */
   async refreshAccount(): Promise<void> {
     if (!this.token) return;
+    const session = this.session;
     try {
       const me = await this.request<{
         user: UserInfo;
@@ -603,6 +644,7 @@ export class Api {
         stripeCustomer?: boolean;
         stripeBilling?: boolean;
       }>("GET", "/api/me");
+      if (this.session !== session) return; // another pilot signed in meanwhile: not their profile
       this.user = me.user;
       this.pendingFriends = me.pendingFriends ?? 0;
       this.hasPassword = me.hasPassword ?? true;
@@ -625,6 +667,7 @@ export class Api {
       return;
     }
     if (stored !== this.token) {
+      this.sessions += 1;
       this.token = stored;
       this.user = null;
     }
@@ -642,7 +685,7 @@ export class Api {
       this.setMeOrders(null);
       return;
     }
-    const token = this.token;
+    const session = this.session;
     try {
       const me = await this.request<{
         clipInbox?: boolean;
@@ -652,10 +695,10 @@ export class Api {
         stripeCustomer?: boolean;
         stripeBilling?: boolean;
       }>("GET", "/api/me");
-      if (this.token !== token) return; // another pilot signed in meanwhile: not their profile
+      if (this.session !== session) return; // another pilot signed in meanwhile: not their profile
       this.applyMeFields(me);
     } catch {
-      if (this.token === token) this.clipInbox = false;
+      if (this.session === session) this.clipInbox = false;
     }
   }
 
@@ -782,7 +825,7 @@ export class Api {
     /** 0-based index of this run, frozen at its result (a later flight moves the live count). */
     runIndex?: number;
   }): Promise<SubmitResult> {
-    const token = this.token;
+    const session = this.session;
     return this.request<SubmitResult>("POST", "/api/scores", {
       ...run,
       fairnessAware: true,
@@ -790,8 +833,8 @@ export class Api {
       // 0-based index of the run just finished. onGameOver bumps the count first.
       runIndex: run.runIndex ?? Math.max(0, loadRunCount() - 1),
     }).then((r) => {
-      if (this.token === token) this.applyOrdersResult(r.orders, run.dailyDate);
-      return r;
+      if (this.session === session) this.applyOrdersResult(r.orders, run.dailyDate);
+      return { ...r, daily: readDaily(r.daily) };
     });
   }
 

@@ -581,6 +581,8 @@ export interface PageOptions {
   search?: string;
   /** "localhost" opens the preview switches. */
   host?: string;
+  /** Receives what the page posts to the app around it. Absent: a website, no app. */
+  native?: (message: any) => void;
 }
 
 export class Page {
@@ -694,6 +696,12 @@ export class Page {
       AudioContext: anything(),
       webkitAudioContext: undefined,
       MediaRecorder: undefined,
+      // nothing scrolls here, so nothing ever comes into view
+      IntersectionObserver: class {
+        observe() {}
+        unobserve() {}
+        disconnect() {}
+      },
       innerWidth: 1200,
       innerHeight: 800,
       devicePixelRatio: 1,
@@ -701,6 +709,7 @@ export class Page {
       screen: { width: 1200, height: 800 },
     };
     Object.assign(window, globals);
+    if (opts.native) window.webkit = { messageHandlers: { orion: { postMessage: opts.native } } };
     const names = ["window", "self", "globalThis", ...Object.keys(globals)];
     const run = new Function(...names, `${code}\n`);
     run(window, window, window, ...Object.values(globals));

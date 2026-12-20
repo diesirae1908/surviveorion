@@ -223,6 +223,16 @@ for (const fmt of ["square", "story"] as ShareCardFormat[]) {
   assert.equal(effectiveShareFormat({ ...full, resultParams: { shareV2: true, stories: true } }, "square"), "square");
 }
 
+// --- attempt line: left out when the attempt is unknown (0) or the run was a preview ---
+{
+  const attemptLines = (s: ShareStats) => buildShareText(s).split("\n").filter((l) => /attempt/.test(l));
+  assert.deepEqual(attemptLines(full), ["attempt 1/3"]);
+  assert.deepEqual(attemptLines({ ...full, attempt: 9, maxAttempts: 5 }), ["attempt 5/5"], "never past the cap");
+  assert.deepEqual(attemptLines({ ...full, preview: true }), []);
+  const unknown = buildShareText({ ...full, attempt: 0 });
+  assert.equal(unknown, buildShareText(full).replace("attempt 1/3\n", ""), "only that line goes");
+}
+
 // --- challenge link (ui.challenge): absent fields = today's output, byte for byte ---
 {
   const lines = buildShareText(full).split("\n");

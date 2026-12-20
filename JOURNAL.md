@@ -4,6 +4,19 @@ Newest first. Every substantive change gets a dated entry here (what changed,
 why, commit hash, follow-ups), committed together with the work. See
 `AGENTS.md` -> "Recording your work".
 
+## 2026-12-19 PT: A filed Daily corrects the day's attempts and best
+
+- Why: a guest who signed in to file a Daily kept the guest's own count. With earlier filings from another device, the result offered ranked flights the server would refuse, held practice back, and showed a refused score as the day's best with a medal. The old sync also lent one flight's time, rank and attempt to another's score.
+- What (`server/index.mjs`): a ranked Daily filing answers with `daily: { date, used, best }`, read in the same transaction. The cap refusal keeps its 429 and sentence, and adds `code: "DAILY_LIMIT"` and the same `daily`. Nothing else in the replies, the rules or the database changes.
+- What (`src/save.ts`): each ranked launch from this page is remembered in memory with what is proven about it, and the count is worked out from those facts plus what the server reports. Adding the reply to the local count charges a flight twice; taking the larger of the two drops a quit. The stored shape is unchanged. A best this device cannot place has time 0, multiplier 1, no rank and attempt 0 (unknown).
+- What (`src/api.ts`, `src/main.ts`): replies write only under the sign-in that sent them, on a device still theirs, and on the day the server names. At the cap there is no Retry, and no medal, rank or attempt is claimed for the refused score. An older server's cap is known by its exact sentence only. The app's copy of the day is sent again after a correction.
+- What (`src/ui.ts`): both result layouts and an open lobby are corrected in place. The two layouts now share the code for their main action.
+- What (keys): Space and Enter no longer leave a score that waits for its Retry, wherever the focus is. The buttons still do.
+- Also: an early death on a past patrol no longer hands back one of today's attempts.
+- Tests: new "day:" cases in `scripts/test-guest-save.ts` in both layouts, the real route on a temporary database in `scripts/test-slice2-gameplay.ts`, the share's attempt line in `scripts/test-share-card.ts`. One earlier expectation changed: after a cap refusal the day has no best instead of the refused one. `npx tsc --noEmit` passes. Full `npm test` not run here. Not checked in a browser.
+- Limits: launches in another tab, or before a reload, are known only through the stored count, so a quit there can be missing next to another device's filings. A launch made while a save is still out can be refused later. An unplaced best is shared with time 0:00 and x1.0. A callsign change counts as another owner of the stored day.
+- No new copy. Commit: `git log --grep "Daily attempts follow the server"`.
+
 ## 2026-12-19 PT: A result stays on its own patrol, and its actions work when shown
 
 - Why: review of the first guest save found five gaps. A signed-in flight filed after midnight was labelled with the day before and left out of the new day's record. Space did nothing on a saved rank despite the hint. The challenge button asked for a name with no field left. An older guest's first key was dropped when the session changed during startup repair. A direct login showed the save question again while the score was already out.

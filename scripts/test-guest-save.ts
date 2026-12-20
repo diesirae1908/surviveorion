@@ -35,6 +35,9 @@ const LATE = Date.parse(`${NEXT}T07:59:20Z`); // 40 s before midnight Pacific
 /** Patrol 1 flew on July 14, 2026. */
 const number = (day: string): number => (Date.parse(day) - Date.parse("2026-07-14")) / 86_400_000 + 1;
 const TAKEN = "that callsign is taken, pick another name";
+const CAPPED = "daily attempt limit reached, next patrol at midnight Pacific";
+/** A best the server named and this device cannot place: nothing made up around the score. */
+const bare = (score: number) => ({ score, time: 0, maxMultiplier: 1, rank: null, attempt: 0 });
 
 type Reply = { status?: number; body?: unknown; lost?: boolean; cut?: boolean };
 type Call = { path: string; body: any; pilot: string | null; limit: string | null };
@@ -46,7 +49,21 @@ class Server {
   sessions = new Map<string, string>();
   guests = new Map<string, string>();
   pilots = new Map<string, string>([["OrbitQA", "password1"], ["VegaQA", "password2"]]);
-  filed: { pilot: string; score: number; token: unknown }[] = [];
+  filed: { pilot: string; score: number; token: unknown; day?: string }[] = [];
+  /**
+   * A current server: it enforces `cap` and its score replies say how the day stands. Off, replies
+   * keep the shape older servers send, which is what every case before section 11 runs against.
+   */
+  facts = false;
+  cap = 3;
+  /** The server's own patrol date. */
+  today = DAY;
+  /** Filings under a name by an account since deleted: they count, its scores do not. */
+  ledger = new Map<string, number>();
+  /** Pilots with Gold. */
+  gold = new Set<string>();
+  /** The app's switches, for a page opened in its shell. */
+  shell = false;
   /** Next replies for a path, used up in order before the normal rules apply. */
   private next = new Map<string, Handler[]>();
   fairness = false;
@@ -94,15 +111,44 @@ class Server {
     return new Response(r.cut ? '{"tok' : JSON.stringify(r.body ?? {}), { status: r.status ?? 200 });
   };
 
+  /** Scores this pilot already has on the board, from another device. */
+  prior(pilot: string, ...scores: number[]): void {
+    for (const score of scores) this.filed.push({ pilot, score, token: null, day: this.today });
+  }
+  standing(pilot: string): { date: string; used: number; best: number } {
+    const mine = this.filed.filter((f) => f.pilot === pilot && (f.day ?? DAY) === this.today).map((f) => f.score);
+    return { date: this.today, used: Math.max(mine.length, this.ledger.get(pilot) ?? 0), best: Math.max(0, ...mine) };
+  }
+  /**
+   * Take apart the next score: `commit` is the server handling it, `reply` its answer arriving.
+   * That lets two sends be stored in one order and answered in the other.
+   */
+  split(): { commit: () => Promise<void>; reply: () => Promise<void> } {
+    const gate = (): [Promise<void>, () => Promise<void>] => {
+      let open!: () => void;
+      const shut = new Promise<void>((r) => (open = r));
+      return [shut, async () => (open(), await settle())];
+    };
+    const [stored, commit] = gate();
+    const [answered, reply] = gate();
+    this.on("/api/scores", async (c) => {
+      await stored;
+      const r = this.rules(c);
+      await answered;
+      return r;
+    });
+    return { commit, reply };
+  }
+
   me(pilot: string) {
-    const best = Math.max(0, ...this.filed.filter((f) => f.pilot === pilot).map((f) => f.score));
-    const used = this.filed.filter((f) => f.pilot === pilot).length;
+    const day = this.standing(pilot);
     return {
       user: { callsign: pilot, country: "CA" },
       guest: !this.pilots.has(pilot),
       hasPassword: this.pilots.has(pilot),
       joinedAt: 1,
-      dailyToday: { date: DAY, used, filed: used, best },
+      ...(this.gold.has(pilot) ? { tier: "premium", premiumActive: true } : {}),
+      dailyToday: { ...day, filed: day.used },
     };
   }
   rules({ path, body, pilot }: Call): Reply {
@@ -119,7 +165,13 @@ class Server {
                 "ui.result": flag({ deathMoment: true, resultV2: this.layout === "current", freezeMs: 120, shareV2: true, stories: true }),
                 "ui.hud": flag({ paceChip: true }), // reads the board in flight
                 "ui.funnel": flag({ skipIntroGate: true, skipControlModalAfterFirst: true, skippableFirstFlight: true }),
-                ...(this.fairness ? { "daily.fairness": flag({ rankedAttempts: 3, unrankedAfterCap: true, enforceForGold: true }) } : {}),
+                ...(this.shell
+                  ? {
+                      "ui.lobby": flag({ tabBar: true, briefing: false, pilotTab: true }),
+                      "app.shell": flag({ briefing: false, pilotTab: true, stories: true, minShell: 1 }),
+                    }
+                  : {}),
+                ...(this.fairness ? { "daily.fairness": flag({ rankedAttempts: this.cap, unrankedAfterCap: true, enforceForGold: true }) } : {}),
                 ...(this.rival ? { "ui.challenge": flag({ mint: true, lobbyBanner: true, paceTarget: true, resultLine: true, challengeBack: true, ogMeta: true }) } : {}),
               },
             },
@@ -150,6 +202,16 @@ class Server {
       case "/api/scores":
         if (!pilot) return { status: 401, body: { error: "not signed in" } };
         if (body.timeSurvived < 3) return { status: 422, body: { error: "run too short" } };
+        if (this.facts) {
+          const before = this.standing(pilot);
+          if (before.used >= this.cap && !(this.gold.has(pilot) && !this.fairness)) {
+            return { status: 429, body: { error: CAPPED, code: "DAILY_LIMIT", daily: before } };
+          }
+          this.filed.push({ pilot, score: body.score, token: body.runToken, day: this.today });
+          const daily = { ...this.standing(pilot), used: before.used + 1 };
+          if (this.ledger.has(pilot)) this.ledger.set(pilot, daily.used);
+          return { body: { best: 9_999_999, dailyRank: 7, worldRank: null, countryRank: null, newBadges: [], daily } };
+        }
         this.filed.push({ pilot, score: body.score, token: body.runToken });
         return { body: { best: body.score, filed: 1, dailyRank: 7, worldRank: 45, countryRank: null, newBadges: [] } };
       case "/api/run-token":
@@ -160,6 +222,7 @@ class Server {
   }
 }
 
+type At = { host?: string; search?: string; native?: (message: any) => void };
 const NAME = ".guest-save-row input";
 const LOBBY = ".daily-lobby, .lobby-v3";
 const read = (f: FakeStorage, k: string) => f.getItem(`orion.${k}`);
@@ -168,7 +231,7 @@ const read = (f: FakeStorage, k: string) => f.getItem(`orion.${k}`);
 class Pilot {
   constructor(readonly page: Page, readonly server: Server) {}
 
-  static async open(server: Server, storage = new FakeStorage(), now = NOON, at: { host?: string; search?: string } = {}): Promise<Pilot> {
+  static async open(server: Server, storage = new FakeStorage(), now = NOON, at: At = {}): Promise<Pilot> {
     for (const [k, v] of Object.entries({
       "briefing.v1": DAY,
       firstFlightDone: "1",
@@ -265,13 +328,47 @@ class Pilot {
   base(): void {
     this.page.tap(/base|main menu/i, ".gameover-actions");
   }
+  /** Leave a flight half way. */
+  async quit(): Promise<void> {
+    this.page.window.dispatchEvent(new this.page.window.CustomEvent("orion-native-pause"));
+    this.page.tap(/base|menu|quit/i);
+    await this.page.run(300);
+  }
+  /** Sign in from the result that is up, which files it. */
+  async login(callsign = "OrbitQA", password = "password1"): Promise<void> {
+    await this.openSignIn();
+    this.submitLogin(callsign, password);
+    await settle();
+  }
+  /** Ranked attempts the screen in front offers; 0 once it says the day is done. */
+  get left(): number | null {
+    const text = this.page.text(this.onResult ? ".gameover-actions" : LOBBY);
+    if (/All patrols complete|of \d+ flown|New mutators in/i.test(text)) return 0;
+    if (/last attempt today/i.test(text)) return 1;
+    const n = /\((\d+) left\)|(\d+) attempts? left/i.exec(text);
+    return n ? Number(n[1] ?? n[2]) : null;
+  }
+  get retry(): FakeElement | null {
+    return this.page.button(/^Retry$/, "#rank-line");
+  }
+  /** Space on the bare page. */
+  async pressSpace(): Promise<void> {
+    this.page.document.activeElement.blur();
+    this.page.key("Space");
+    await this.page.run(1500);
+  }
+  /** Something the app around the page says. */
+  async tell(event: string, detail: object): Promise<void> {
+    this.page.window.dispatchEvent(new this.page.window.CustomEvent(event, { detail }));
+    await settle();
+  }
   get live(): boolean {
     const save = this.page.$(".guest-save-row button");
     return !!this.name && !this.name.readOnly && !save?.hasAttribute("aria-disabled") && this.page.button(/Already a pilot/, "#rank-line")?.disabled === false;
   }
 }
 
-type Open = (storage?: FakeStorage, now?: number, at?: { host?: string; search?: string }) => Promise<Pilot>;
+type Open = (storage?: FakeStorage, now?: number, at?: At) => Promise<Pilot>;
 type Case = (s: Server, open: Open) => Promise<void>;
 const cases: Record<string, Case> = {
   // --- 1. the form and its requests ---
@@ -706,7 +803,10 @@ const cases: Record<string, Case> = {
       s.on("/api/scores", () => reply);
       await p.saveAs(`Pilot ${label}`.slice(0, 20));
       check(`${label}: honest message, no retry, no form`, text.test(p.slot) && !p.page.button(/Retry|Save/, "#rank-line") && !p.name, p.slot);
-      check(`${label}: one request, no rank`, s.to("/api/scores").length === 1 && p.day.best.rank == null);
+      check(`${label}: one request, no rank`, s.to("/api/scores").length === 1 && p.day.best?.rank == null);
+      // a full day proves this score is on no board, so it stops being the day's best; the rest prove nothing
+      const capped = label === "daily cap";
+      check(`${label}: the day keeps only what may count`, capped ? p.day.best === null && p.day.used === 3 : p.day.best?.score === 1000 && p.day.used === 1, p.day);
     }
   },
   async "offline before sending can be retried"(s, open) {
@@ -927,7 +1027,565 @@ const cases: Record<string, Case> = {
       check(`${held ?? "empty slot"}: key only into an empty slot`, read(storage, "guestSecret") === (held ?? "first-key"), read(storage, "guestSecret"));
     }
   },
+
+  // --- 11. a server that says how the day stands ---
+  async "day: every filing charges once"(s, open) {
+    current(s);
+    for (const path of ["login", "flown"] as const) {
+      for (const n of [0, 1, 2, 3]) {
+        const tag = `${path}, ${n} prior`;
+        const p = await filing(s, open, path, SEEDS.slice(0, n), 1000);
+        const used = Math.min(3, n + 1);
+        check(`${tag}: used ${used}`, p.day.used === used && p.day.owner === "orbitqa", p.day);
+        check(`${tag}: the result offers what is left`, p.left === 3 - used, p.page.text(".gameover-actions"));
+        const best = n < 3 ? { score: 1000, time: 42, maxMultiplier: 1, rank: 7, attempt: n + 1 } : bare(30);
+        check(`${tag}: best`, same(p.day.best, best), p.day.best);
+        check(`${tag}: one request`, s.to("/api/scores").length === 1);
+        const before = JSON.stringify(p.day);
+        if (used < 3) {
+          await p.launch();
+          check(`${tag}: the next launch is ranked and spends one`, p.day.used === used + 1 && p.flights === 2, p.day);
+          continue;
+        }
+        // no ranked way out of this result: Space goes to base, practice opens
+        p.page.tap(/FLY UNRANKED/, ".gameover-actions");
+        await p.airborne();
+        await p.crash(5_000_000);
+        check(`${tag}: practice is logged unranked and sets no best`, JSON.stringify(p.day) === before && s.to("/api/scores").length === 1 && s.to("/api/runs").at(-1)!.body.ranked === false, p.day);
+        p.base();
+        await p.page.run(300);
+        check(`${tag}: base shows the day done, practice open`, p.left === 0 && !!p.page.button(/FLY UNRANKED/) && !p.page.button(/FLY AGAIN|LAUNCH/), p.page.text(LOBBY));
+      }
+    }
+  },
+  async "day: space at the corrected limit does not fly"(s, open) {
+    current(s);
+    const p = await filing(s, open, "login", SEEDS.slice(0, 2), 1000);
+    await p.page.run(1500);
+    await p.pressSpace();
+    check("back at base, nothing spent", p.hook.state === "menu" && p.flights === 1 && p.day.used === 3, p.hook.state);
+  },
+  async "day: a refused score leaves nothing behind"(s, open) {
+    current(s);
+    for (const path of ["login", "flown"] as const) {
+      s.filed = [];
+      s.calls = [];
+      const p = await filer(s, open, path);
+      s.prior("OrbitQA", ...SEEDS);
+      const score = s.hold("/api/scores");
+      await p.fly(5_000_000);
+      if (path === "login") await p.login();
+      const medal = (): boolean => !!p.page.$(".rv-tier.got") || /MEDAL$/.test(p.page.text("#medal-earned"));
+      check(`${path}: a medal is shown while the score is out`, medal());
+      await score();
+      check(`${path}: says why, in the approved words, with no Retry`, p.slot === "Score not saved. Daily attempt limit reached, next patrol at midnight Pacific" && !p.retry, p.slot);
+      check(`${path}: filed best back, with nothing borrowed`, same(p.day.best, bare(30)) && p.day.used === 3, p.day);
+      check(`${path}: medal gone`, !medal(), p.page.text(".gameover-screen"));
+      check(`${path}: practice instead of another ranked flight`, p.left === 0 && !!p.page.button(/FLY UNRANKED/) && !p.page.button(/Fly again/i));
+      const text = await p.share();
+      check(`${path}: shared without rank, medal or attempt`, /5,000,000 pts/.test(text) && !/attempt|today|COPPER|SILVER|GOLD/.test(text), text);
+      p.base();
+      await p.page.run(300);
+      check(`${path}: base shows the filed best`, p.page.text(".lobby-score") === "30" && p.left === 0, p.page.text(LOBBY));
+      const again = await open(p.page.storage);
+      check(`${path}: and so does a reload`, again.page.text(".lobby-score") === "30" && again.left === 0 && same(again.day.best, bare(30)), again.day);
+    }
+  },
+  async "day: no unsaved or stale score replaces the filed best"(s, open) {
+    current(s);
+    for (const [label, earlier, last] of [["lower", 20, 10], ["tied", 20, 30], ["unsaved and higher", 50, 10], ["both", 50, 62]] as const) {
+      s.filed = [];
+      s.prior("OrbitQA", ...SEEDS);
+      const p = await open(new FakeStorage());
+      await p.fly(earlier);
+      await p.fly(last, 33);
+      s.on("/api/me", noProfile);
+      await p.login();
+      check(label, same(p.day.best, bare(30)) && p.day.used === 3, p.day);
+    }
+    // known from an earlier visit: its own time, rank and attempt come back, the refused flight's do not
+    s.filed = [];
+    s.prior("OrbitQA", ...SEEDS);
+    const storage = new FakeStorage();
+    const known = { score: 30, time: 18, maxMultiplier: 2, rank: 4, attempt: 1 };
+    storage.setItem("orion.session", s.session("OrbitQA"));
+    storage.setItem("orion.dailyAttempts", JSON.stringify({ date: DAY, used: 1, best: known, owner: "orbitqa" }));
+    s.on("/api/me", () => ({ body: { ...s.me("OrbitQA"), dailyToday: { date: DAY, used: 1, best: 30 } } }));
+    const p = await open(storage);
+    await p.fly(30, 99);
+    check("genuine details survive a refused tie", /limit reached/.test(p.slot) && same(p.day.best, known) && p.day.used === 3, p.day);
+  },
+  async "day: a name's older filings count, its scores do not"(s, open) {
+    current(s);
+    s.ledger.set("OrbitQA", 2);
+    const p = await filing(s, open, "login", [], 1000);
+    check("third attempt of the name", p.day.used === 3 && p.day.best.score === 1000 && p.day.best.attempt === 3 && p.left === 0, p.day);
+    s.calls = [];
+    const q = await filing(s, open, "login", [], 900);
+    check("refused with this account's own best", /limit reached/.test(q.slot) && q.day.used === 3 && q.day.best.score === 1000, q.day);
+    s.filed = [];
+    const r = await filing(s, open, "login", [], 900);
+    check("or none", r.day.used === 3 && r.day.best === null, r.day);
+  },
+  async "day: crossed sends and replies"(s, open) {
+    current(s);
+    for (const cap of [3, 6]) {
+      s.cap = cap;
+      for (const stored of ["AB", "BA"]) {
+        for (const answered of ["AB", "BA"]) {
+          for (const [a, b] of [[1000, 500], [500, 3000]] as const) {
+            const tag = `cap ${cap}, stored ${stored}, answered ${answered}, ${a}/${b}`;
+            s.filed = [];
+            s.prior("OrbitQA", 30);
+            const p = await open(new FakeStorage());
+            await p.fly(a, 40);
+            const sends: Record<string, ReturnType<Server["split"]>> = { A: s.split(), B: s.split() };
+            s.on("/api/me", noProfile);
+            await p.login();
+            await p.launch();
+            await p.crash(b, 50);
+            check(`${tag}: both out at local 2`, p.day.used === 2, p.day);
+            for (const x of stored) await sends[x]!.commit();
+            await sends[answered[0]!]!.reply();
+            check(`${tag}: never past three`, p.day.used >= 2 && p.day.used <= 3, p.day);
+            await sends[answered[1]!]!.reply();
+            check(`${tag}: three`, p.day.used === 3 && p.left === cap - 3, p.day);
+            const best = a > b ? { score: a, time: 40, attempt: 2 } : { score: b, time: 50, attempt: 3 };
+            check(`${tag}: best and its own attempt`, same({ ...best, maxMultiplier: 1, rank: 7 }, p.day.best), p.day.best);
+            check(`${tag}: the result up keeps its own flight`, new RegExp(`${b.toLocaleString()}`).test(p.page.text(".gameover-screen")) && (await p.share()).includes(`attempt 3/${cap}`), await p.share());
+          }
+        }
+      }
+    }
+  },
+  async "day: a reply while the next flight quits, is refunded or files"(s, open) {
+    current(s);
+    for (const [end, used] of [["quits", 3], ["is refunded", 2], ["files", 3]] as const) {
+      for (const when of ["in flight", "after it"]) {
+        s.filed = [];
+        s.prior("OrbitQA", 30);
+        const p = await open(new FakeStorage());
+        await p.fly(1000);
+        const score = s.hold("/api/scores");
+        s.on("/api/me", noProfile);
+        await p.login();
+        await p.launch();
+        if (when === "in flight") {
+          const screen = p.page.text();
+          await score();
+          check(`${end}, ${when}: the flight goes on`, p.hook.state === "playing" && p.page.text() === screen);
+          check(`${end}, ${when}: both charged`, p.day.used === 3, p.day);
+        }
+        if (end === "quits") await p.quit();
+        else await p.crash(500, end === "files" ? 42 : 10);
+        if (when === "after it") await score();
+        check(`${end}, ${when}: used ${used}`, p.day.used === used && p.left === 3 - used, [p.day, p.page.text()]);
+        check(`${end}, ${when}: best is the filed one`, p.day.best.score === 1000 && p.day.best.rank === 7 && p.day.best.attempt === 2, p.day.best);
+      }
+    }
+  },
+  async "day: a profile between two replies"(s, open) {
+    current(s);
+    s.shell = true;
+    for (const stored of ["AB", "BA"]) {
+      for (const stale of [false, true]) {
+        const tag = `stored ${stored}${stale ? ", profile from before" : ""}`;
+        s.filed = [];
+        const p = await app(s, open);
+        s.prior("OrbitQA", 30);
+        const sends: Record<string, ReturnType<Server["split"]>> = { A: s.split(), B: s.split() };
+        await p.fly(1000, 40);
+        await p.launch();
+        const old = stale ? s.hold("/api/me") : null;
+        if (old) await p.tell("orion-native-tier", { gold: false });
+        await p.crash(500, 50);
+        for (const x of stored) await sends[x]!.commit();
+        await sends.B!.reply();
+        if (old) await old();
+        else await p.tell("orion-native-tier", { gold: false });
+        // a count that may or may not hold the flight still out proves two; a newer one settles it
+        check(`${tag}: ${stale ? "two or three" : "three"} so far`, (p.day.used === 3 || (stale && p.day.used === 2)) && p.day.best.score === 1000, p.day);
+        await sends.A!.reply();
+        check(`${tag}: still three`, p.day.used === 3 && same(p.day.best, { score: 1000, time: 40, maxMultiplier: 1, rank: 7, attempt: 2 }), p.day);
+      }
+    }
+  },
+  async "day: a late reply leaves practice alone"(s, open) {
+    current(s);
+    const storage = new FakeStorage();
+    storage.setItem("orion.session", s.session("OrbitQA"));
+    s.prior("OrbitQA", 30, 20);
+    const p = await open(storage);
+    const score = s.hold("/api/scores");
+    await p.fly(1000);
+    check("the third flight is out, day done", p.day.used === 3 && p.left === 0 && p.slot === "Scoring…", p.slot);
+    p.page.tap(/FLY UNRANKED/);
+    await p.airborne();
+    await p.crash(5_000_000);
+    const screen = p.page.text(".gameover-screen");
+    await score();
+    check("practice result unchanged", p.page.text(".gameover-screen") === screen && !!p.page.button(/FLY UNRANKED/), p.page.text());
+    check("the filed flight got its rank", same(p.day.best, { score: 1000, time: 42, maxMultiplier: 1, rank: 7, attempt: 3 }) && p.day.used === 3, p.day);
+  },
+  async "day: a refusal under a later result"(s, open) {
+    current(s);
+    const p = await filer(s, open, "flown");
+    s.prior("OrbitQA", ...SEEDS);
+    const first = s.hold("/api/scores");
+    const second = s.hold("/api/scores");
+    await p.fly(5_000_000);
+    await p.fly(400);
+    await first();
+    const text = await p.share();
+    check("the later result keeps its own slot and score", p.slot === "Scoring…" && /400 pts/.test(text) && /attempt/.test(text), [p.slot, text]);
+    check("and is not lent the refused medal", !/MEDAL$/.test(p.page.text("#medal-earned")) && !p.page.$(".rv-tier.got") && !/COPPER|SILVER|GOLD/.test(text), p.page.text("#medal-earned"));
+    check("count and best are the server's", p.day.used === 3 && same(p.day.best, bare(30)) && p.left === 0, p.day);
+    await second();
+    check("then refused too, once each", /limit reached/.test(p.slot) && p.day.used === 3 && s.to("/api/scores").length === 2, p.day);
+  },
+  async "day: only the sign-in that sent it may write"(s, open) {
+    current(s);
+    s.shell = true;
+    s.prior("VegaQA", 77);
+    for (const refused of [false, true]) {
+      for (const back of [false, true]) {
+        const tag = `${refused ? "refused" : "filed"}, ${back ? "same pilot signed in again" : "another pilot"}`;
+        s.filed = s.filed.filter((f) => f.pilot === "VegaQA");
+        const p = await app(s, open);
+        if (refused) s.prior("OrbitQA", ...SEEDS);
+        const { commit, reply } = s.split();
+        await p.fly(1000);
+        for (const pilot of back ? ["VegaQA", "OrbitQA"] : ["VegaQA"]) {
+          p.page.storage.setItem("orion.session", s.session(pilot));
+          await p.tell("orion-native-session", { signedIn: true });
+        }
+        const day = JSON.stringify(p.day);
+        check(`${tag}: the day is theirs`, p.day.owner === (back ? "orbitqa" : "vegaqa"), p.day);
+        await commit();
+        const posts = p.posted.length;
+        await reply();
+        check(`${tag}: untouched, nothing exported`, JSON.stringify(p.day) === day && p.posted.length === posts, p.day);
+        check(`${tag}: no Retry on a full day`, !refused || !p.retry, p.slot);
+      }
+    }
+  },
+  async "day: a tab that lost the device writes nothing"(s, open) {
+    current(s);
+    for (const refused of [false, true]) {
+      s.filed = [];
+      const p = await filer(s, open, "flown");
+      if (refused) s.prior("OrbitQA", ...SEEDS);
+      const score = s.hold("/api/scores");
+      await p.fly(1000);
+      const day = { date: DAY, used: 1, best: { ...bare(77), attempt: 1 }, owner: "vegaqa" };
+      p.page.storage.setItem("orion.session", s.session("VegaQA"));
+      p.page.storage.setItem("orion.dailyAttempts", JSON.stringify(day));
+      await score();
+      check(`${refused ? "refused" : "filed"}: the other pilot's day is untouched`, JSON.stringify(p.day) === JSON.stringify(day), p.day);
+    }
+  },
+  async "day: filed on the day the server says"(s, open) {
+    current(s);
+    for (const next of [false, true]) {
+      const after = next ? "with a flight since" : "alone";
+      // sent before midnight, stored after it
+      s.filed = [];
+      s.today = DAY;
+      let p = await filer(s, open, "flown", LATE);
+      let send = s.split();
+      await p.fly(1000);
+      p.page.now += 60_000;
+      s.today = NEXT;
+      if (next) await p.launch();
+      await send.commit();
+      await send.reply();
+      check(`stored after midnight, ${after}: charged to the new day once`, p.day.date === NEXT && p.day.used === (next ? 2 : 1), p.day);
+      check(`stored after midnight, ${after}: its best`, same(p.day.best, { score: 1000, time: 42, maxMultiplier: 1, rank: 7, attempt: 1 }), p.day.best);
+      if (!next) {
+        const text = await p.share();
+        check("shared as the new patrol", text.includes(`Patrol #${number(NEXT)}\n`) && text.includes("attempt 1/3") && !/Dec 19/.test(p.slot), text);
+      }
+      // stored before midnight, answered after it
+      for (const refused of [false, true]) {
+        s.filed = [];
+        s.today = DAY;
+        p = await filer(s, open, "flown", LATE);
+        if (refused) s.prior("OrbitQA", ...SEEDS);
+        send = s.split();
+        await p.fly(1000);
+        await send.commit();
+        p.page.now += 60_000;
+        s.today = NEXT;
+        if (next) await p.launch();
+        const day = JSON.stringify(p.day);
+        await send.reply();
+        check(`${refused ? "refused" : "stored"} before midnight, ${after}: the new day is left alone`, JSON.stringify(p.day) === day && (!next || p.day.used === 1), p.day);
+        if (!next) check(`${refused ? "refused" : "stored"} before midnight: no rank for today`, !/#7 today/.test(await p.share()), p.slot);
+      }
+    }
+  },
+  async "day: a busy server keeps Retry, and stray keys keep the score"(s, open) {
+    current(s);
+    const busy: Handler = () => ({ status: 429, body: { error: "too many submissions" } });
+    for (const path of ["login", "flown"] as const) {
+      s.filed = [];
+      s.calls = [];
+      const p = await filer(s, open, path);
+      s.prior("OrbitQA", 30);
+      s.on("/api/scores", busy);
+      await p.fly(1000);
+      if (path === "login") await p.login();
+      check(`${path}: Retry, count not moved by a temporary limit`, !!p.retry && p.day.used === 1, [p.slot, p.day]);
+      await p.page.run(1500);
+      check(`${path}: no promise that Space flies`, !/Space to fly/.test(p.page.text()));
+      await p.pressSpace();
+      p.page.key("Enter");
+      await p.page.run(1500);
+      check(`${path}: Space and Enter on the page leave it up`, p.onResult && !!p.retry && p.flights === 1 && s.to("/api/scores").length === 1, p.hook.state);
+      p.retry!.focus();
+      p.page.key("Enter", 3);
+      await settle();
+      check(`${path}: Retry files it once`, s.filed.length === 2 && p.day.used === 2 && p.day.best.attempt === 2 && !p.retry, p.day);
+      await p.page.run(1500);
+      check(`${path}: Space offered again`, /Space to fly/.test(p.page.text()));
+      await p.pressSpace();
+      await p.airborne();
+      check(`${path}: and flies`, p.day.used === 3 && p.flights === 2, p.day);
+    }
+    const p = await filer(s, open, "login");
+    s.on("/api/scores", busy);
+    await p.fly(1000);
+    await p.login();
+    await p.launch();
+    check("Fly again still leaves a waiting score behind on purpose", p.hook.state === "playing" && p.flights > 0);
+  },
+  async "day: busy, then the limit"(s, open) {
+    current(s);
+    const p = await filer(s, open, "flown");
+    s.on("/api/scores", () => ({ status: 429, body: { error: "too many submissions" } }));
+    await p.fly(1000);
+    s.prior("OrbitQA", ...SEEDS);
+    const retry = p.retry!;
+    retry.focus();
+    p.page.key("Enter");
+    await settle();
+    check("Retry gives way to the limit", !p.retry && /limit reached/.test(p.slot) && p.day.used === 3 && same(p.day.best, bare(30)), p.day);
+    check("the key that pressed it presses nothing else", p.page.document.activeElement.id === "rank-line", p.page.document.activeElement.id);
+    p.page.key("Enter");
+    p.page.key("Space");
+    await p.page.run(400);
+    check("nor does one right behind it", p.onResult && p.flights === 1, p.hook.state);
+  },
+  async "day: a button that changes under the focus hands it to the slot"(s, open) {
+    current(s);
+    const p = await filer(s, open, "flown");
+    s.prior("OrbitQA", 30, 20);
+    const score = s.hold("/api/scores");
+    await p.fly(1000);
+    const again = p.page.button(/Fly again/i)!;
+    again.focus();
+    await score();
+    check("gone, focus on the slot", !again.isConnected && p.page.document.activeElement.id === "rank-line" && !!p.page.button(/FLY UNRANKED/), p.page.document.activeElement.id);
+
+    s.filed = [];
+    const q = await filer(s, open, "flown");
+    s.prior("OrbitQA", 30);
+    const one = s.hold("/api/scores");
+    await q.fly(1000);
+    const still = q.page.button(/Fly again/i)!;
+    still.focus();
+    await one();
+    check("a new number alone keeps the button and its focus", still.isConnected && q.page.document.activeElement === still && q.left === 1, q.page.text(".gameover-actions"));
+  },
+  async "day: an unclear reply proves nothing"(s, open) {
+    current(s);
+    for (const [label, spoil] of [
+      ["lost after it was stored", { lost: true }],
+      ["cut", { cut: true }],
+      ["500", { status: 500, body: {} }],
+      ["bare 429", { status: 429, body: {} }],
+    ] as const) {
+      s.filed = [];
+      s.calls = [];
+      const p = await filer(s, open, "login");
+      s.on("/api/scores", (c) => (s.rules(c), spoil));
+      await p.fly(1000);
+      await p.login();
+      check(`${label}: no Retry, not resent, day as it was`, !p.retry && /couldn't confirm/.test(p.slot) && s.to("/api/scores").length === 1 && p.day.used === 1 && p.day.best.score === 1000 && p.day.best.rank === null, [p.slot, p.day]);
+      if ("lost" in spoil) continue; // the page is offline now: its next flight is not a ranked one
+      await p.fly(500);
+      check(`${label}: the next reply counts it once`, p.day.used === 2 && p.day.best.score === 1000 && s.filed.length === 2, p.day);
+    }
+  },
+  async "day: an older server"(s, open) {
+    // no facts in its replies: the exact sentence is the only sign of the limit
+    s.fairness = true;
+    const cap: Handler = () => ({ status: 429, body: { error: CAPPED } });
+    const p = await filer(s, open, "flown");
+    await p.fly(30, 20);
+    const known = p.day.best;
+    check("filed and ranked as before", known.rank === 7 && p.day.used === 1, p.day);
+    s.on("/api/scores", cap);
+    await p.fly(5_000_000);
+    check("limit: full day, no Retry, the known best back", p.day.used === 3 && same(p.day.best, known) && !p.retry && /limit reached/.test(p.slot) && p.left === 0, p.day);
+    check("and nothing shared as ranked", !/attempt|#7|COPPER|SILVER|GOLD/.test(await p.share()));
+
+    s.filed = [];
+    const q = await filer(s, open, "flown");
+    s.on("/api/scores", cap);
+    await q.fly(1000);
+    check("no best known: none claimed", q.day.used === 3 && q.day.best === null, q.day);
+
+    s.on("/api/scores", () => ({ status: 429, body: {} }), () => ({ status: 429, body: { error: "slow down" } }));
+    const r = await filer(s, open, "flown");
+    await r.fly(1000);
+    r.page.tap(/^Retry$/, "#rank-line");
+    await settle();
+    check("any other 429 is not the limit", !!r.retry && r.day.used === 1 && r.day.best.score === 1000, [r.slot, r.day]);
+  },
+  async "day: facts that cannot be read are ignored whole"(s, open) {
+    s.fairness = true;
+    const ok = { best: 1000, dailyRank: 7, worldRank: null, countryRank: null, newBadges: [] };
+    for (const daily of [null, "3", {}, { date: DAY }, { date: DAY, used: "3", best: 30 }, { date: DAY, used: -1, best: 30 }, { date: DAY, used: 1.5, best: 30 }, { date: DAY, used: 3, best: null }, { date: "today", used: 3, best: 30 }]) {
+      const p = await filer(s, open, "flown");
+      s.on("/api/scores", () => ({ body: { ...ok, daily } }));
+      await p.fly(1000);
+      check(`filed with ${JSON.stringify(daily)}`, p.day.used === 1 && p.day.best.score === 1000 && p.day.best.rank === 7 && p.left === 2, p.day);
+    }
+  },
+  async "day: a lobby in front is corrected in place"(s, open) {
+    current(s);
+    for (const v3 of [false, true]) {
+      s.shell = v3; // on the website this only turns the newer lobby on
+      for (const n of [1, 2, 3]) {
+        const tag = `${v3 ? "v3" : "current"}, ${n} prior`;
+        s.filed = [];
+        const p = await filer(s, open, "flown");
+        s.prior("OrbitQA", ...SEEDS.slice(0, n));
+        const score = s.hold("/api/scores");
+        await p.fly(1000);
+        p.base();
+        await p.page.run(300);
+        const lobby = p.page.$(LOBBY)!;
+        check(`${tag}: as launched`, p.left === 2, p.page.text(LOBBY));
+        const launch = p.page.$(".launch")!;
+        launch.focus();
+        const boards = s.to("/api/leaderboard/daily").length;
+        await score();
+        check(`${tag}: same lobby, new count`, p.page.$(LOBBY) === lobby && p.left === Math.max(0, 2 - n), p.page.text(LOBBY));
+        check(`${tag}: best`, p.page.text(".lobby-score") === (n === 3 ? "30" : "1,000"), p.page.text(".lobby-score"));
+        check(`${tag}: no refetch, no popup`, s.to("/api/leaderboard/daily").length === boards && !p.page.$("#patrol-complete-catcher"));
+        check(`${tag}: the focused button is never swapped for another`, n === 1 ? p.page.document.activeElement === launch : p.page.document.activeElement.localName !== "button", p.page.document.activeElement.className);
+      }
+    }
+    // another screen is up: it stays, and the way back paints the new day
+    s.shell = false;
+    s.filed = [];
+    const p = await filer(s, open, "flown");
+    s.prior("OrbitQA", 30, 20);
+    const score = s.hold("/api/scores");
+    await p.fly(1000);
+    p.base();
+    await p.page.run(300);
+    p.page.tap(/FULL BOARD/);
+    const board = p.page.$(".full-board")!;
+    await score();
+    check("the open board stays up", p.page.$(".full-board") === board);
+    p.back();
+    check("and Back shows the day done", p.left === 0, p.page.text(LOBBY));
+  },
+  async "day: switches and other flights"(s, open) {
+    current(s);
+    s.fairness = false;
+    const off = await filing(s, open, "flown", SEEDS.slice(0, 2), 1000);
+    check("fairness off: done, and no practice to offer", off.day.used === 3 && off.left === 0 && !off.page.button(/FLY UNRANKED/), off.page.text(".gameover-actions"));
+
+    s.gold.add("OrbitQA");
+    const gold = await filing(s, open, "flown", SEEDS, 1000);
+    check("unlimited: filed past three, never locked", gold.day.used === 4 && gold.day.best.attempt === 4 && !!gold.page.button(/Fly again/i), [gold.day, gold.page.text(".gameover-actions")]);
+    await gold.launch();
+    check("unlimited: and flies on", gold.day.used === 5, gold.day);
+
+    const day = JSON.stringify({ ...gold.day });
+    await gold.quit();
+    gold.page.$(".lobby-patrols-card button")!.click();
+    await settle();
+    const past = gold.page.document.querySelectorAll("#ui button").filter((b) => /this patrol/i.test(b.textContent)).at(-1);
+    if (!past) throw new Error(`no past patrol: ${gold.page.text()}`);
+    s.on("/api/scores", () => ({ body: { best: 5, dailyRank: 2, worldRank: null, countryRank: null, newBadges: [], daily: { date: "2026-12-18", used: 9, best: 8_000_000 } } }));
+    past.click();
+    await gold.airborne();
+    await gold.crash(700);
+    check("a past patrol changes nothing today", JSON.stringify(gold.day) === day && !!s.to("/api/scores").at(-1)!.body.dailyDate, gold.day);
+    gold.page.tap(/^Fly again/i, ".gameover-actions");
+    await gold.airborne();
+    await gold.crash(50, 5);
+    check("nor hands back an attempt when it ends early", JSON.stringify(gold.day) === day, gold.day);
+
+    s.gold.clear();
+    s.filed = [];
+    s.calls = [];
+    const free = await filer(s, open, "flown");
+    await free.fly(50, 10);
+    check("an early end is free and never sent as a Daily", free.day.used === 0 && s.to("/api/scores").every((c) => !c.body.daily), free.day);
+  },
+  async "day: the app gets the corrected day"(s, open) {
+    current(s);
+    s.shell = true;
+    for (const n of [2, 3]) {
+      s.filed = [];
+      const p = await app(s, open);
+      s.prior("OrbitQA", ...SEEDS.slice(0, n));
+      const score = s.hold("/api/scores");
+      await p.fly(1000);
+      const days = (): any[] => p.posted.filter((m) => m.type === "session").map((m) => JSON.parse(m.dailyAttempts));
+      const before = days().length;
+      await score();
+      const sent = days();
+      check(`${n} prior: one export, of the corrected day`, sent.length === before + 1 && same(sent.at(-1), p.day) && p.day.used === 3, sent.at(-1));
+      const b = sent.at(-1).best;
+      check(`${n} prior: every number the app decodes is there`, Number.isInteger(b.score) && Number.isInteger(b.attempt) && b.attempt === (n === 3 ? 0 : 3) && typeof b.time === "number" && typeof b.maxMultiplier === "number", b);
+    }
+  },
 };
+
+/** Sam's seeds: the best came first. */
+const SEEDS = [30, 10, 20];
+const noProfile: Handler = () => ({ status: 500, body: {} });
+const sorted = (o: any): string => JSON.stringify(o && Object.fromEntries(Object.entries(o).sort()));
+/** Same fields and values, whatever their order. */
+function same(a: any, b: any): boolean {
+  return sorted({ ...a, best: sorted(a?.best) }) === sorted({ ...b, best: sorted(b?.best) }) && !a === !b;
+}
+function current(s: Server): void {
+  s.facts = true;
+  s.fairness = true;
+}
+/** A pilot about to fly: a guest, whose next sign-in gets no profile, or one signed in since boot. */
+async function filer(s: Server, open: Open, path: "login" | "flown", now = NOON): Promise<Pilot> {
+  const storage = new FakeStorage();
+  if (path === "flown") storage.setItem("orion.session", s.session("OrbitQA"));
+  const p = await open(storage, now);
+  if (path === "login") s.on("/api/me", noProfile);
+  return p;
+}
+/** One flight filed for OrbitQA, whose `prior` scores came from elsewhere and are news to this page. */
+async function filing(s: Server, open: Open, path: "login" | "flown", prior: number[], score: number): Promise<Pilot> {
+  if (prior.length || !s.ledger.size) s.filed = [];
+  s.calls = [];
+  const p = await filer(s, open, path);
+  s.prior("OrbitQA", ...prior);
+  await p.fly(score);
+  if (path === "login") await p.login();
+  return p;
+}
+/** OrbitQA in the app's shell, with what the page posts to it. */
+async function app(s: Server, open: Open): Promise<Pilot & { posted: any[] }> {
+  const storage = new FakeStorage();
+  storage.setItem("orion.session", s.session("OrbitQA"));
+  const posted: any[] = [];
+  return Object.assign(await open(storage, NOON, { search: "?shell=1&appv=1.2&sessions=1", native: (m) => posted.push(m) }), { posted });
+}
 
 async function run(label: string, fn: () => Promise<void>): Promise<void> {
   where = label;
