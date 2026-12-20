@@ -13,7 +13,6 @@ import { createServer } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
-import { dailyNumber } from "../src/share";
 import { FakeStorage, Page, settle, type FakeElement } from "./lib/fake-page";
 
 const only = process.argv[2];
@@ -33,7 +32,8 @@ const DAY = "2026-12-19";
 const NOON = Date.parse(`${DAY}T20:00:00Z`); // noon Pacific
 const NEXT = "2026-12-20";
 const LATE = Date.parse(`${NEXT}T07:59:20Z`); // 40 s before midnight Pacific
-const number = (day: string): number => dailyNumber(new Date(`${day}T12:00:00Z`));
+/** Patrol 1 flew on July 14, 2026. */
+const number = (day: string): number => (Date.parse(day) - Date.parse("2026-07-14")) / 86_400_000 + 1;
 const TAKEN = "that callsign is taken, pick another name";
 
 type Reply = { status?: number; body?: unknown; lost?: boolean; cut?: boolean };
