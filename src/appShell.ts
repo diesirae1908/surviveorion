@@ -100,7 +100,7 @@ export type ShellMessage =
   | { type: "requestReview"; reason: string }
   | { type: "chrome"; playing: boolean }
   | { type: "signedOut" }
-  /** Main menu on a ranked flight just saved one more quit on today's record: its counts, for native Home. */
+  /** Main menu, or a Restart that takes off, on a ranked flight just saved one more quit on today's record: its counts, for native Home. */
   | { type: "dailyQuit"; date: string; ownerSince: number; used: number; quits: number };
 
 /** Native to web: `orion-native-tier` detail. Anything but a boolean is ignored. */

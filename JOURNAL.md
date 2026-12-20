@@ -4,6 +4,19 @@ Newest first. Every substantive change gets a dated entry here (what changed,
 why, commit hash, follow-ups), committed together with the work. See
 `AGENTS.md` -> "Recording your work".
 
+## 2026-12-20 PT | A shell Restart that takes off tells native Home of the abandoned flight's quit
+
+Plan by Sam (`qa-shell-restart.md`), recommended by the independent review of the named guest commit below. Baseline on 406af64: at a successful Restart from Pause the old flight's quit was saved (2 used, 1 quit) and the replacement spent (3 used), but nothing was sent. Main menu later sent only 3/2. The strict Swift receiver declines that jump from 1/0, so native Home stayed at 1/0 with no save or sync, also on replay.
+
+- `noteQuit` (both callers): captures the outgoing flight's `launchedBy` first, saves the quit as before, then, only after a successful write, runs the existing Main menu guard and `dailyQuit` payload, moved here from `quitToMenu`. The guard and send keep their own try/catch, so a bridge error never stops takeoff or exit. Returns void. Order at Restart: save, send, then the next flight's debit. `startRun` still calls it at the same point (after every refusal, before replacement and debit); `quitToMenu` calls it under the same condition, including a pending Restart, without its own copy of the send. No change to launch decisions, session checks, the message, sign-in, storage, scoring, refunds, flags, server or Swift.
+- `appShell.ts`: comment only.
+
+Test: the old `test:archive-isolation` check "a Restart that takes off sends nothing" pinned the gap. It now requires exactly one `dailyQuit {date TODAY, ownerSince 5, used 1, quits 1}` for the abandoned flight, with the flight flown, quits 1 and used 2 after takeoff. Red before the runtime edit (only that check failed, 500 passed), green after (501). Every other expectation, case and PM anchor unchanged. Controls kept: refused and pending Restart stay silent until an actual exit or takeoff; storage failure still refuses only the quit and the next spend succeeds; bridge failure still flies.
+
+Checks before commit: TypeScript, `git diff --check`, `test:archive-isolation` 501, `test:app-shell`, `test:app-host`, `test:native-play`, `test:day-owner`, `test:daily-history`, `test:share-card`, `test:tilt-launch`, `test:touch-input`, `test:first-flight`, `test:no-em-dash`. PM `--takeoff` probes before the edit: exits 533/534, accounts 515/516, both Restart sequences and the bridge fault failed, as documented.
+
+Limits: all synthetic (fake bridge, in-memory replies, Swift receiver run without WebKit delivery or actor scheduling). If the app dies after takeoff, the replacement flight's debit is still lost until the next export. An older full session applied last can still overwrite the quit (stale session writes). No real device evidence; cold launch, play-only teardown and iPhone checks stay open. No promotion claim. Find this commit with `git log -1 --format=%h --grep="abandoned flight's quit"`.
+
 ## 2026-12-20 PT | A named guest's shell Main menu quit reaches native Home too
 
 Follow-up to the entry below, plan by Sam (`qa-shell-guest.md`) after the independent review of that commit recommended it. Two kinds of "guest" were lumped together there. A signed-out player has no verified account and stays silent. A named guest account (made by `guestSignup`) is a verified server account: its profile supplies the callsign and the same account creation time (`joinedAt`) as any pilot, and a startup repair renews its session. So the guest exclusion only kept a real account's quit from Home.

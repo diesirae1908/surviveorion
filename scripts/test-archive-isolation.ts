@@ -1288,7 +1288,8 @@ await scenario("shell: Main menu on Pause reports the saved quit", async () => {
   const r = await pausedFlight("daily", 1, shell(flown));
   await r.press("Restart");
   await r.warp();
-  check("shell: a Restart that takes off sends nothing", r.flew() && today().quits === 1 && flown.length === 0, [flown, today()]);
+  check("shell: a Restart that takes off sends the abandoned flight's one dailyQuit before its next spend", r.flew() && today().quits === 1 && today().used === 2 && flown.length === 1 &&
+    same(flown[0], { type: "dailyQuit", date: TODAY, ownerSince: 5, used: 1, quits: 1 }), [flown, today()]);
 });
 
 if (failures > 0) {
