@@ -987,12 +987,13 @@ Object.assign(globalThis, {
 
 type Kind = "daily" | "archive" | "unranked" | "training" | "first flight" | "classic";
 const COST = "Restart (uses 1 attempt)";
-/** A flight by Alpha (null: a guest) `used` attempts into the day counting its own, 11 seconds in with 111 points, on Pause. */
-async function pausedFlight(kind: Kind, used: number, over: Env = {}, who: string | null = "Alpha") {
+/** A flight by Alpha (null: a guest) `used` attempts into the day counting its own, 11 seconds in with 111 points, on Pause. `guest`: Alpha is a named guest account. */
+async function pausedFlight(kind: Kind, used: number, over: Env = {}, who: string | null = "Alpha", guest = false) {
   seed({ ...SEED, used: kind === "daily" && !over.PREVIEW_ACTIVE && over.DAILY_ONLY !== false ? used - 1 : used });
   const t = boot({ gold: kind === "archive", fair: true, token: "first token", ...over });
   const { env, call } = t;
   as(t, who);
+  if (guest) env.api.isGuest = true;
   env.api.confirmAccount = () => new Promise<boolean>((r) => (env.account = r));
   env.flagsReady = () => new Promise<void>((r) => (env.rows = r));
   const root = new El();
@@ -1276,6 +1277,13 @@ await scenario("shell: Main menu on Pause reports the saved quit", async () => {
   check("shell: Main menu sends one dailyQuit with the saved day's date, ownerSince, used and quits", p.env.state === "menu" && sent.length === 1 &&
     same(sent[0], { type: "dailyQuit", date: TODAY, ownerSince: 5, used: 1, quits: 1 }) &&
     same([day.date, day.ownerSince, day.used, day.quits], [TODAY, 5, 1, 1]), [sent, day]);
+  const heard: any[] = [];
+  const g = await pausedFlight("daily", 1, shell(heard), "Alpha", true);
+  await g.press("Main menu");
+  const saved = today();
+  check("shell: a verified named guest's Main menu sends the same one dailyQuit", g.env.state === "menu" && g.env.api.isGuest === true && heard.length === 1 &&
+    same(heard[0], { type: "dailyQuit", date: saved.date, ownerSince: saved.ownerSince, used: saved.used, quits: saved.quits }) &&
+    same([saved.date, saved.ownerSince, saved.used, saved.quits], [TODAY, 5, 1, 1]), [heard, saved]);
   const flown: any[] = [];
   const r = await pausedFlight("daily", 1, shell(flown));
   await r.press("Restart");

@@ -4,6 +4,19 @@ Newest first. Every substantive change gets a dated entry here (what changed,
 why, commit hash, follow-ups), committed together with the work. See
 `AGENTS.md` -> "Recording your work".
 
+## 2026-12-20 PT | A named guest's shell Main menu quit reaches native Home too
+
+Follow-up to the entry below, plan by Sam (`qa-shell-guest.md`) after the independent review of that commit recommended it. Two kinds of "guest" were lumped together there. A signed-out player has no verified account and stays silent. A named guest account (made by `guestSignup`) is a verified server account: its profile supplies the callsign and the same account creation time (`joinedAt`) as any pilot, and a startup repair renews its session. So the guest exclusion only kept a real account's quit from Home.
+
+- `quitToMenu`: dropped only `!pilot.guest`. Every other check stays: shell host, signed in, known `joinedAt`, session not replaced, the exact sign-in object the flight launched under (a renewal does not count, even though `sameSignIn` would accept it), not refused, a callsign, and an owner matching the saved day. No change to sign-in, storage, the message, Swift or the day record.
+- Correction to the entry below: the local quit is saved first, the send is attempted next, and the pilot still exits if the send fails or throws. A flight that spans a session repair stays silent on purpose (the launch sign-in no longer matches); the old gap applies until the next export.
+
+Test: one check in the existing shell Main menu scenario of `test:archive-isolation`: a verified, signed-in named guest (`isGuest` set before launch) gets exactly one `dailyQuit` equal to the saved day. Red before the runtime edit (only that check failed, 500 passed), green after (501). Earlier checks, expectations and the PM anchor unchanged.
+
+Checks: PM `qa-shell-accounts.mjs --repair` on the parent: 511 pass, 4 expected failures (named, pending Restart, renamed, repair before flight); repair during flight passed. Before commit: TypeScript, `git diff --check`, `test:archive-isolation` 501, `test:app-shell`, `test:app-host`, `test:native-play`, `test:day-owner`, `test:daily-history`, `test:share-card`, `test:no-em-dash`.
+
+Limits: all synthetic (fake bridge, in-memory API replies). No real device, WebKit delivery, app build, browser or live data. No promotion claim. Find this commit with `git log -1 --format=%h --grep="named guest's shell Main menu quit"`.
+
 ## 2026-12-20 PT | The shell tells native Home of a Main menu quit at once
 
 Plan by Sam (`qa-shell-quit.md`), approved by an independent review. Baseline on b123fee with a synthetic bridge (`qa-app-exits.mjs`): in the shell, Main menu from Pause and Main menu during a pending Restart each saved one spend and one quit on the page, but sent no day to Swift. A successful Restart takeoff sent none either. Native Home only saw the quit when a later session export carried the day.

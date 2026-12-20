@@ -2888,7 +2888,7 @@ function quitToMenu(): void {
     try {
       const pilot = currentPilot();
       if (quit && quit.ownerSince !== undefined && isShellHost() && api.signedIn && api.joinedAt !== null && !api.sessionReplaced &&
-        launched?.signIn === api.signIn && !api.signIn?.refused && pilot?.callsign && !pilot.guest && sameDailyOwner(quit, pilotOwner(pilot))) {
+        launched?.signIn === api.signIn && !api.signIn?.refused && pilot?.callsign && sameDailyOwner(quit, pilotOwner(pilot))) {
         postShell({ type: "dailyQuit", date: quit.date, ownerSince: quit.ownerSince, used: quit.used, quits: quit.quits ?? 0 });
       }
     } catch {
