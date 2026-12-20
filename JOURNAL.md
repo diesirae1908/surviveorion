@@ -4,6 +4,35 @@ Newest first. Every substantive change gets a dated entry here (what changed,
 why, commit hash, follow-ups), committed together with the work. See
 `AGENTS.md` -> "Recording your work".
 
+## 2026-12-20 PT | A ranked flight given up here stays spent when a score is filed elsewhere
+
+Found and reproduced by Sam on 38e278a with `scores.safeRetry` off, as players have it. Simulated. A pilot files 500 here, quits a second flight, and another device files 310. The server counts two scores and never hears of the quit, this device also counts two, and the merge kept one of them: after a profile read one ranked launch was still offered, the fourth.
+
+- `DailyAttempts.quits` (new optional number on today's stored record): how many of `used` were ranked flights given up here by the confirmed account. Main menu counts one, also while a paused Restart is in its warp, and so does a Restart on Pause that takes off. Each flight counts once and the count spends nothing.
+- Not counted: an archive, practice or preview flight, one launched before its pilot was known, a refunded one, and a day that is another account's or changed hands since.
+- A profile now raises the day to the server's filed scores plus the quits, never to the callsign's ledger plus the quits. `raisedTo` is then the filed part of `used`, so another tab's early flight still counts once.
+- Two copies of one confirmed account's day keep the higher quit count, not the sum.
+- If storage refuses the quit, the pilot still leaves or restarts. Resume does nothing once the flight was left (the app's play page stays up for a moment).
+
+`src/main.ts` and `src/save.ts` only. No server, app, request, switch, scoring or wording change.
+
+Checks: one new case in `test:result-board`, both layouts, receipts off: the order above, then a reload. It fails on the old code. Both tests that lift functions out of `main.ts` now lift `noteQuit` too.
+
+Expectations that changed: two comparisons in `test:archive-isolation`, "a restart the pilot has left" (Main menu while the rows load, and in the warp). The Daily day, on the web and in the app, must now be the same as before plus exactly `quits: 1`. The archive day must still be the same. The old comparisons fail four times on this change.
+
+Open, blocks promotion:
+- A score's reply does not add the quits. After a quit, a 310 filed elsewhere and a 500 filed here, with no new profile in between, a fourth ranked launch is still offered (`--quitreply`, 0/2, the same before this change). A later quit can already be in that reply's count, so adding them all there is not safe.
+- The app: Swift can drop `quits` when it writes its copy of the day again. It needs its own fix and a check on a device. The simulation looks at the app's page before it is dismissed only, not at what is stored or read after.
+
+Known limits:
+- A quit by a pilot who was not confirmed at launch is not kept.
+- Lost: a quit by closing or reloading the page, a quit when storage refuses it, and the record when its stored slot is lost or an older page writes it.
+- Two tabs that each saw a different quit keep one of them. The quits are taken as flown before an early flight, and the real order in another tab is not known.
+- The known overcounts with two pages remain (`--tabshare` quit after sync, `--tabfollow` continued).
+- Simulated screens. Not looked at in a browser, in the app or on a phone.
+
+Local QA only. Find this commit with `git log -1 --format=%h --grep="Keep a given-up ranked flight spent when a score is filed elsewhere"`.
+
 ## 2026-12-20 PT | An early flight already counted by another tab's profile counts once
 
 Found and reproduced by Sam on b37c304 with `scores.safeRetry` off, as players have it. Simulated. A pilot launches before this page knows who they are, flies 500 and the save is confirmed. Another tab of the same account reads the profile first, so the stored day already has the 500. When this page's profile arrives it added the flight again: one flight cost two attempts, the third ranked launch was refused and the shares had the wrong number.

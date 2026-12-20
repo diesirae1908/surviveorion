@@ -212,7 +212,7 @@ const LIFTED = [
   "fillDailyBoard", "fillLobbyWeek",
   "renderPatrolCalendar", "monthKeyStr", "bootShellHost", "shellRepaint",
   "comparesWithToday", "refreshResultBoard", "showGameOverUi", "currentPilot", "launchPilot", "flightPilot", "ownsDay", "pilotStillOn", "renderRankResult", "submitRun", "fillDailyBoard",
-  "startRun", "dailySeed", "onGameOver", "shareCurrent", "dailyLobbyInfo",
+  "startRun", "noteQuit", "dailySeed", "onGameOver", "shareCurrent", "dailyLobbyInfo",
   "knownPilot", "pilotOwner", "fitsPilot", "holdsDay", "pilotDay", "rankedAttemptsLeft", "flightDay", "keepPageDay", "earlyFlights", "catchUpDays",
   "budgetUnchecked", "holdLaunch", "checkBudget", "refreshLobby", "dropCappedRun",
   "scoreGoesFirst", "answerReplaced", "settleNativeAuth",
@@ -4213,6 +4213,35 @@ async function flightOwners(): Promise<void> {
         t.mine(3, 500);
       });
     }
+
+    await test(`number, ${tag}: a 500 filed here, a quit, a 310 filed elsewhere, then a reload: all three stay spent`, async () => {
+      assert.equal(safeRetryOn(), false, "an ordinary save, no receipts");
+      const t = await budget(v2, []);
+      const { env } = t;
+      await t.open("answers");
+      t.press();
+      await serve();
+      await t.finish(500);
+      await serve();
+      await t.lobby();
+      t.press();
+      await serve();
+      assert.equal(env.state, "playing");
+      t.call.quitToMenu();
+      await serve();
+      t.mine(2, 500);
+      await t.elsewhere(310);
+      assert.deepEqual(filedScores(t), [500, 310], "the server never saw the quit");
+      await reload(t, t.first.token);
+      t.mine(3, 500);
+      const [, left] = await t.lobby();
+      assert.equal(left, 0);
+      const flights = env.flights;
+      t.press();
+      await serve();
+      assert.equal(env.flights, flights, "never a fourth ranked launch");
+      t.mine(3, 500);
+    });
 
     // last: it leaves the server's clock on the next day
     await test(`number, ${tag}: a reply that lands after midnight corrects the day it was flown, and offers the new one`, async () => {

@@ -139,6 +139,7 @@ import {
   loadDailyHistory,
   markFirstFlightDone,
   raiseDailyDay,
+  recordDailyQuit,
   recordDailyResult,
   refundDailyAttempt,
   restoreDailyDay,
@@ -2581,6 +2582,7 @@ function startRun(): void {
   // Read the clock once: everything below, the result and the submit use this date,
   // so a run that lasts past midnight stays on the patrol it was launched on.
   runPatrolDate = currentPatrolDateStr();
+  if (held?.overPause) noteQuit(); // the paused flight ends here
   activeFlight = { launchedBy: launchPilot(), preview: PREVIEW_ACTIVE };
   pageFlights.push(activeFlight);
   // an attempt is spent the moment a ranked daily run starts (quitting mid-run
@@ -2846,7 +2848,7 @@ function pause(): void {
 }
 
 function resume(): void {
-  if (state !== "paused") return;
+  if (state !== "paused" || activeFlight.left) return; // the app's play page stays on Pause after it was left
   state = "playing";
   ui.hideAll();
   if (runIsFirstFlight) {
@@ -2858,7 +2860,25 @@ function resume(): void {
   audio.resumeMusic();
 }
 
+/**
+ * This page's flight is given up before its end. If it took an attempt from its confirmed pilot's day, remember
+ * that: the server never hears of it, and a later profile would hide it behind a score filed elsewhere. Called
+ * before the flight is left or replaced, so it counts once.
+ */
+function noteQuit(): void {
+  const flight = activeFlight;
+  if (flight.left || flight.early || flight.refunded || !flight.day) return;
+  try {
+    catchUpDays(flight);
+    recordDailyQuit(flight.day, pilotOwner(knownPilot(flight.launchedBy)));
+  } catch {
+    // storage refused: the pilot still leaves or restarts
+  }
+}
+
 function quitToMenu(): void {
+  // a restart still in its warp has not replaced the paused flight yet
+  if (state === "playing" || state === "paused" || (state === "launching" && launchCheck?.overPause)) noteQuit();
   activeFlight.left = true; // no restart of it takes off any more
   webArchiveDate = null;
   finishedRun = null;

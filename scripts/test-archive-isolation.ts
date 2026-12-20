@@ -48,7 +48,7 @@ const ROOT = path.resolve(new URL(".", import.meta.url).pathname, "..");
 const main = await transformWithOxc(fs.readFileSync(path.join(ROOT, "src/main.ts"), "utf8"), "main.ts");
 const LIFTED = [
   "playArchiveDay", "beginLaunch", "archivePatrolDate", "isArchiveRun", "currentPatrolDateStr", "unrankedDailyUnlocked", "dailyLaunchBlocked",
-  "todaysMutators", "dailySeed", "startRun", "quitToMenu", "onGameOver", "showGameOverUi", "currentPilot", "launchPilot", "flightPilot", "ownsDay", "pilotStillOn", "renderRankResult", "submitRun", "shareCurrent",
+  "todaysMutators", "dailySeed", "startRun", "noteQuit", "quitToMenu", "onGameOver", "showGameOverUi", "currentPilot", "launchPilot", "flightPilot", "ownsDay", "pilotStillOn", "renderRankResult", "submitRun", "shareCurrent",
   "datedBoard", "rivalsOn", "readCombinedDaily", "comparesWithToday", "refreshResultBoard",
   "knownPilot", "pilotOwner", "fitsPilot", "holdsDay", "pilotDay", "rankedAttemptsLeft", "flightDay", "keepPageDay", "earlyFlights", "catchUpDays",
   "budgetUnchecked", "holdLaunch", "launchWithFlags", "checkBudget", "clearedToLaunch", "refreshLobby", "dropCappedRun",
@@ -1209,13 +1209,13 @@ await scenario("a restart the pilot has left", async () => {
       await gone.press("Restart");
       await gone.warp();
     }
-    check(`${name}: nor after Main menu`, gone.starts() === 0 && gone.env.launchCheck === null && gone.env.leaves === (over.IS_NATIVE_PLAY ? 1 : 0) && same(today(), gone.day), say(gone));
+    check(`${name}: nor after Main menu`, gone.starts() === 0 && gone.env.launchCheck === null && gone.env.leaves === (over.IS_NATIVE_PLAY ? 1 : 0) && same(today(), kind === "daily" ? { ...gone.day, quits: 1 } : gone.day), say(gone));
 
     const late = await pausedFlight(kind, 2, over);
     await late.press("Restart");
     await late.press("Main menu"); // the keyboard still reaches the fading screen
     await late.warp();
-    check(`${name}: nor after Main menu in the warp`, late.starts() === 0 && late.env.launchCheck === null && same(today(), late.day), say(late));
+    check(`${name}: nor after Main menu in the warp`, late.starts() === 0 && late.env.launchCheck === null && same(today(), kind === "daily" ? { ...late.day, quits: 1 } : late.day), say(late));
   }
 });
 
