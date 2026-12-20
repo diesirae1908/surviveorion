@@ -4,6 +4,17 @@ Newest first. Every substantive change gets a dated entry here (what changed,
 why, commit hash, follow-ups), committed together with the work. See
 `AGENTS.md` -> "Recording your work".
 
+## 2026-12-20 PT: The open briefing stays in charge of its launch
+
+- Why: a reply that landed while the briefing was open (the profile at startup, a challenge link) painted the lobby over it. Launch then did nothing, and Enter, still heard by the hidden briefing, flew the ranked patrol and spent an attempt. In the app's shell, a sign-in asked for from the profile or Wingmates did the same once its profile landed.
+- What (`src/main.ts`): `repaintMenu()` is the one way these replies paint the menu, and it leaves an open briefing alone. Their data is kept: Back leads to a lobby that shows it.
+- What (native sign-in): its follow-up runs only if no launch was asked for since. Dropped, it is not replayed: a reply after Back stays on the lobby.
+- What (launch): a new launch asked for under an open briefing is ignored before it changes anything. It already could not fly, but it replaced what Launch on the briefing would fly.
+- Unchanged: the briefing itself, its keys and focus, Back, the follow-up of a sign-in with no launch since, the lobby's own redraws, First Flight, Training Ground, Pause, the calendar. Nothing changed in Swift or the bridge.
+- Tests: one new case in `scripts/test-guest-save.ts`, both layouts. It failed on the code before. No earlier expectation changed. Fake replies and simulated pages only, not checked in a browser or on a device. Full `npm test` not run here.
+- Limits: switch rows or a preview that change the day's conditions under the open briefing still paint the lobby over it, or fly a patrol it did not show. Left for the next change.
+- No new copy, stored shape unchanged. Commit: `git log --grep "stays in charge of its launch"`.
+
 ## 2026-12-20 PT: A launch chosen as a free preview never takes off ranked
 
 - Why: a crew preview can end while the lobby or a preview's result still offers it. Launch, Fly again and Space then refreshed the mode and flew a ranked patrol: a run token asked for, an attempt spent. The same happened when it ended while the launch waited for the switch rows, or when another pilot signed in during the warp.

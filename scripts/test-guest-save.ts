@@ -3408,6 +3408,93 @@ const cases: Record<string, Case> = {
     await play.page.run(4000);
     check("play page: one leave, nothing flown", posts.filter((m) => m.type === "leave").length === 1 && play.hook.state !== "playing" && free(play), [...now(play), posts.map((m) => m.type)]);
   },
+  async "session: the open briefing stays in charge of its launch"(s, open) {
+    current(s);
+    const rules = s.rules.bind(s);
+    s.rules = (c) => {
+      if (c.path.startsWith("/api/friends")) return { body: { friends: [], incoming: [], outgoing: [], entries: [], activity: [] } };
+      const reply = rules(c);
+      if (c.path === "/api/config") {
+        const { flags } = (reply.body as any).features;
+        const on = (params: object) => ({ kind: "client", versions: [{ id: 1, from: "2026-01-01", hash: "t", enabled: true, params }] });
+        flags["ui.lobby"] = on({ tabBar: true, briefing: true, pilotTab: false });
+        if (s.shell) flags["app.shell"] = on({ briefing: true, pilotTab: false, stories: true, minShell: 1 });
+      }
+      return reply;
+    };
+    /** The briefing up over the lobby, with one reply still out that used to paint over it. */
+    const briefed = async (late: string) => {
+      s.calls = [];
+      s.shell = late === "wingmates";
+      s.rival = late === "challenge";
+      const storage = new FakeStorage();
+      if (!s.shell) {
+        storage.setItem("orion.session", s.session("OrbitQA"));
+        // a returning visitor: the switch rows are here before the first reply
+        const { features } = s.rules({ path: "/api/config", body: {}, pilot: null, token: null, limit: null }).body as any;
+        storage.setItem("orion.flags.v1", JSON.stringify({ fetchedAt: NOON - 60_000, payload: features }));
+      }
+      let release = s.shell ? null : s.hold(s.rival ? "/api/challenge/1234567" : "/api/me");
+      const p = await open(storage, NOON, s.shell ? { search: "?shell=1&appv=1.2&sessions=1", native: () => {} } : s.rival ? { search: "?c=1234567" } : {});
+      if (!release) {
+        // Wingmates asked the app to sign in, and goes on there once the profile has landed
+        p.page.$(".tab-wingmates")!.click();
+        await settle();
+        release = s.hold("/api/me");
+        storage.setItem("orion.session", s.session("OrbitQA"));
+        await p.tell("orion-native-session", { signedIn: true });
+      }
+      storage.removeItem("orion.briefing.v1");
+      p.page.$(".launch")!.click();
+      await p.page.run(200);
+      return { p, page: p.page, release, dialog: p.page.$(".briefing") };
+    };
+    const now = (p: Pilot) => [p.hook.state, p.flights, p.day.used, !!p.page.$(".briefing"), p.page.text().slice(0, 160)];
+    const idle = (p: Pilot) => p.hook.state === "menu" && !p.flights && !p.day.used && !read(p.page.storage, "briefing.v1");
+    const atLobby = (p: Pilot) => !!p.page.$(LOBBY) && !p.page.$(".briefing") && !p.page.$(".wingmate-panel");
+
+    for (const late of ["profile", "challenge", "wingmates"]) {
+      const news = late === "challenge" ? /RivalQA/i : /OrbitQA/i;
+      // Back, focused before the reply, keeps the focus and leads to a lobby that has the news.
+      const b = await briefed(late);
+      const back = b.page.$(".briefing-back")!;
+      back.focus();
+      await b.release();
+      await b.page.run(4400);
+      check(`${late}: the same briefing, focus still on Back`, !!b.dialog && b.page.$(".briefing") === b.dialog && !!b.page.$(".briefing-ready") && b.page.document.activeElement === back && idle(b.p), now(b.p));
+      b.page.key("Enter");
+      await b.page.run(3000);
+      check(`${late}: Back leads to the lobby, with the news`, atLobby(b.p) && idle(b.p) && news.test(b.page.text()), now(b.p));
+
+      // Answered first: the lobby takes the news, and nothing asked for before the launch opens.
+      const early = await briefed(late);
+      early.page.$(".briefing-back")!.click();
+      await settle();
+      await early.release();
+      await early.page.run(300);
+      check(`${late}: a reply after Back stays on the lobby`, atLobby(early.p) && idle(early.p) && news.test(early.page.text()), now(early.p));
+
+      // Training Ground under the briefing is out of reach, and Launch flies the patrol.
+      const f = await briefed(late);
+      await f.release();
+      f.page.button(/training ground/i)?.click();
+      await f.page.run(4400);
+      check(`${late}: still waiting for its answer`, f.page.$(".briefing") === f.dialog && idle(f.p), now(f.p));
+      f.page.key("Enter");
+      await f.page.run(3000);
+      check(`${late}: Launch flies the ranked patrol once`, f.p.hook.state === "playing" && !f.p.hook.world.training && f.p.flights === 1 && f.p.day.used === 1 && !f.page.errors.length, now(f.p));
+    }
+
+    // No launch since: the sign-in still goes on to the friends it was asked from.
+    s.shell = true;
+    const p = await open(new FakeStorage(), NOON, { search: "?shell=1&appv=1.2&sessions=1", native: () => {} });
+    p.page.$(".tab-wingmates")!.click();
+    await settle();
+    p.page.storage.setItem("orion.session", s.session("OrbitQA"));
+    await p.tell("orion-native-session", { signedIn: true });
+    await p.page.run(300);
+    check("a sign-in with no launch since opens Wingmates", !!p.page.$(".wingmate-panel"), now(p));
+  },
   async "session: a checkout reply stays with its own paywall and pilot"(s, open) {
     current(s);
     const checkout = "/api/billing/checkout";

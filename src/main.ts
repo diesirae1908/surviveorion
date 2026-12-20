@@ -555,7 +555,7 @@ async function loadChallengeTarget(): Promise<void> {
   challengeTarget = t;
   fireChallengeEvent(code, "opened");
   if (loadRunCount() === 0) fireChallengeEvent(code, "opened_new");
-  if (state === "menu") showMenu();
+  repaintMenu();
 }
 
 /** Re-read the challenger's best after a run, so a retry sees a newer score. Never blocks. */
@@ -1590,6 +1590,14 @@ function showMenu(): void {
   openMenu(false);
 }
 
+/**
+ * Repaint the menu for a reply nobody pressed for. The briefing stays: painted over, it would never
+ * be answered, with its keys still armed. Its Back paints the menu with whatever came meanwhile.
+ */
+function repaintMenu(): void {
+  if (state === "menu" && !briefingOpen) showMenu();
+}
+
 /** `extra`: from the Patrol tab, over a lobby already read. A lost refresh keeps its data and the launch. */
 function openMenu(extra: boolean): void {
   leaveResult();
@@ -2048,7 +2056,7 @@ function beginLaunch(
   preview = false,
 ): void {
   ensureSessionRecording();
-  if (state === "launching") return;
+  if (state === "launching" || briefingOpen) return; // the open briefing answers for its own launch
   const request = ++launchRequest;
   setWebArchive(archive);
   if (daily && !training && !api.online) {
@@ -4044,15 +4052,15 @@ let webAudioNeedsArm = false;
 let webAudioArmed = false;
 /** Raw challenge code parsed from arrival URL before api.init resolves fresh flags. */
 const arrivalChallengeCode = parseChallengePath(location.pathname, location.search);
-/** A native sign-in the web asked for (showAuth in the shell): run its follow-up once, on the same screen. */
-let pendingNativeAuth: { done: () => void; state: AppState } | null = null;
-
 /**
- * Repaint the lobby after a native change (tier, session) when nothing else is on screen. The briefing
- * stays: painted over, it would never be answered and every later launch ignored.
+ * A native sign-in the web asked for (showAuth in the shell): run its follow-up once, on the same
+ * screen, and only with no launch since (`request`): that one left where the follow-up leads.
  */
+let pendingNativeAuth: { done: () => void; state: AppState; request: number } | null = null;
+
+/** Repaint the lobby after a native change (tier, session) when nothing else is on screen. */
 function shellRepaint(): void {
-  if (shellState.on && state === "menu" && !briefingOpen) showMenu();
+  if (shellState.on) repaintMenu();
 }
 
 /**
@@ -4069,7 +4077,7 @@ async function bootShellHost(): Promise<void> {
   };
   community.nativeAccountRoute = (section, onDone) => {
     if (!shellState.on) return false;
-    pendingNativeAuth = onDone ? { done: onDone, state } : null;
+    pendingNativeAuth = onDone ? { done: onDone, state, request: launchRequest } : null;
     postShell({ type: "openSettings", section });
     return true;
   };
@@ -4089,7 +4097,8 @@ async function bootShellHost(): Promise<void> {
     void api.adoptStoredSession().then(() => {
       applyCreatorAccess(api.clipInbox);
       syncLobbyPilot();
-      if (signedIn && !shellSignedOutPosted && pending && pending.state === state) pending.done();
+      const wanted = pending?.state === state && pending.request === launchRequest;
+      if (signedIn && !shellSignedOutPosted && pending && wanted) pending.done();
       else shellRepaint();
     });
   });
@@ -4258,7 +4267,7 @@ void apiInit.then(async () => {
     enterSkippedGateLobby();
     return;
   }
-  if (state === "menu") showMenu();
+  repaintMenu();
 });
 if (!IS_NATIVE_PLAY) void bootNativeShell();
 
