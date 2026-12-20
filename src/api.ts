@@ -310,8 +310,10 @@ export class Api {
     return localStorage.getItem(TOKEN_KEY) === this.token;
   }
 
-  /** Sessions whose account was deleted here: a late guest reply to one never brings its key back. Never stored. */
+  /** Sessions whose account was deleted here: a late repair of that guest never brings its key back. Never stored. */
   private readonly deletedSessions = new Set<number>();
+  /** Deletions still out, with the sign-in and guest key each one ends. Gone with the reply, never stored. */
+  private readonly deletions = new Set<{ session: number; token: string | null; key: string | null }>();
 
   /** Gold Patrol IAP or admin/CREW: Daily launch stays open after the free cap. */
   get goldPatrolUnlimited(): boolean {
@@ -556,6 +558,10 @@ export class Api {
     if (typeof r.token !== "string" || !r.token || typeof name !== "string" || !name.trim() || (!existing && !key)) {
       throw new ApiError("couldn't save, try again", 0, UNREADABLE);
     }
+    // an existing guest gets a first key only with a session of their own: this reply is for the
+    // account that asked, so a deletion of it still out ends what the reply brings here too
+    const ending = token && existing && key ? [...this.deletions].filter((d) => d.session === session) : [];
+    for (const d of ending) d.key = key;
     const keyNow = localStorage.getItem(GUEST_SECRET_KEY);
     if (
       this.token !== token ||
@@ -564,14 +570,18 @@ export class Api {
       !stillWanted()
     ) {
       // the server hands a key out once, to a new guest or to an older one that had none:
-      // keep it, never over another key and never for a session whose own account was deleted
-      if (key && deviceKey === null && keyNow === null && !this.deletedSessions.has(session)) {
+      // keep it, never over another key and never an older guest's whose own account was deleted
+      if (key && deviceKey === null && keyNow === null && !(existing && this.deletedSessions.has(session))) {
         localStorage.setItem(GUEST_SECRET_KEY, key);
       }
       throw new ApiError("couldn't save, try again", 0, SUPERSEDED);
     }
     const pilot: UserInfo = { callsign: name, country: typeof r.user?.country === "string" ? r.user.country : "" };
     this.setSession(r.token, pilot);
+    for (const d of ending) {
+      d.session = this.session;
+      d.token = r.token;
+    }
     if (key) localStorage.setItem(GUEST_SECRET_KEY, key);
     this.hasPassword = false;
     this.isGuest = true;
@@ -631,14 +641,25 @@ export class Api {
    * asked: here only if still held, on the device only if still its token.
    * A guest's key goes too, if this page owned the device when it asked and
    * the same key is still stored. Any other key stays: it can be an earlier
-   * guest's only way back. True if this ended the page's session.
+   * guest's only way back. If that guest's first key arrived while this was
+   * out, the sign-in and key that came with it are the ones that go (see
+   * guestSignup). True if this ended the page's session.
    */
   async deleteAccount(): Promise<boolean> {
-    const session = this.session;
-    const token = this.token;
-    const key = this.isGuest && this.ownsDevice ? localStorage.getItem(GUEST_SECRET_KEY) : null;
-    await this.request("DELETE", "/api/me");
-    this.deletedSessions.add(session);
+    const asked = this.session;
+    const deletion = {
+      session: asked,
+      token: this.token,
+      key: this.isGuest && this.ownsDevice ? localStorage.getItem(GUEST_SECRET_KEY) : null,
+    };
+    this.deletions.add(deletion);
+    try {
+      await this.request("DELETE", "/api/me");
+    } finally {
+      this.deletions.delete(deletion);
+    }
+    this.deletedSessions.add(asked);
+    const { session, token, key } = deletion;
     const ended = this.session === session;
     if (ended) this.clearLocalSession(false);
     if (token && localStorage.getItem(TOKEN_KEY) === token) localStorage.removeItem(TOKEN_KEY);

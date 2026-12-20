@@ -4,6 +4,17 @@ Newest first. Every substantive change gets a dated entry here (what changed,
 why, commit hash, follow-ups), committed together with the work. See
 `AGENTS.md` -> "Recording your work".
 
+## 2026-12-20 PT: Deleting a guest also ends the sign-in their own repair brought
+
+- Why: an older guest with no key gets a new sign-in and their first key at startup. If that reply came while Delete account was out, the deletion no longer recognized the page's sign-in: the deleted pilot still showed as signed in, with a dead sign-in and key on the device. Also, a new guest whose signup left under the session of an account then deleted lost their only key.
+- Correction to the two entries below: the first gap was not "as before". At `ca863966` a deletion cleared whatever the page and device held, this guest's renewal included. It broke in `2619001`, which limited a deletion to the sign-in that asked.
+- What (`src/api.ts`): the server gives an existing guest a first key only with a session of their own, so a reply with `existing` and a key is for the account that asked. A deletion still out for that session takes over the new sign-in and key, and ends those when it succeeds. The page's sign-in, the device's token and the key are still compared one by one, so a later sign-in, another tab or another key stays. A refused deletion changes nothing. The proof is in memory and goes with the deletion's reply.
+- What (late keys, `src/api.ts`): after a deletion, only an existing guest's late key is dropped. A new guest's is kept in an empty slot. The abandoned sign-in and score stay abandoned.
+- Tests: the startup repair case in `scripts/test-guest-save.ts`, both layouts, now also has the repair answer first: deletion succeeds, is refused, another tab signs in, a later login, and a sign-out before the repair. All but the refused one failed on the code before. No earlier expectation changed. The new guest's late key has no permanent case here.
+- Fake replies and simulated pages only: no account was deleted, not checked in a browser or on a device. Full `npm test` not run here.
+- Limits: still one key slot per device. A repair made in another tab is not seen by this page's deletion, so it can leave a dead sign-in or key there. A guest who signs out and back in with their key while the deletion is out counts as a later sign-in and stays until the server refuses it.
+- No new copy, stored shape unchanged. Commit: `git log --grep "sign-in their own repair brought"`.
+
 ## 2026-12-20 PT: A deletion holds back only its own guest's late key
 
 - Why: a guest who left the result before the signup reply came could lose the name for good. If any account was deleted from the page meanwhile, the late key was dropped, even when the deleted pilot was someone else. The server hands a new guest's key out once, so the next save under that name was refused.

@@ -2411,9 +2411,8 @@ const cases: Record<string, Case> = {
   },
   async "session: a late startup repair never revives a deleted guest"(s, open) {
     current(s);
-    // signing out is the control: that account still exists, so its first key is kept
-    for (const [ending, next] of [["delete", null], ["delete", "VegaQA"], ["sign out", null]] as const) {
-      const tag = `${ending}, then ${next ?? "nobody"}`;
+    /** An older guest's profile, up while the startup repair that fetches their first key is still out. */
+    const repairing = async (tag: string) => {
       const { storage } = (await open()).page; // flown here before: the lobby is up while startup runs
       storage.setItem("orion.session", s.session("PriorQA"));
       const repair = s.hold("/api/auth/guest", () => ({
@@ -2426,6 +2425,12 @@ const cases: Record<string, Case> = {
       p.back();
       await p.page.run(200);
       await openProfile(p);
+      return { p, storage, repair };
+    };
+    // signing out is the control: that account still exists, so its first key is kept
+    for (const [ending, next] of [["delete", null], ["delete", "VegaQA"], ["sign out", null]] as const) {
+      const tag = `${ending}, then ${next ?? "nobody"}`;
+      const { p, storage, repair } = await repairing(tag);
       if (ending === "delete") {
         const deletion = pressDelete(p, s);
         check(`${tag}: sent for the guest`, deletion.sent.length === 1 && deletion.sent[0]!.pilot === "PriorQA", deletion.sent);
@@ -2446,6 +2451,47 @@ const cases: Record<string, Case> = {
       check(`${tag}: the key`, read(storage, "guestSecret") === (ending === "delete" ? null : "first-key"), read(storage, "guestSecret"));
       await openProfile(p);
       check(`${tag}: the pilot on this page`, next ? p.page.$("#ui input")?.value === next : /PILOT LOGIN/.test(p.page.text()), p.page.text());
+    }
+    // the repair answers first: the new sign-in and first key it brought are the deleted guest's too
+    const signOut = async (p: Pilot): Promise<void> => {
+      if (!p.page.$(".launch")) p.back();
+      await p.page.run(200);
+      await openProfile(p);
+      p.page.tap(/^Sign out$/);
+      await settle();
+    };
+    for (const then of ["nothing", "refused", "other tab", "later login", "signed out before the repair"] as const) {
+      const tag = `repair first, ${then}`;
+      const { p, storage, repair } = await repairing(tag);
+      const asked = read(storage, "session");
+      const deletion = pressDelete(p, s, () => (then === "refused" ? { status: 403, body: { error: "simulated refusal" } } : { body: { ok: true } }));
+      check(`${tag}: sent once, for the guest`, deletion.sent.length === 1 && deletion.sent[0]!.token === asked && deletion.sent[0]!.pilot === "PriorQA", deletion.sent);
+      const left = then === "signed out before the repair";
+      if (left) await signOut(p);
+      await repair();
+      const renewed = read(storage, "session");
+      check(`${tag}: the repair is not held back`, read(storage, "guestSecret") === "first-key" && (left ? !renewed : renewed !== asked && s.sessions.get(renewed ?? "") === "PriorQA"), renewed);
+      if (then === "other tab") {
+        storage.setItem("orion.session", s.session("OrbitQA"));
+        storage.setItem("orion.guestSecret", "key-other");
+      }
+      if (then === "later login") {
+        await signOut(p);
+        await openProfile(p);
+        p.submitLogin("VegaQA", "password2");
+        await settle();
+        check(`${tag}: signed in before the reply`, s.sessions.get(read(storage, "session") ?? "") === "VegaQA");
+      }
+      const held = read(storage, "session");
+      await deletion.reply();
+      check(`${tag}: the sign-in stored`, read(storage, "session") === (then === "nothing" ? null : held), read(storage, "session"));
+      check(`${tag}: the key`, read(storage, "guestSecret") === (then === "refused" ? "first-key" : then === "other tab" ? "key-other" : null), read(storage, "guestSecret"));
+      if (then === "nothing" || then === "other tab") check(`${tag}: this page goes to the menu`, !!p.page.$(".launch"), p.page.text());
+      if (!p.page.$(".launch")) p.back();
+      await p.page.run(200);
+      await openProfile(p);
+      const pilot = then === "refused" ? "PriorQA" : then === "later login" ? "VegaQA" : null;
+      check(`${tag}: the pilot on this page`, pilot ? p.page.$("#ui input")?.value === pilot : /PILOT LOGIN/.test(p.page.text()), p.page.text());
     }
   },
 };
