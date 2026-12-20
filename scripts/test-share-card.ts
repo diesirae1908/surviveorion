@@ -25,7 +25,7 @@ import {
   shareCardV2Model,
   type ShareCardFormat,
 } from "../src/shareCardV2";
-import { withServerDay } from "../src/save";
+import { DAILY_ATTEMPTS_KEY, loadDailyAttempts, patrolDayString, withServerDay } from "../src/save";
 
 for (let n = 1; n <= 6; n++) {
   const l = shareRowLayout(n);
@@ -344,6 +344,37 @@ for (const fmt of ["square", "story"] as ShareCardFormat[]) {
     assert.deepEqual(labels({ ...raised, dayNumber: 158 }), [], `${fmt}: no stats`);
     assert.deepEqual(labels({ ...raised, dayNumber: 158, rank: 7 }), ["RANK"], `${fmt}: rank alone`);
     assert.deepEqual(labels({ ...known, dayNumber: 158 }), ["SURVIVED", "PEAK"], fmt);
+  }
+
+  // The app saves the day through Swift, which leaves a nil rank out of the JSON.
+  const before = Object.getOwnPropertyDescriptor(globalThis, "localStorage");
+  let stored = "";
+  Object.defineProperty(globalThis, "localStorage", {
+    configurable: true,
+    value: { getItem: (k: string) => (k === DAILY_ATTEMPTS_KEY ? stored : null), setItem: () => assert.fail("a read never writes") },
+  });
+  try {
+    const today = { date: patrolDayString(), used: 3, owner: "orbit", ownerSince: 1234000 };
+    const read = (best?: object | null) => {
+      stored = JSON.stringify({ ...today, best });
+      return loadDailyAttempts();
+    };
+    for (const best of [raised, { ...known, rank: null }]) {
+      const back = read({ ...best, rank: undefined });
+      assert.ok(!stored.includes("rank"), "the fixture has no rank key");
+      assert.deepEqual(back, { ...today, best }, "a rank left out reads as none");
+      const s = { ...back.best!, dayNumber: 158 };
+      assert.ok(!buildShareText(s).includes("today"));
+      assert.ok(!rows(s).includes("RANK"));
+      for (const fmt of ["square", "story"] as ShareCardFormat[]) {
+        assert.ok(!shareCardV2Model(s, fmt).stats.some((c) => c.label.text === "RANK"), fmt);
+      }
+    }
+    for (const best of [raised, here]) assert.deepEqual(read(best), { ...today, best }, "a null or numbered rank stays");
+    for (const best of [undefined, null]) assert.deepEqual(read(best), { ...today, best: null }, "no best stays none");
+  } finally {
+    if (before) Object.defineProperty(globalThis, "localStorage", before);
+    else Reflect.deleteProperty(globalThis, "localStorage");
   }
 }
 

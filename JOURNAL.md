@@ -4,6 +4,23 @@ Newest first. Every substantive change gets a dated entry here (what changed,
 why, commit hash, follow-ups), committed together with the work. See
 `AGENTS.md` -> "Recording your work".
 
+## 2026-12-20 PT | A best without a rank survives the app's saved copy of the day
+
+Found by independent review, reproduced by Sam on 17407d0: the app saves the day through Swift, which leaves a nil rank out of the JSON. The page expects null. After an app reload, a best with no rank (a 420 learned from the profile, or a real unranked flight) showed "#undefined today" in the lobby in place of the board rank. The share text and the original card also showed an undefined rank, and both v2 cards threw. Simulated; nothing says how often it happens.
+
+- `loadDailyAttempts` reads a left out rank of today's best as null. Numbered ranks, a missing best, the owner fields, attempts and the date rule are unchanged.
+- No migration and no new write: the stored record is only read differently.
+
+No server, app, storage format, request, launch rule, switch, scoring or wording change.
+
+Checks: one new case in `test:share-card`, with the rank key left out as Swift does: the loaded day, the share text and all three cards. Fails on the old code. Expectations that changed: none. Sam's diagnostic also runs the game's own Swift day type and preference functions on this Mac, cut out of the app and with memory for storage. That is not a test of the app or of a phone.
+
+Known limits:
+- Only today's record. A day archived after the app saved it can still have its rank left out in the local history. Nothing here changes the archives.
+- Simulated screens and recorded draw calls. Not looked at in a browser, in the app or on a phone.
+
+Local QA only. Find this commit with `git log -1 --format=%h --grep="Read a rank the app left out as no rank"`.
+
 ## 2026-12-20 PT | A best learned from the profile no longer shows another flight's time, peak and rank
 
 Found by independent review, reproduced by Sam on 14e692c: a device has a 260 (25 seconds, 2×, rank 2) and the profile reports a 420 flown elsewhere. The 420 was stored with the 260's time, peak and rank, in a normal profile refresh and when a flight is refused for the cap. With no best on the device, the lobby and the shares gave 0:00 and ×1.0 as if real. Simulated; nothing says how often it happens.

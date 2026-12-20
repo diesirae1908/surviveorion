@@ -360,7 +360,8 @@ export function loadDailyAttempts(): DailyAttempts {
     return {
       date: fresh.date,
       used: Math.max(0, Math.floor(parsed.used)),
-      best: parsed.best ?? null,
+      // The app's copy comes back through Swift, which leaves a nil rank out.
+      best: parsed.best ? { ...parsed.best, rank: parsed.best.rank ?? null } : null,
       ...storedOwner(parsed),
       ...(typeof parsed.adopted === "number" && parsed.adopted > 0 ? { adopted: Math.floor(parsed.adopted) } : {}),
       ...(typeof parsed.handovers === "number" && parsed.handovers > 0 ? { handovers: Math.floor(parsed.handovers) } : {}),
