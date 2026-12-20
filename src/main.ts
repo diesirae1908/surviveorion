@@ -2139,6 +2139,14 @@ function beginLaunch(
 /** True while the mission briefing is up: launch handlers (Space, taps, retries) are ignored. */
 let briefingOpen = false;
 
+/** A past patrol from the website calendar is in flight and paused. A Restart refused there leaves it as it is. */
+function archivePaused(): boolean {
+  return state === "paused" && webArchiveDate !== null;
+}
+
+/** The warp in progress is a Restart of such a flight: its world stays untouched until startRun. */
+let warpKeepsPaused = false;
+
 /** Fly again, by button or key. From its result, a past patrol is picked anew by whoever presses. */
 function flyAgain(): void {
   if (state !== "launching" && finishedRun?.archive) setWebArchive(webArchiveDate);
@@ -2150,6 +2158,7 @@ function doLaunch(quick = false, request?: number): void {
   if (state === "launching" || briefingOpen) return;
   if (request === undefined) request = ++launchRequest;
   else if (request !== launchRequest) return; // cancelled or replaced while it waited
+  if (archivePaused() && !webArchiveAllowed()) return; // at the press and after the wait: Pause stays up
   // An expired creator preview must not keep sandboxing the next real run.
   refreshPreviewActive();
   // First launch of a session with stale or no switch rows: give the server a
@@ -2224,6 +2233,7 @@ function doLaunchAfterBriefing(quick: boolean): void {
   audio.pauseMusic();
   warpSeconds = quick ? RETRY_WARP_SECONDS : WARP_SECONDS;
   audio.warp(warpSeconds);
+  warpKeepsPaused = archivePaused();
   state = "launching";
   fx = { kind: "warp", t: 0 };
   ui.fadeOutScreens();
@@ -2565,6 +2575,7 @@ function pause(): void {
 
 function resume(): void {
   if (state !== "paused") return;
+  if (archivePaused()) launchRequest += 1; // a Restart still waiting stops there; the date and its pilot stay
   state = "playing";
   ui.hideAll();
   if (runIsFirstFlight) {
@@ -3503,7 +3514,8 @@ window.addEventListener("orion-native-pause", () => {
 const handleResize = (): void => {
   renderer.resize();
   // keep a mutated day's arena-size override (e.g. THE PIT) through rotates/resizes
-  const scale = state === "playing" || state === "paused" ? currentViewScale : 1;
+  const inFlight = state === "playing" || state === "paused" || (state === "launching" && warpKeepsPaused);
+  const scale = inFlight ? currentViewScale : 1;
   resizeWorld(world, renderer.viewW * scale, renderer.viewH * scale);
 };
 window.addEventListener("resize", handleResize);
@@ -3753,7 +3765,12 @@ function frame(now: number): void {
       if (webArchiveAllowed()) {
         startRun();
         fx = { kind: "flash", t: 0 };
-      } else quitToMenu(); // another sign-in landed during the warp
+      } else if (warpKeepsPaused) {
+        // another sign-in landed during the warp: back to Pause, over the same flight
+        state = "paused";
+        fx = null;
+        ui.showPause();
+      } else quitToMenu(); // the same, with no flight to keep
     }
   } else if (fx?.kind === "flash") {
     fx.t += dt / FLASH_SECONDS;

@@ -4,6 +4,17 @@ Newest first. Every substantive change gets a dated entry here (what changed,
 why, commit hash, follow-ups), committed together with the work. See
 `AGENTS.md` -> "Recording your work".
 
+## 2026-12-20 PT: A refused Restart leaves the paused past patrol to resume
+
+- Why: with a past patrol paused, another sign-in landing before Restart or during its warp sent the pilot to the lobby, and the flight was lost.
+- What (`src/main.ts`): the pilot who picked the patrol is checked at the press, after a wait and at the end of the warp. If Restart is refused, Pause stays or comes back with Resume and Main menu, over the same world, time, score, token, date and pilot. Nothing is flown, spent or handed to the new pilot, Gold or not.
+- What (waiting Restart): Resume on a past patrol drops a Restart still waiting, as Main menu already did.
+- What (resize): a resize during that warp keeps the day's arena size. It used the plain size, so THE PIT would have come back wider.
+- Unchanged: Restart by the same pilot, Fly again from a result, the calendar's own launches, live Daily, practice, arcade and native flights.
+- Tests: `npm run test:guest-save` unchanged. The Pause scenarios are kept outside this repo, with Sam: fake replies and simulated pages only, both lobbies, not checked in a browser or on a device. Full `npm test` not run here.
+- Limits: a refused Restart says nothing, there is no copy for it. The same pilot signing in again counts as another sign-in, so they can resume but not restart. Resume on a live flight still does not stop a waiting Restart, as before.
+- No new copy, stored shape unchanged. Commit: `git log --grep "refused Restart leaves"`.
+
 ## 2026-12-20 PT: Calendar Back stops a past patrol's takeoff
 
 - Why: Escape still works on the calendar while it fades for a launch. It dropped the past patrol's date but not the warp, so the lobby came up and the flight took off anyway as today's ranked run, spending an attempt, even past the cap or for a pilot who had signed in since.
