@@ -3598,6 +3598,52 @@ async function flightOwners(): Promise<void> {
       }
     });
 
+    await test(`budget, ${tag}: a free death after a quit and a score filed elsewhere leaves a stale page only the third launch`, async () => {
+      assert.equal(safeRetryOn(), false);
+      const c = await budget(v2, [], true);
+      const a = await budget(v2, []);
+      await a.open("answers");
+      await reload(c, a.first.token); // the stale second page, same account, opened before the quit
+      c.env.flights = 0;
+      a.press();
+      await serve();
+      assert.equal(a.env.state, "playing");
+      a.call.quitToMenu();
+      await serve();
+      a.mine(1, 0);
+      const started = clock;
+      a.press();
+      await serve();
+      assert.equal(a.env.state, "playing");
+      await post("/api/scores", {
+        score: 310, timeSurvived: 30, kills: 0, maxMultiplier: 1, mode: "desktop", gameMode: "classic", platform: "desktop",
+        daily: true, dailyDate: TODAY, liveLaunch: true, fairnessAware: true,
+      }, a.first.token);
+      const read = a.env.api.refreshAccount();
+      await serve();
+      await read;
+      assert.equal(a.env.api.dailyToday.filed, 1);
+      await tick(3000);
+      assert.ok(clock - started < 15_000, "still inside the free window");
+      a.die(3, 10);
+      assert.ok(a.env.activeFlight.refunded);
+      assert.equal(record().used, 2, "the quit and the score filed elsewhere");
+      assert.equal(record().owner, a.first.name.toLowerCase());
+      assert.deepEqual(runs(a.first.name), [[310, TODAY]]);
+      assert.equal(c.env.api.dailyToday.filed, 0, "the second page never saw the filing");
+      assert.equal((await c.lobby())[1], 1);
+      c.press();
+      await serve();
+      assert.deepEqual([c.env.state, c.env.flights], ["playing", 1], "the third launch flies");
+      c.call.quitToMenu();
+      await serve();
+      assert.equal(record().used, 3);
+      c.press();
+      await serve();
+      assert.deepEqual([c.env.state === "playing", c.env.flights], [false, 1], "a fourth ranked press is refused");
+      assert.deepEqual(runs(a.first.name), [[310, TODAY]]);
+    });
+
     // --- the reply to a save is the first to say which attempt it was ---
 
     /** A guest flies 500 in the app, then signs in from the result as First, who filed `before` elsewhere. The score is out. */

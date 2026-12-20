@@ -4,6 +4,32 @@ Newest first. Every substantive change gets a dated entry here (what changed,
 why, commit hash, follow-ups), committed together with the work. See
 `AGENTS.md` -> "Recording your work".
 
+## 2026-12-20 PT | A free death no longer drops the day below this page's own profile
+
+Found by Sam (`--refundfloor`, `--refundhistory`), narrowed by the independent review, `scores.safeRetry` off, simulated. A pilot quits here, launches again, another device files 310, this page reads its profile (filed 1), then the flight dies free. The refund left the day at one, under the quit plus the filing, and a second page on the same account that never saw the filing was offered two more ranked launches, so a fourth was really flown.
+
+- In `onGameOver`, right after the existing refund and the two local decrements, the page reapplies its own profile with the existing `syncDailyAttemptsFromServer` (no new claim, `mayClaim` false), then `catchUpDays()`.
+- Only when the profile is for the spent day, its `filed` is a positive safe count (not `COUNT_UNKNOWN`), and the account's `ownerSince` is known and equals the spent day's and the stored day's.
+- Only when the stored day has quits, or is at zero with no handovers, and the filed count plus those quits is more than what is stored. The existing sync then decides the count and whether to mark it.
+- No request, no early-group argument, no new field or switch, no change to the general refund, the ledger, eligibility, best, rank, share or the server.
+
+`src/main.ts` only (plus the test). No `save.ts`, server, app, storage or wording change.
+
+Checks: one new case in `test:result-board`, both layouts, receipts off: a stale second page on the same account opens first, the order above, then the stale page takes and quits the third launch and a fourth ranked press is refused. Red on the old code in both layouts and nothing else (696 pass, 2 fail), green after (698). No expectation changed.
+
+Open, blocks promotion:
+- Joining during the flight (`--refundjoin` during join): the waiting page counts one too many and the legitimate third launch is refused.
+- `--refundfloor` still misses another pilot on the device, a view before the handover, and a stale lower profile. Evidence held only on another page is not used.
+- A free death after the profile (`--quitproof` profile then refund), `--quitrefund` after remote, and the intermediate count in `--tabwindow`, as before.
+- Fly Again pressed before a score's reply lands. The app: Swift can drop `quits` when it writes its copy of the day again.
+
+Known limits:
+- From the review of the entry below: at a cap above three, an ended flight that was never sent can still leave the day one too few.
+- The overcounts with two pages remain (`--tabshare` quit after sync, `--tabfollow` continued), and so do the `--profileedge` reload and rollover misses.
+- Simulated pages and a test-managed loopback score lab. Not looked at in a browser, in the app or on a phone.
+
+Local QA only, not for promotion. Find this commit with `git log -1 --format=%h --grep="Reapply this page's profile after a free death"`.
+
 ## 2026-12-20 PT | A score's reply also counts the flight that is on when it lands
 
 Found by the independent review of the entry below and reproduced by Sam (`--refundreply`), `scores.safeRetry` off, simulated. A pilot quits here, another device files 310, a 500 is flown and filed here, and its reply is still out when Fly Again takes off. The reply lands in play. Four attempts are out at that moment, but the day said three. A free death then handed one back, the day said two, and a fourth ranked launch was really flown.

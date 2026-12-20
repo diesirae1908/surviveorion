@@ -145,6 +145,7 @@ import {
   restoreDailyDay,
   sameDailyOwner,
   shouldStartFirstFlight,
+  syncDailyAttemptsFromServer,
   useDailyAttempt,
   withDailyResult,
   withEarlyFlights,
@@ -2980,6 +2981,24 @@ function onGameOver(): void {
       refundDailyAttempt(spent);
       activeFlight.day = { ...spent, used: spent.used - 1 };
       keepPageDay(spent, (day) => ({ ...day, used: Math.max(0, day.used - 1) }));
+      // The refund can drop the count below what this page's own profile already proved: reapply that
+      // profile, only for the same account and day, and only when its filings plus the quits here exceed it.
+      const server = api.dailyToday;
+      const pilot = pilotOwner();
+      const filed = server?.filed;
+      if (
+        server?.date === spent.date && filed !== undefined && Number.isSafeInteger(filed) && filed > 0 && filed !== COUNT_UNKNOWN &&
+        pilot.ownerSince !== undefined && pilot.ownerSince === spent.ownerSince
+      ) {
+        const day = loadDailyAttempts();
+        if (
+          day.date === spent.date && day.ownerSince !== undefined && day.ownerSince === pilot.ownerSince &&
+          ((day.quits ?? 0) > 0 || (day.used === 0 && !day.handovers)) && filed + (day.quits ?? 0) > day.used
+        ) {
+          syncDailyAttemptsFromServer(server, pilot.owner, pilot.ownerSince, false);
+          catchUpDays();
+        }
+      }
     } else if (activeFlight.early) {
       activeFlight.early.used -= 1; // spent there, so handed back there
     }
