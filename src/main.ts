@@ -73,7 +73,7 @@ import { Input, isControlTarget, isTypingTarget } from "./input";
 import { sanitizePinnedRow } from "./nickname";
 import { patrolDateStr } from "./patrolDate";
 import { clamp01, hashString, setRunSeed } from "./math";
-import { medalForScore, medalThresholdsFor } from "./medals";
+import { medalForScore, medalThresholdsFor, nextMedalHint } from "./medals";
 import { goalLine, guestRankLine } from "./gameOverGoal";
 import {
   buildClipSidecar,
@@ -1147,6 +1147,11 @@ function setStickMode(): void {
   saveControlPrefs(controls);
 }
 
+/** The patrol a share names: the one its flight is ranked on, today's for a preview or the lobby. */
+function sharedPatrolNumber(f: FinishedRun | null): number {
+  return f && !PREVIEW_ACTIVE ? dailyNumber(new Date(`${f.day}T12:00:00Z`)) : dailyNumber();
+}
+
 /**
  * Share the finished run (game over) or today's best (lobby). `format` picks the
  * square card or the 1080x1920 story; WS-S draws the story, until then both
@@ -1182,11 +1187,10 @@ function shareCurrent(format: ShareFormat): Promise<ShareOutcome> {
     state === "gameover" && lastRunShare && !finishedRun?.overCap ? lastRunShare.score : null,
   );
   // a result left up past midnight still shares the patrol it is ranked on
-  const own =
-    state === "gameover" && finishedRun?.run.daily && !finishedRun.archive && !PREVIEW_ACTIVE ? finishedRun : null;
+  const own = state === "gameover" && finishedRun?.run.daily && !PREVIEW_ACTIVE ? finishedRun : null;
   return sharePatrol(
     {
-      dayNumber: own ? dailyNumber(new Date(`${own.day}T12:00:00Z`)) : dailyNumber(),
+      dayNumber: sharedPatrolNumber(own),
       ...source,
       // the card reads "#N today"
       rank: own && patrolClosed(own) ? null : source.rank,
@@ -1879,6 +1883,7 @@ function beginLaunch(daily: boolean, gameMode: GameMode = "classic", training = 
   ensureSessionRecording();
   if (state === "launching") return;
   if (daily && !training && !api.online) {
+    webArchiveDate = null; // a past patrol refused here must not become the next Daily
     ui.toast("Can't reach patrol command. Training Ground is open offline.");
     return;
   }
@@ -2508,7 +2513,7 @@ function onGameOver(): void {
   }
 }
 
-async function emitNativePlayGameOver(medal: string | null): Promise<void> {
+async function emitNativePlayGameOver(medal: string | null, f: FinishedRun | null = null): Promise<void> {
   if (lastClipReady) {
     await lastClipReady.catch(() => {});
     lastClipReady = null;
@@ -2530,7 +2535,7 @@ async function emitNativePlayGameOver(medal: string | null): Promise<void> {
   }
   if (runIsDaily && lastRunShare && !runRefunded) {
     const stats = {
-      dayNumber: dailyNumber(),
+      dayNumber: sharedPatrolNumber(f),
       score: lastRunShare.score,
       time: lastRunShare.time,
       maxMultiplier: lastRunShare.maxMultiplier,
@@ -2583,9 +2588,9 @@ function resultAccountView(): Pick<
   const gold = isGoldPatrol();
   const cappedDaily = DAILY_ONLY && runIsDaily;
   return {
-    // a preview run's retry never draws from the real budget
+    // a preview or past patrol's retry never draws from the real budget
     attemptsLeft:
-      cappedDaily && !PREVIEW_ACTIVE && !runIsUnranked && !unlimitedDailyRuns()
+      cappedDaily && !PREVIEW_ACTIVE && !isArchiveRun() && !runIsUnranked && !unlimitedDailyRuns()
         ? dailyAttemptsLeft(rankedDailyCap())
         : undefined,
     canFlyUnranked: unrankedDailyUnlocked(),
@@ -2676,9 +2681,9 @@ function showGameOverUi(): void {
   let dailyMedal: { tier: import("./medals").MedalTier | null; hint: string | null } | undefined;
   let resultThresholds: import("./medals").MedalThresholds | undefined;
   let runShare: RunShare | null = null;
-  // False for a preview, a closed patrol, and a stored day that is another pilot's by now (signed in
-  // from another tab, or by the app): then this flight has only its own numbers to go by.
-  const onToday = !PREVIEW_ACTIVE && !closed && dayTakesResult(finished.spend);
+  // False for a preview, a past or closed patrol, and a stored day that is another pilot's by now (signed
+  // in from another tab, or by the app): then this flight has only its own numbers to go by.
+  const onToday = !PREVIEW_ACTIVE && !finished.archive && !closed && dayTakesResult(finished.spend);
   // best-of-day before this run lands, for the review prompt's "first medal / upgrade" test
   const dayBestBefore = cappedDaily && onToday && !runIsUnranked ? dailyBestScoreToday() : 0;
   if (cappedDaily && !runRefunded && !runIsUnranked) {
@@ -2686,8 +2691,8 @@ function showGameOverUi(): void {
     if (!closed) noteDailyFlown(finished.spend, flown);
     // remember the run for the share card (rank arrives with the submit)
     if (onToday) recordDailyResult({ ...flown, rank: null });
-    // best-of-day medal (score): the real day's running best, or (preview)
-    // this run's own score against the forced mutator's thresholds.
+    // best-of-day medal (score): the real day's running best, or (preview, past
+    // patrol) this run's own score against that patrol's thresholds.
     if (mutatorsToday.length > 0) {
       const thresholds = medalThresholdsFor(mutatorsToday, runPatrolDate, PREVIEW_FLAGS);
       resultThresholds = thresholds;
@@ -2696,9 +2701,12 @@ function showGameOverUi(): void {
       const medalTier = medalForScore(bestScoreToday, thresholds);
       dailyMedal = {
         tier: medalTier,
-        hint: goalLine(scoreNow, thresholds, cachedCombinedDaily ?? [], bestScoreToday),
+        // today's rivals and best of the day are no goal for a past patrol
+        hint: finished.archive
+          ? nextMedalHint(scoreNow, thresholds)
+          : goalLine(scoreNow, thresholds, cachedCombinedDaily ?? [], bestScoreToday),
       };
-      if (!medalTier && !closed) {
+      if (!medalTier && !finished.archive && !closed) {
         void loadCombinedDailyBoard().then((board) => {
           if (finishedRun !== finished) return;
           // a refusal may have taken this flight out of the day's best meanwhile
@@ -2713,10 +2721,10 @@ function showGameOverUi(): void {
       maxMultiplier: world.maxMultiplier,
       rank: null,
       // past midnight the day's count starts over; a patrol that closed, or a day that is someone
-      // else's now, leaves the flight the number it launched with
+      // else's now, leaves the flight the number it launched with; a past patrol has none
       attempt: onToday
         ? Math.max(1, loadDailyAttempts().used)
-        : !PREVIEW_ACTIVE && finished.spend ? dailySpendAttempt(finished.spend) : 1,
+        : finished.archive ? 0 : !PREVIEW_ACTIVE && finished.spend ? dailySpendAttempt(finished.spend) : 1,
       mutatorNames: mutatorsToday.length > 0 ? mutatorsToday.map((m) => m.name) : undefined,
       medal: dailyMedal?.tier,
       preview: PREVIEW_ACTIVE,
@@ -2794,7 +2802,7 @@ function showGameOverUi(): void {
   // Do not obscure Run 3's Result screen with Patrol Complete: let the pilot
   // read their score, rank, Share, and Fly Unranked first; Patrol Complete shows
   // cleanly when returning to the lobby (showMenu).
-  if (IS_NATIVE_PLAY) void emitNativePlayGameOver(dailyMedal?.tier ?? null);
+  if (IS_NATIVE_PLAY) void emitNativePlayGameOver(dailyMedal?.tier ?? null, finished);
 }
 
 /** Once-per-day PATROL COMPLETE overlay (shown cleanly on the lobby after Run 3). */
@@ -2896,8 +2904,9 @@ function renderRankResult(r: SubmitResult, f: FinishedRun): void {
     }
     if (recorded) dayCorrected(f);
   }
-  // daily-only site: the submit response carries the rank for the share card
-  if (DAILY_ONLY && f.daily && r.dailyRank) {
+  // daily-only site: the submit response carries the rank for the share card. A past patrol's is
+  // another board's: only its result names it.
+  if (DAILY_ONLY && f.daily && !f.archive && r.dailyRank) {
     // the share line reads "#N today", so a closed patrol leaves it out
     if (f.share && !closed) f.share.rank = r.dailyRank;
     if (!day) recordConfirmedRank(f, r.dailyRank); // an older server says nothing of the day itself

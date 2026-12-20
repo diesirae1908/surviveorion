@@ -4,6 +4,16 @@ Newest first. Every substantive change gets a dated entry here (what changed,
 why, commit hash, follow-ups), committed together with the work. See
 `AGENTS.md` -> "Recording your work".
 
+## 2026-12-19 PT: A past patrol keeps its own result, today keeps its record
+
+- Why: a past patrol flown from the calendar, or on the app's `?date=` page, was recorded as one of today's flights. A tied or higher score replaced today's best and rank, and a low one showed today's medal. Its share and the app's `gameOver` message named today's patrol, medal and attempt. With Gold and the three ranked attempts spent, its result said "All patrols complete" instead of offering Fly again. A past patrol refused offline stayed selected, so the next Daily launch flew it.
+- What (`src/main.ts`): the frozen flight's `archive` flag now keeps it out of today's best and off today's share rank. Its medal and goal come from its own score and that patrol's thresholds, with no rivals and no "best today". Its share has no attempt number (0, which the text already leaves out). Web and app shares take the patrol number from the flight's own day. Its result shows no attempts left, also when a live reply corrects today behind it. The offline refusal clears the selected date.
+- Same rules as before for who may fly a past patrol, filing, the rank and date on its result, all-time bests, free deaths, and today's cap and practice at Base.
+- Side effect: the app's page opened on today's date counts as a past patrol once midnight passes, as it already did for filing. A flight that ends there after midnight no longer writes to the new day, and its share has no attempt number.
+- Tests: four "past patrol" cases in `scripts/test-guest-save.ts`, in both layouts. No earlier expectation changed. Simulated page only: not checked in a browser, in Swift or on a device. Full `npm test` not run here.
+- Follow-up: the original square card labels the mutator "TODAY'S MUTATOR" on a past patrol too. Copy was out of scope.
+- No new copy, stored shape unchanged. Commit: `git log --grep "past patrol keeps its own result"`.
+
 ## 2026-12-19 PT: A guest's launches move whole to the pilot they are saved as
 
 - Why: on a device where another pilot flew today and signed out, a guest who saved as someone new got the right count but the other pilot's attempt number ("attempt 3/3" for a first flight) in the stored best, both shares and the app's copy. With a second flight launched while the signup was out, an early death there was not handed back, so ranked play locked after two filings.

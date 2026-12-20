@@ -69,7 +69,7 @@ class Server {
   fairness = false;
   /** Challenge links on, with RivalQA's live run of 600 behind ?c=1234567. */
   rival = false;
-  constructor(private layout: "current" | "original") {}
+  constructor(readonly layout: "current" | "original") {}
 
   on(path: string, ...h: Handler[]): void {
     this.next.set(path, [...(this.next.get(path) ?? []), ...h]);
@@ -1934,7 +1934,144 @@ const cases: Record<string, Case> = {
       check(`${n} prior: every number the app decodes is there`, Number.isInteger(b.score) && Number.isInteger(b.attempt) && b.attempt === (n === 3 ? 0 : 3) && typeof b.time === "number" && typeof b.maxMultiplier === "number", b);
     }
   },
+
+  // --- 12. a past patrol flown today ---
+  async "past patrol: its own result, today's record untouched"(s, open) {
+    current(s);
+    s.gold.add("OrbitQA");
+    const p = await filer(s, open, "flown");
+    await p.fly(5_000_000);
+    const live = p.day;
+    check("today: gold, ranked", live.best?.rank === 7 && live.used === 1 && /GOLD/.test(await p.share()), live);
+    // below, level with and above today's best, with the day's facts missing, whole and unreadable
+    const facts = [undefined, (date: string) => ({ date, used: 1, best: 1 }), () => ({ date: 7, used: "x" })];
+    for (const [i, score] of [100, 5_000_000, 6_000_000].entries()) {
+      p.base();
+      await p.page.run(300);
+      await openPast(p);
+      const reply = s.hold("/api/scores", (c) => pastReply(c, facts[i]));
+      await p.crash(score, 51);
+      const { dailyDate } = s.to("/api/scores").at(-1)!.body;
+      check(`${score}: filed on its own patrol`, dailyDate < DAY, dailyDate);
+      check(`${score}: today as it was before the reply`, same(p.day, live), p.day);
+      if (score === 100) {
+        check("no borrowed medal", !p.page.$(".rv-tier.got") && !/MEDAL$/.test(p.page.text("#medal-earned")), p.page.text("#medal-earned"));
+        check("its goal is its own next medal", !/Next up|best today/.test(p.page.text()) && (s.layout === "original" ? /pts to COPPER/.test(p.page.text("#medal-earned")) : true), p.page.text("#medal-earned"));
+      }
+      await reply();
+      check(`${score}: today as it was after the reply`, same(p.day, live), p.day);
+      check(`${score}: that board's rank and date`, p.slot.includes("#2") && /Dec \d+ board/.test(p.slot), p.slot);
+      const text = await p.share();
+      check(`${score}: shared as its own patrol`, text.startsWith(`ORION Patrol #${number(dailyDate)}\n`) && !/attempt |today/.test(text), text);
+      check(`${score}: shared with its own medal`, /GOLD/.test(text) === score > 100 && !/COPPER|SILVER/.test(text), text);
+    }
+    await p.launch();
+    await p.crash(50, 5);
+    check("an early end neither spends nor hands back", same(p.day, live), p.day);
+    check("and is not counted against today", p.left === null && !!p.page.button(/^Fly again/i), p.page.text(".gameover-actions"));
+    p.base();
+    await p.page.run(300);
+    const lobby = await p.shareLobby();
+    check("the lobby still shares today", lobby.startsWith(`ORION Patrol #${number(DAY)}\n`) && /5,000,000 pts/.test(lobby) && /#7 today/.test(lobby) && /attempt 1\//.test(lobby), lobby);
+  },
+  async "past patrol: flies again after today's last attempt"(s, open) {
+    current(s);
+    s.gold.add("OrbitQA");
+    s.prior("OrbitQA", 10, 20);
+    const p = await filer(s, open, "flown");
+    const live = s.hold("/api/scores");
+    await p.fly(1000);
+    p.base();
+    await p.page.run(300);
+    await openPast(p);
+    const past = s.hold("/api/scores", (c) => pastReply(c));
+    await p.crash(700);
+    const again = (): boolean => p.left === null && !!p.page.button(/^Fly again/i, ".gameover-actions");
+    const { dailyDate } = s.to("/api/scores").at(-1)!.body;
+    check("offered before any reply", again(), p.page.text(".gameover-actions"));
+    await past();
+    const slot = p.slot;
+    const shared = await p.share();
+    check("offered after its own", again() && slot.includes("#2"), [slot, p.page.text(".gameover-actions")]);
+    await live();
+    check("today corrected behind it", p.day.used === 3 && p.day.best?.score === 1000 && p.day.best.rank === 7, p.day);
+    check("the past result stays", again() && p.slot === slot && (await p.share()) === shared, [p.slot, p.page.text(".gameover-actions")]);
+    const day = p.day;
+    s.on("/api/scores", (c) => pastReply(c));
+    await p.pressSpace();
+    await p.airborne();
+    await p.crash(800);
+    check("the same patrol flown again", s.to("/api/scores").length === 3 && s.to("/api/scores")[2]!.body.dailyDate === dailyDate && same(p.day, day), p.day);
+    p.base();
+    await p.page.run(300);
+    check("today's limit holds at Base", p.left === 0, p.page.text(LOBBY));
+  },
+  async "past patrol: refused offline, then today's Daily"(s, open) {
+    current(s);
+    s.gold.add("OrbitQA");
+    const p = await filer(s, open, "flown");
+    await p.fly(1000);
+    const back = s.hold("/api/leaderboard/daily");
+    p.base();
+    await p.page.run(300);
+    s.on("/api/me/daily-history", () => ({ lost: true }));
+    const flights = p.flights;
+    await pickPast(p);
+    await p.page.run(1500);
+    check("refused", p.hook.state === "menu" && p.flights === flights, p.hook.state);
+    await back(); // a reply: online again
+    p.back();
+    await p.page.run(300);
+    await p.fly(2000);
+    check("today's patrol flown and counted", p.day.used === 2 && p.day.best?.score === 2000 && !s.to("/api/scores").at(-1)!.body.dailyDate, p.day);
+  },
+  async "past patrol: what the app's page reports"(s, open) {
+    current(s);
+    s.gold.add("OrbitQA");
+    const first = await filer(s, open, "flown");
+    await first.fly(5_000_000);
+    const live = first.day;
+    const past = "2026-12-18";
+    for (const [date, score, time] of [[past, 100, 51], [past, 6_000_000, 51], [past, 100, 5], [DAY, 100, 51]] as const) {
+      const posted: any[] = [];
+      const p = await open(first.page.storage, NOON, { search: `?nativePlay=daily&nativeAuto=stick&goldPatrol=1&date=${date}`, native: (m) => posted.push(m) });
+      await p.airborne();
+      if (date === past) s.on("/api/scores", (c) => pastReply(c));
+      await p.crash(score, time);
+      await settle();
+      const over = posted.findLast((m) => m.type === "gameOver");
+      const label = `${date} ${score} in ${time}s`;
+      if (date === past) check(`${label}: today untouched`, same(p.day, live), p.day);
+      if (time === 5) {
+        check(`${label}: nothing to share`, over?.score === score && over.shareText === null, over);
+        continue;
+      }
+      const gold = date === DAY || score > 100;
+      check(`${label}: its medal`, over?.score === score && over.medal === (gold ? "gold" : null), over?.medal);
+      const text: string = over?.shareText ?? "";
+      check(`${label}: its patrol`, text.startsWith(`ORION Patrol #${number(date)}\n`) && /GOLD/.test(text) === gold, text);
+      check(`${label}: an attempt only for today`, /attempt 2\/3/.test(text) === (date === DAY) && !/#\d+ today/.test(text), text);
+    }
+  },
 };
+
+/** Pick the latest past patrol this pilot can fly from the calendar. */
+async function pickPast(p: Pilot): Promise<void> {
+  p.page.$(".lobby-patrols-card button")!.click();
+  await settle();
+  const fly = p.page.document.querySelectorAll("#ui button").filter((b) => /this patrol/i.test(b.textContent)).at(-1);
+  if (!fly) throw new Error(`no past patrol: ${p.page.text()}`);
+  fly.click();
+}
+async function openPast(p: Pilot): Promise<void> {
+  await pickPast(p);
+  await p.airborne();
+}
+/** A past patrol's board answers second place, with or without the facts of that day. */
+function pastReply(c: Call, facts?: (date: string) => object): Reply {
+  const daily = facts?.(c.body.dailyDate);
+  return { body: { best: c.body.score, dailyRank: 2, worldRank: null, countryRank: null, newBadges: [], ...(daily ? { daily } : {}) } };
+}
 
 /** Sam's seeds: the best came first. */
 const SEEDS = [30, 10, 20];
