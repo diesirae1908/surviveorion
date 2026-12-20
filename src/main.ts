@@ -1473,9 +1473,14 @@ function shareCurrent(format: ShareFormat): Promise<ShareOutcome> {
   // game over shares the run that just ended; the lobby shares today's best
   const runShare = state === "gameover" ? lastRunShare : null;
   const dayBest = pilotDay()?.best ?? null;
-  // the attempt's number was unknown at the result if the pilot was
+  // A result drawn before its pilot was known has no attempt number, or only this device's count. Once the flight
+  // is in its pilot's day, its place there counts if higher. That place is not proof that the score was filed.
   const { early, earlyIndex } = activeFlight;
-  if (runShare && early?.day) runShare.attempt ??= earlyAttempt(early, earlyIndex) ?? early.day.used;
+  if (runShare && early?.day) {
+    const place = earlyAttempt(early, earlyIndex);
+    if (place !== undefined) runShare.attempt = Math.max(runShare.attempt ?? 0, place);
+    else runShare.attempt ??= early.day.used;
+  }
   const source = runShare ?? dayBest;
   if (!source) return Promise.resolve("failed" as const);
   // a result shared after its patrol closed: no "today" rank, no link to the new day

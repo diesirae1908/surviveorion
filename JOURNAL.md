@@ -4,6 +4,26 @@ Newest first. Every substantive change gets a dated entry here (what changed,
 why, commit hash, follow-ups), committed together with the work. See
 `AGENTS.md` -> "Recording your work".
 
+## 2026-12-20 PT | The result's share says the same attempt as the day's best when the save's reply is lost
+
+Found and reproduced by Sam on 456b178 with `scores.safeRetry` off, as players have it. Simulated. Unlimited Gold on a device with nothing flown today, with a slow startup profile. Another device has filed 260. The pilot flies 500 here, the server files it second, the reply is lost, then the profile arrives. The day's best said attempt 2, the result's share said attempt 1.
+
+Cause: on an empty device the result is drawn with this device's own count, 1. `shareCurrent` looked for the flight's place in its pilot's day only when the result had no number at all.
+
+- `shareCurrent` now raises the result's number to that place (`earlyAttempt`) if there is one. A higher number already known stays.
+- The day's total is still used only when the result has no number and the flight has no place.
+- The lobby's share and the share of a flight launched under a known pilot are unchanged. Sharing stores nothing in the day.
+
+`src/main.ts` only. No server, app, storage format, request, launch rule, switch, scoring or wording change.
+
+Checks: one new case in `test:result-board`, both layouts, receipts off: the order above through the real result share. Fails on the old code (attempt 1). Two scores filed, two used, the stored day is the same before and after the share. Sam's diagnostic (`--lostshare`) covers the reply received, an empty day and a kept record: 14/16 before. Expectations that changed: none.
+
+Known limits:
+- The place is the one the last count sent gives. It is not proof that the score was filed. If that count changes while the profile and a second send cross, the number can still be ambiguous. Nothing is recalculated for that here.
+- Simulated screens. Not looked at in a browser, in the app or on a phone.
+
+Local QA only. Find this commit with `git log -1 --format=%h --grep="Share an early flight under its place in the pilot's day"`.
+
 ## 2026-12-20 PT | The lobby share keeps its rank when the profile arrives before the score's reply
 
 Found and reproduced by Sam on 456b178 with `scores.safeRetry` off, as players have it. Simulated. A pilot flies 500 on an ended session and signs in by password on the result. The stored day is an earlier pilot's of the same callsign, and the profile read fails. The score goes out, the profile then loads, and the reply comes last. The result's share had the rank, the stored best and the lobby share had none.

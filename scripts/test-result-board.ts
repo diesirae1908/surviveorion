@@ -4138,6 +4138,34 @@ async function flightOwners(): Promise<void> {
       assert.deepEqual([env.shared.at(-1).score, env.shared.at(-1).rank], [500, rank], "and the lobby share");
     });
 
+    await test(`number, ${tag}: on a fresh device, a 500 filed after another device's 260 whose reply is lost is shared as the second attempt`, async () => {
+      assert.equal(safeRetryOn(), false, "an ordinary save, no receipts");
+      const t = await budget(v2, [260]);
+      const { env } = t;
+      Object.assign(env, { unlimitedDailyRuns: () => true, isGoldPatrol: () => true, todayFairness: () => null });
+      store.delete("orion.dailyAttempts"); // nothing flown here yet
+      await t.open("waits");
+      t.press();
+      await serve(profile);
+      assert.ok(env.state === "playing" && env.activeFlight.early, "launched under no name");
+      await t.finish(500);
+      assert.equal(env.lastRunShare.attempt, 1, "this device's first");
+      await serve((r) => profile(r) || sentCount(r) === 1); // the count is asked for first
+      const send = scores().at(-1)!;
+      assert.equal(sentCount(send), 1);
+      served.add(send);
+      assert.equal((await relay(server, send, "lost")).status, 200);
+      assert.ok(env.api.accountPending, "the profile comes last");
+      await serve();
+      assert.deepEqual(filedScores(t), [260, 500], "filed once");
+      t.mine(2, 500);
+      assert.equal(record().best.attempt, 2);
+      const stored = record();
+      const card = await t.share();
+      assert.deepEqual([card.score, card.attempt], [500, 2], "the result's share says the same");
+      assert.deepEqual(record(), stored, "sharing changes nothing stored");
+    });
+
     // last: it leaves the server's clock on the next day
     await test(`number, ${tag}: a reply that lands after midnight corrects the day it was flown, and offers the new one`, async () => {
       const t = await returning([260, 420]);
