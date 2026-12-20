@@ -2556,6 +2556,18 @@ const cases: Record<string, Case> = {
       const pilot = then === "refused" ? "PriorQA" : then === "later login" ? "VegaQA" : null;
       check(`${tag}: the pilot on this page`, pilot ? p.page.$("#ui input")?.value === pilot : /PILOT LOGIN/.test(p.page.text()), p.page.text());
     }
+    // the renewed sign-in is the dead one if storage would not give it up: launches after it count
+    const { p, storage, repair } = await repairing("renewed, removal failed");
+    const deletion = pressDelete(p, s);
+    await repair();
+    const renewed = read(storage, "session");
+    const failed = failOnce(storage, "removeItem");
+    await deletion.reply();
+    check("renewed, removal failed: that token stays, its key goes", failed() && !!renewed && read(storage, "session") === renewed && !read(storage, "guestSecret"));
+    const flown = p.flights;
+    await p.page.run(300);
+    await p.launch();
+    check("renewed, removal failed: the launch counts", p.flights === flown + 1 && p.day.used === 1, p.day);
   },
   async "session: overlapping sign-ins never choose a pilot for the score"(s, open) {
     current(s);
@@ -3736,7 +3748,7 @@ const cases: Record<string, Case> = {
         check(`${tag}: at the live lobby, nothing spent`, p.hook.state === "menu" && !!page.$(".launch") && !offersPreview() && !page.$(".briefing") && unspent(), now());
         // what storage would not give up is left as it was, a dead token
         if (guest) check(`${tag}: nobody is signed in`, read(storage, "session") === (broken ? token : null) && !/OrbitQA/i.test(page.text(LOBBY)), now());
-        if (broken) continue; // with that token still stored, the device does not count this page's launches
+        if (broken) continue; // the launches of a page whose dead token stayed are counted below
         await launch(NAMES[live]);
         await p.airborne();
         check(`${tag}: flown once, ranked`, p.flights === 1 && p.day.used === 1, now());
@@ -3804,6 +3816,55 @@ const cases: Record<string, Case> = {
       }
       await p.airborne();
       check(`${tag}: one ranked flight`, p.flights === 1 && p.day.used === 1 && !page.errors.length, now());
+    }
+    // a deleted pilot's token that storage would not give up: this page's guest still has three attempts
+    s.me = me;
+    s.rules = rules;
+    for (const [op, then] of [["getItem", "nothing"], ["removeItem", "nothing"], ["removeItem", "another tab signs in"], ["removeItem", "a later sign-in ends"]] as const) {
+      const tag = `dead token kept, ${op} failed, ${then}`;
+      s.calls = [];
+      s.filed = [];
+      const storage = new FakeStorage();
+      const dead = s.session("OrbitQA");
+      storage.setItem("orion.session", dead);
+      const p = await open(storage);
+      const { page } = p;
+      const now = () => [p.hook.state, p.flights, p.day, page.text().slice(0, 160)];
+      await openProfile(p);
+      const deletion = pressDelete(p, s);
+      const failed = failOnce(storage, op);
+      await deletion.reply();
+      check(`${tag}: signed out, the token stays`, failed() && read(storage, "session") === dead && /sign in/i.test(page.text(LOBBY)), now());
+      await page.run(300);
+      if (then !== "nothing") {
+        if (then === "a later sign-in ends") {
+          await openProfile(p);
+          p.submitLogin("VegaQA", "password2");
+          await settle();
+          check(`${tag}: signed in`, s.sessions.get(read(storage, "session") ?? "") === "VegaQA");
+          if (!page.$(".launch")) p.back();
+          await page.run(300);
+          await openProfile(p);
+          page.tap(/^Sign out$/);
+          await page.run(300);
+          storage.setItem("orion.session", dead); // from a tab that still had it: no longer this page's
+        } else signInElsewhere(p, s, 700);
+        const stored = read(storage, "session");
+        const theirs = read(storage, "dailyAttempts");
+        await p.fly(500);
+        check(`${tag}: their sign-in and day are left alone`, p.flights === 1 && read(storage, "session") === stored && read(storage, "dailyAttempts") === theirs && !s.to("/api/scores").length, now());
+        continue;
+      }
+      for (let i = 1; i <= 3; i++) {
+        await p.fly(500 + i);
+        check(`${tag}: flight ${i} counted, flown as nobody`, p.flights === i && p.day.used === i && s.to("/api/runs").length === i && s.to("/api/runs").at(-1)!.token === null && !s.to("/api/scores").length, now());
+      }
+      p.base();
+      await page.run(500);
+      check(`${tag}: no fourth ranked start offered`, !!page.$(".launch") && !/LAUNCH PATROL|FLY AGAIN/i.test(page.text(".launch")), now());
+      page.$(".launch")?.click();
+      await page.run(3500);
+      check(`${tag}: none taken, the token as it was`, p.flights === 3 && p.day.used === 3 && read(storage, "session") === dead && !page.errors.length, now());
     }
   },
   async "session: a ranked briefing never turns into a free flight"(s, open) {
@@ -4075,6 +4136,23 @@ function pressDelete(p: Pilot, s: Server, then: Handler = () => ({ body: { ok: t
   const reply = hold ? s.hold("/api/me", then) : settle;
   p.page.tap(/^Delete account$/);
   return { before, reply, prompts: () => prompts, sent: s.to("/api/me").slice(before) };
+}
+
+/** The next `op` on the stored sign-in throws, once. Call the result to mend it: did it throw? */
+function failOnce(storage: FakeStorage, op: "getItem" | "removeItem"): () => boolean {
+  const real = storage[op].bind(storage);
+  let failed = false;
+  storage[op] = (k: string): any => {
+    if (k === "orion.session" && !failed) {
+      failed = true;
+      throw new Error("storage unavailable");
+    }
+    return real(k);
+  };
+  return () => {
+    storage[op] = real;
+    return failed;
+  };
 }
 
 /** Pick the latest past patrol this pilot can fly from the calendar. */

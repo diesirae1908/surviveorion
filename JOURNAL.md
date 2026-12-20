@@ -4,6 +4,16 @@ Newest first. Every substantive change gets a dated entry here (what changed,
 why, commit hash, follow-ups), committed together with the work. See
 `AGENTS.md` -> "Recording your work".
 
+## 2026-12-20 PT: A deleted pilot's leftover token no longer gives free attempts
+
+- Why: if reading or removing the stored session token fails once while a deletion succeeds, that dead token stays on the device after storage recovers. The page took it for another tab's sign-in, so the launches of the guest left there were not counted: after three ranked flights the lobby offered a fourth, and it got a ranked run token. It dates from before today's deletion changes: the same on 2ed6cc5 and on 1fc76dc. This closes the limit about launches not counted in the entry "A sign-out or a deletion keeps its own next screen" below.
+- What (`src/api.ts`): when a successful deletion ended this page's session and the cleanup of its token threw, the page remembers that exact token (`deadToken`, in memory only). `ownsDevice` is then also true on a signed-out page if the stored token is that one. The token is the one on the deletion's own record, so a startup repair that renewed it during the deletion is followed.
+- Ends with the next sign-in on the page, or the next session the app's shell hands over. A reload drops it too, and startup then handles the dead token as before.
+- Unchanged: nothing more is removed or written, the token itself stays where it was. Another tab's different token keeps its device and its day, also when it signs in after the fault. Refused deletions, a session replaced before the reply, the guest key's own cleanup, plain sign-out, the attempt count everywhere else.
+- Tests: in `scripts/test-guest-save.ts`, "the patrol after a crew preview is the live one" now also flies that guest three times after a failed read and after a failed removal, with no fourth ranked start, and checks another tab's sign-in and a later sign-in that ended. "a late startup repair never revives a deleted guest" adds the renewed token. The counts failed on the code before. No earlier expectation changed. Fake replies and simulated pages only, not checked in a browser or on a device. Full `npm test` not run here.
+- Limits: storage that stays unavailable is not covered, nor is a failure during a plain sign-out. The end of the exception through the shell's handover has no test of its own.
+- No new copy, stored shape unchanged. Commit: `git log --grep "leftover token"`.
+
 ## 2026-12-20 PT: A deletion after a crew preview lands on the live lobby
 
 - Why: a crew preview can swap the lobby's layout (`ui.lobby`). A pilot who pressed Delete account, then Back before the reply, kept the preview's layout once it came. With the newer layout kept over a live older one, the old pilot, the rehearsal controls and the free label stayed too, and that button asked for a ranked token and spent a guest attempt. The other way round only the layout was wrong. Same with or without a change to the day's mutator. Not covered by the entry "A sign-out or a deletion keeps its own next screen" below, which fixed the same reply on the profile and under the Full Board.

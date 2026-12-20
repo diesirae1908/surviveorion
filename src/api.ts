@@ -220,13 +220,17 @@ const TOKEN_KEY = "orion.session";
  */
 const GUEST_SECRET_KEY = "orion.guestSecret";
 
-/** Take `value` off the device if it is still the one stored. What cannot be read or removed stays. */
-function dropStored(name: string, value: string | null): void {
-  if (!value) return;
+/**
+ * Take `value` off the device if it is still the one stored. What cannot be read or removed stays:
+ * false then, as it may still be there.
+ */
+function dropStored(name: string, value: string | null): boolean {
+  if (!value) return true;
   try {
     if (localStorage.getItem(name) === value) localStorage.removeItem(name);
+    return true;
   } catch {
-    // storage unavailable: never erased unchecked
+    return false; // storage unavailable: never erased unchecked
   }
 }
 
@@ -315,9 +319,16 @@ export class Api {
     return this.sessions;
   }
 
+  /**
+   * The token of the account deleted here, when storage failed to give it up. Until the next
+   * sign-in on this page, finding it stored means nobody is signed in. Never stored.
+   */
+  private deadToken: string | null = null;
+
   /** False once another tab signed this device in as someone else (or out). */
   get ownsDevice(): boolean {
-    return localStorage.getItem(TOKEN_KEY) === this.token;
+    const stored = localStorage.getItem(TOKEN_KEY);
+    return stored === this.token || (!this.token && !!stored && stored === this.deadToken);
   }
 
   /** The sign-in whose GET /api/me was applied last, and those reads still out. Never stored. */
@@ -399,6 +410,7 @@ export class Api {
   }
 
   private setSession(token: string, user: UserInfo): void {
+    this.deadToken = null;
     this.sessions += 1;
     this.token = token;
     this.user = user;
@@ -723,9 +735,12 @@ export class Api {
     const { session, token, key } = deletion;
     const ended = this.session === session;
     // each on its own: storage that fails on one keeps neither the other nor the page signed in
-    dropStored(TOKEN_KEY, token);
+    const dropped = dropStored(TOKEN_KEY, token);
     dropStored(GUEST_SECRET_KEY, key);
-    if (ended) this.clearLocalSession(false);
+    if (ended) {
+      if (!dropped) this.deadToken = token; // the guest left here still flies on this device's day
+      this.clearLocalSession(false);
+    }
     return ended;
   }
 
@@ -764,6 +779,7 @@ export class Api {
    * `orion-native-session`. Re-read it and refresh the account; no token means signed out.
    */
   async adoptStoredSession(): Promise<void> {
+    this.deadToken = null;
     const stored = localStorage.getItem(TOKEN_KEY);
     if (!stored) {
       this.clearLocalSession();
