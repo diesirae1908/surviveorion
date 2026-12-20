@@ -4,6 +4,14 @@ Newest first. Every substantive change gets a dated entry here (what changed,
 why, commit hash, follow-ups), committed together with the work. See
 `AGENTS.md` -> "Recording your work".
 
+## 2026-12-20 PT: The challenge server test passes between the two midnights
+
+- Why: `test:challenge-server` failed in winter from midnight to 1 AM Vancouver time. Challenge links are counted by patrol date (Los Angeles). The dashboard with no date opens on the Vancouver day, which is then already the next date, so the test read a day with no links. Both dates are intentional and the server is right.
+- What (`scripts/test-challenge-server.mjs` only): the event totals and patrol number are read through the admin route with the fixture's patrol date. The switch-off case reads the same date and now compares every counter, where it only checked `on`. A new check opens the dashboard with no date, on the day `ptDateBounds()` gives, after that day gets one link of its own. It expects only that link when the dates differ, and the fixture totals plus that link when they agree.
+- Checked at simulated times before, inside and after the gap in December, and in July. Full `npm test` not run here.
+- For the dashboard's reader: during that hour its default view does not include the patrol still being flown. Pick the previous date to see it.
+- No server, timezone or CI change. Commit: `git log --grep "between the two midnights"`.
+
 ## 2026-12-19 PT: A past patrol keeps its own result, today keeps its record
 
 - Why: a past patrol flown from the calendar, or on the app's `?date=` page, was recorded as one of today's flights. A tied or higher score replaced today's best and rank, and a low one showed today's medal. Its share and the app's `gameOver` message named today's patrol, medal and attempt. With Gold and the three ranked attempts spent, its result said "All patrols complete" instead of offering Fly again. A past patrol refused offline stayed selected, so the next Daily launch flew it.

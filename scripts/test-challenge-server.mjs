@@ -271,10 +271,11 @@ try {
   await ev("opened", CODE.toLowerCase());
   check("event accepts a lowercase code", (await peek(`SELECT opens FROM challenge_links WHERE code = ?`, CODE))[0].opens === 2);
 
-  // admin day slice
-  const stats = await call("GET", "/api/admin/stats", { admin: true });
+  // admin day slice: links are counted by patrol date (Los Angeles), so ask for that date
+  const patrolStats = () => call("GET", `/api/admin/stats?date=${today}`, { admin: true });
+  const stats = await patrolStats();
   const c = stats.body.day?.challenge;
-  check("admin stats day slice carries the challenge counters", stats.status === 200 && c && c.on === true && c.minted === 3 && c.shared === 1 && c.opened === 2 && c.openedNew === 1 && c.flew === 1 && c.beat === 1 && c.lost === 1 && c.back === 1 && c.patrolNumber === ch.patrolNumberFor(today), JSON.stringify(c));
+  check("admin stats day slice carries the challenge counters", stats.status === 200 && stats.body.day?.date === today && c && c.on === true && c.minted === 3 && c.shared === 1 && c.opened === 2 && c.openedNew === 1 && c.flew === 1 && c.beat === 1 && c.lost === 1 && c.back === 1 && c.patrolNumber === ch.patrolNumberFor(today), JSON.stringify(c));
 
   // sub-switches: any piece can be turned off alone
   await setSwitch(true, { mint: false });
@@ -290,10 +291,20 @@ try {
   const offR2 = await call("GET", `/api/challenge/${CODE}`);
   const offP2 = await page("GET", `/c/${CODE}`);
   check("OFF row (emergency path): resolve inactive, /c/ plain, mint inactive, events dropped", offR2.body.active === false && offP2.text === home.text && (await call("POST", "/api/challenge", { token: glint.token })).body.active === false && (await ev("shared")).status === 200 && (await peek(`SELECT shares FROM challenge_links WHERE code = ?`, CODE))[0].shares === 1);
-  check("OFF: the admin day slice reports off but keeps the counters", (await call("GET", "/api/admin/stats", { admin: true })).body.day.challenge.on === false);
+  const offC = (await patrolStats()).body.day?.challenge;
+  check("OFF: the admin day slice reports off but keeps the counters", JSON.stringify(offC) === JSON.stringify({ ...c, on: false }), JSON.stringify(offC));
+
+  // With no date the dashboard opens on the Vancouver day, which can already be
+  // the next patrol's date. Give that day a link of its own, sent back once.
+  await setSwitch(true);
+  const dashboardDay = store.ptDateBounds().dateStr;
+  store.bumpChallenge(store.mintChallenge(viewer.id, dashboardDay, () => "DASHDAY"), "backs");
+  const dflt = (await call("GET", "/api/admin/stats", { admin: true })).body.day;
+  const d = dflt?.challenge;
+  const n = dashboardDay === today ? 1 : 0; // the totals above count here only when both dates agree
+  check("admin stats with no date: the Vancouver day with its own challenge counters", dflt?.date === dashboardDay && d && d.on === true && d.minted === 3 * n + 1 && d.shared === n && d.opened === 2 * n && d.openedNew === n && d.flew === n && d.beat === n && d.lost === n && d.back === n + 1 && d.patrolNumber === ch.patrolNumberFor(dashboardDay), JSON.stringify(dflt && { date: dflt.date, ...d }));
 
   // rate limits (last: they exhaust per-IP buckets)
-  await setSwitch(true);
   const mintCodes = [];
   let mintRes;
   for (let i = 0; i < 11; i++) {
