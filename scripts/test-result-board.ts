@@ -4437,8 +4437,9 @@ async function flightOwners(): Promise<void> {
       await t.finish(500);
       let save = scores().at(-1)!;
       served.add(save);
-      // Fly Again before any answer: this page knows of no filing yet, so the third flight is due. Once the
-      // corrected count is in, all three are spent and the old button flies nothing (the next case).
+      // Fly Again before any answer: this page knows of no filing yet, so it takes this for the third flight.
+      // Counting the other device's filing it is the fourth. Once the corrected count is in, all three are
+      // spent and the old button flies nothing (the next case).
       env.ui.cb.onRestart = () => t.call.doLaunch(true);
       next()!.on.click[0]({});
       await serve();
@@ -5758,7 +5759,8 @@ await test("guest repair: nothing is kept for a deleted guest, nor for an accoun
   for (const out of [false, true]) {
     const u = await repairing();
     if (out) void u.api.logout();
-    await u.reply({ existing: false }); // renamed meanwhile: the server made a new guest under the old name
+    // the repair only reopens an existing guest, so this reply is unexpected: a new account is never adopted
+    await u.reply({ existing: false });
     assert.deepEqual([store.get(HELD), store.has(SECRET)], [out ? undefined : "Nova", false]);
   }
 });
@@ -5776,6 +5778,52 @@ await test("guest repair: the profile open meanwhile is still the same pilot's",
     changes()[0].ok({ user: { callsign: "Supernova", country: "CA" } });
     await flush();
     assert.deepEqual([t.api.user.callsign, t.ui.isOpen, store.get(SECRET), t.changed], ["Supernova", false, "only", ["Supernova"]]);
+  }
+});
+
+/** Nova's startup up to the profile reply. `other` is what another tab leaves in the shared session: a pilot, Nova renewed, or none. */
+async function repairTab(when: "profile" | "reply", other: string | undefined) {
+  boot();
+  store.set(HELD, "Nova");
+  const api = new Api();
+  const started = api.init();
+  reqs.at(-1)!.ok({ googleClientId: "" });
+  await flush();
+  const act = (): unknown => (other ? store.set(HELD, other) : store.delete(HELD));
+  if (when === "profile") act();
+  reqs.at(-1)!.ok(PILOTS.Nova);
+  await flush();
+  return { api, started, act };
+}
+
+// another tab's choice in shared storage: before the profile reply, and while the repair is waiting
+const TABS = [["Bravo", "another pilot"], ["Nova-renewed", "Nova renewed"], [undefined, "signed out"]] as const;
+
+await test("guest repair: another tab's sign-in, renewal or sign-out before the profile reply sends none", async () => {
+  for (const [other, what] of TABS) {
+    const t = await repairTab("profile", other);
+    const sent = guests().length;
+    for (const r of guests()) r.ok({ token: "repaired", user: PILOTS.Nova.user, existing: true, guestSecret: "only" }); // none due
+    await flush();
+    for (const r of accounts().filter((r) => bearer(r) === "repaired")) r.ok(PILOTS.Nova);
+    await t.started;
+    assert.deepEqual([sent, store.get(HELD), store.has(SECRET)], [0, other, false], what);
+  }
+});
+
+await test("guest repair: it asks only to reopen Nova, and another tab's choice meanwhile outlives its reply", async () => {
+  for (const [other, what] of [...TABS, ["Nova", "nobody"]] as const) {
+    const t = await repairTab("reply", other);
+    const [repair] = guests();
+    assert.deepEqual([guests().length, bearer(repair), repair.body], [1, "Nova", { reopenCallsign: "Nova", country: "CA" }], what);
+    t.act();
+    repair.ok({ token: "repaired", user: PILOTS.Nova.user, existing: true, guestSecret: "only" });
+    await flush();
+    accounts().filter((r) => bearer(r) === "repaired").at(-1)?.ok(PILOTS.Nova);
+    await t.started;
+    // only the first key, into a slot still empty; the session is the newer tab's, or the renewal when nobody acted
+    const held = other === "Nova" ? "repaired" : other;
+    assert.deepEqual([store.get(HELD), store.get(SECRET), t.api.sessionReplaced], [held, "only", other !== "Nova"], what);
   }
 });
 

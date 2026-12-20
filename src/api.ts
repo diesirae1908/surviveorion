@@ -581,7 +581,8 @@ export class Api {
         this.isGuest = me.guest === true;
         this.joinedAt = me.joinedAt ?? null;
         this.applyMeFields(me);
-        if (me.guest && !localStorage.getItem(GUEST_SECRET_KEY)) {
+        // only while the device's session is still this page's: another tab's sign-in, renewal or sign-out stands
+        if (me.guest && !localStorage.getItem(GUEST_SECRET_KEY) && !this.sessionReplaced) {
           try {
             await this.guestSignup(me.user.callsign, me.user.country, "repair");
           } catch {
@@ -634,34 +635,40 @@ export class Api {
    * reclaiming the name later requires it). Returns true when the name
    * already existed as this device's guest pilot (scores merge into it).
    * A name owned by another device rejects with a 409. "repair" is the startup load
-   * getting a missing secret for the guest already signed in: nobody's choice.
+   * getting a missing secret for the guest already signed in: nobody's choice. It only
+   * reopens that existing guest with its session, so a renamed or deleted one gets a refusal.
    * The reply can carry the only copy of the secret, so it is kept while a newer
    * sign-in is still waiting. The caller then gets PILOT_CHANGED and files nothing.
    * A repair that ends after the guest has signed out signs nobody in, but its secret is
    * the only way back into that account: it is kept unless the device holds another one.
+   * Another tab changing the device's session or secret meanwhile is a newer choice too.
    */
   async guestSignup(callsign: string, country: string, mode: "save" | "reopen" | "repair" = "save"): Promise<boolean> {
-    const choice = mode === "repair" ? undefined : (this.choice = {});
+    const repair = mode === "repair";
+    const choice = repair ? undefined : (this.choice = {});
     const viewer = this.signIn;
+    // what the device held when the repair left, for the reply to compare
+    const sent = repair ? { session: localStorage.getItem(TOKEN_KEY), key: localStorage.getItem(GUEST_SECRET_KEY) } : null;
     const r = await this.request<{
       token: string;
       user: UserInfo;
       existing?: boolean;
       guestSecret?: string;
-    }>("POST", "/api/auth/guest", {
+    }>("POST", "/api/auth/guest", repair ? { reopenCallsign: callsign, country } : {
       ...(mode === "reopen" ? { reopenCallsign: callsign } : { callsign }),
       country,
       guestSecret: localStorage.getItem(GUEST_SECRET_KEY) ?? undefined,
     });
     // a reopen replaces a session that was refused: the app ending that one meanwhile changes no pilot
     const ended = mode === "reopen" && choice === this.choice && !this.token;
-    if (viewer !== this.signIn && !ended) {
-      if (mode === "repair" && r.existing && r.guestSecret && !viewer.deleted && !localStorage.getItem(GUEST_SECRET_KEY)) {
+    const moved = !!sent && (localStorage.getItem(TOKEN_KEY) !== sent.session || localStorage.getItem(GUEST_SECRET_KEY) !== sent.key);
+    if ((viewer !== this.signIn && !ended) || moved) {
+      if (sent && r.existing && r.guestSecret && !viewer.deleted && !sent.key && !localStorage.getItem(GUEST_SECRET_KEY)) {
         localStorage.setItem(GUEST_SECRET_KEY, r.guestSecret);
       }
       throw new ApiError("pilot changed while saving", 409, "PILOT_CHANGED");
     }
-    // a repair finds no such guest once the pilot was renamed: the new account the server then made is not theirs
+    // a repair or reopen never makes a guest: a reply for a new account is not this pilot's, so it is refused
     if (mode !== "save" && !r.existing) {
       throw new ApiError("could not reopen this guest pilot", 409);
     }
