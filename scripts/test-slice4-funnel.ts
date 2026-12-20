@@ -346,9 +346,32 @@ const FUNNEL_ON: FunnelParams = {
       s.on("error", reject);
     });
 
+  // Bots join through the day, so a board read early in the patrol is rightly empty.
+  // The server runs on a fixed patrol with a stopped clock that only this test moves.
+  // Arrival times do not depend on the bots.v2 switch.
+  const today = "2026-12-20";
+  const BOARD_CACHE_MS = 5_000; // the daily board may be this old (server/dailyBoard.mjs)
+  const arrivals = allDailyBotsForDate(today).map((b) => b._submitAt).sort((a, b) => a - b);
+  const beforeFirst = arrivals[0] - 1;
+  const afterFirst = arrivals[0] + BOARD_CACHE_MS;
+  const afterLast = arrivals[arrivals.length - 1] + BOARD_CACHE_MS;
+  check("fixture patrol covers the board before the first bot and after the last",
+    [beforeFirst, afterFirst, afterLast].every((ms) => patrolDateStr(new Date(ms)) === today),
+  );
+  const stoppedClock = `const Native = Date;
+    let now = ${beforeFirst};
+    globalThis.Date = class extends Native {
+      constructor(...args) { super(...(args.length ? args : [now])); }
+      static now() { return now; }
+    };
+    process.on("message", (ms) => { now = ms; process.send(ms); });`;
+
   const port = await getFreePort();
   const ADMIN_KEY = "slice4-test-admin-key";
-  const child = spawn(process.execPath, [path.join(ROOT, "server/index.mjs")], {
+  const child = spawn(process.execPath, [
+    `--import=data:text/javascript,${encodeURIComponent(stoppedClock)}`,
+    path.join(ROOT, "server/index.mjs"),
+  ], {
     env: {
       ...process.env,
       PORT: String(port),
@@ -360,8 +383,13 @@ const FUNNEL_ON: FunnelParams = {
       STRIPE_PRICE_MONTHLY: "price_monthly_slice4",
       STRIPE_PRICE_YEARLY: "price_yearly_slice4",
     },
-    stdio: ["ignore", "pipe", "pipe"],
+    stdio: ["ignore", "pipe", "pipe", "ipc"],
   });
+  const setServerClock = (ms: number): Promise<void> =>
+    new Promise((resolve, reject) => {
+      child.once("message", () => resolve());
+      child.send(ms, (err) => err && reject(err));
+    });
 
   try {
     await new Promise<void>((resolve, reject) => {
@@ -396,8 +424,6 @@ const FUNNEL_ON: FunnelParams = {
       return { status: res.status, body: await res.json().catch(() => ({})) };
     };
 
-    const today = patrolDateStr();
-
     // Create passwordless guest account
     const guestRes = await call("POST", "/api/auth/guest", { body: { callsign: "GuestPilotS4", country: "CA" } });
     check("created passwordless guest pilot", guestRes.status === 200 && !!guestRes.body.token);
@@ -419,7 +445,7 @@ const FUNNEL_ON: FunnelParams = {
       admin: true,
       body: { key: "ui.challenge", effectiveFrom: today, enabled: true, params: {}, note: "s4 test" },
     });
-    await call("POST", "/api/admin/flags", {
+    const botsSwitch = await call("POST", "/api/admin/flags", {
       admin: true,
       body: { key: "bots.v2", effectiveFrom: today, enabled: true, params: {}, note: "s4 test" },
     });
@@ -450,9 +476,37 @@ const FUNNEL_ON: FunnelParams = {
       JSON.stringify(guestMint.body),
     );
 
-    // Live daily board with bots.v2 + orders ON: realistic times + cosmetic ladder tiers on virtual rows
-    const dailyBoard = await call("GET", "/api/leaderboard/daily?mode=all&limit=50");
-    const virtualRows = (dailyBoard.body.entries ?? []).filter((e: any) => e.virtual === true);
+    // Live daily board with bots.v2 + orders ON: each bot shows from its arrival, never before
+    const readBoard = async (at: number) => {
+      const { status, body } = await call("GET", "/api/leaderboard/daily?mode=all&limit=50");
+      const entries: any[] = body.entries ?? [];
+      const virtual = entries.filter((e) => e.virtual === true);
+      const row = (b: any) => `${b.callsign} ${b.best} ${b.bestTime}s`;
+      const due = allDailyBotsForDate(today, botsSwitch.body.row).filter((b) => b._submitAt <= at);
+      const got = virtual.map(row).sort().join(", ");
+      const want = due.map(row).sort().join(", ");
+      const ok = status === 200 && body.date === today && got === want &&
+        entries.length === due.length + 1 && entries.some((e) => !e.virtual && e.callsign === "GuestPilotS4");
+      const detail = `status=${status} date=${body.date} rows=${entries.length}`;
+      return { virtual, ok, detail: ok ? detail : `${detail} bots=[${got}] due=[${want}]` };
+    };
+
+    const early = await readBoard(beforeFirst);
+    check("live daily board 1 ms before the first arrival has the guest and no bots",
+      early.ok && early.virtual.length === 0, early.detail);
+
+    await setServerClock(afterFirst);
+    const first = await readBoard(afterFirst);
+    check("live daily board shows the first bot once it arrives, and none that is still due",
+      first.ok && first.virtual.length >= 1 && first.virtual.length < arrivals.length, first.detail);
+
+    await setServerClock(afterLast);
+    const full = await readBoard(afterLast);
+    check("live daily board shows every scheduled bot after the last arrival",
+      full.ok && full.virtual.length === arrivals.length, full.detail);
+
+    // Realistic times + cosmetic ladder tiers on the populated board
+    const virtualRows = full.virtual;
     check(
       "live daily board with bots.v2 + orders ON gives realistic times and ladder tiers (1..4) on bots",
       virtualRows.length >= 1 &&

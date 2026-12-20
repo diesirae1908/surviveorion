@@ -4,6 +4,15 @@ Newest first. Every substantive change gets a dated entry here (what changed,
 why, commit hash, follow-ups), committed together with the work. See
 `AGENTS.md` -> "Recording your work".
 
+## 2026-12-20 PT: The daily board test no longer depends on the time of day
+
+- Why: `test:slice4-funnel` needed at least one bot on the live daily board. Bots join through the day, so the board is rightly empty early in a patrol. On December 20 the first arrives at 3:27:45 AM Vancouver time, and the test failed before that. The game is right.
+- What (`scripts/test-slice4-funnel.ts` only): the test's own server runs on the December 20 patrol with a stopped clock that only the test moves. The same real route is read 1 ms before the first arrival (the guest, no bots), 5 seconds after it (exactly the bots due), and 5 seconds after the last (all 21). The 5 seconds is the board's own cache. Rows are compared with the schedule by name, score and time.
+- The check on times (35 to 170 seconds) and ladder tiers (1 to 4) is unchanged and now always reads the full board.
+- Checked by changing the server in memory: a late, early, missing or stale bot, a 300 second time and a tier 5 each fail the test.
+- Limits: one fixed patrol, so the live part no longer samples a new date each day. Arrivals come from the game's own schedule, so this does not judge the schedule itself. Full `npm test` not run here.
+- No server, scheduling or CI change. Commit: `git log --grep "no longer depends on the time of day"`.
+
 ## 2026-12-20 PT: The challenge server test passes between the two midnights
 
 - Why: `test:challenge-server` failed in winter from midnight to 1 AM Vancouver time. Challenge links are counted by patrol date (Los Angeles). The dashboard with no date opens on the Vancouver day, which is then already the next date, so the test read a day with no links. Both dates are intentional and the server is right.
