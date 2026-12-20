@@ -132,14 +132,17 @@ import {
   dailyBestScoreToday,
   dailySpendAttempt,
   dailySpendSent,
+  dayTakesResult,
   firstFlightHint,
   loadDailyAttempts,
   loadDailyHistory,
   markFirstFlightDone,
+  noteDailyFlown,
   recordDailyFiling,
   recordDailyRefusal,
   recordDailyResult,
   refundDailyAttempt,
+  setDayWriter,
   shouldStartFirstFlight,
   takeDailySpend,
   useDailyAttempt,
@@ -993,6 +996,8 @@ interface FinishedRun {
   session: number;
   /** The server refused it because the day's ranked attempts were already filed. */
   overCap: boolean;
+  /** Then: its pilot's best of that day without it. */
+  refusedBest: number;
   save: SaveState;
   saveError: string;
   form: GuestSaveForm | null;
@@ -1007,7 +1012,7 @@ const unfiledToday = new Set<FinishedRun>();
 let guestClaim: { name: string; wanted: boolean } | null = null;
 /** Patrol date and session at launch, for the flight in progress. */
 let runDay = "";
-let runPilot: { held: boolean; callsign: string | null } = { held: false, callsign: null };
+let runPilot: { held: boolean; callsign: string | null; session: number } = { held: false, callsign: null, session: -1 };
 /** The ranked attempt the flight in progress spent, if any. */
 let runSpend: DailySpend | null = null;
 /** Game mode picked on the menu; retries reuse it (Daily is always Classic). */
@@ -1050,6 +1055,12 @@ syncJuiceFlags();
 onFlagsChange(syncJuiceFlags);
 
 const api = new Api();
+setDayWriter(() => ({
+  device: api.ownsDevice,
+  // a guest's flight stays with whoever signs up, or in, during it
+  samePilot: !runPilot.held || runPilot.session === api.session || flownByCurrentPilot(),
+  callsign: runPilot.callsign,
+}));
 
 // --- crash reporting ---
 // Uncaught errors from public testers would otherwise vanish silently.
@@ -2164,7 +2175,7 @@ function startRun(): void {
   pendingNativeAuth = null;
   finishedRun = null; // a pending guest claim stays: the pilot asked for it and only flew on
   runDay = currentPatrolDateStr();
-  runPilot = { held: api.hasSession, callsign: api.user?.callsign ?? null };
+  runPilot = { held: api.hasSession, callsign: api.user?.callsign ?? null, session: api.session };
   audio.unlock();
   // boards are per platform: phone tilt, phone touch stick, or desktop keys
   runMode = input.tiltActive ? "tilt" : isTouchDevice() ? "touch" : "desktop";
@@ -2624,6 +2635,7 @@ function freezeRun(): FinishedRun {
     spend: runSpend,
     session: -1,
     overCap: false,
+    refusedBest: 0,
     save: "none",
     saveError: "",
     form: null,
@@ -2662,28 +2674,23 @@ function showGameOverUi(): void {
   let dailyMedal: { tier: import("./medals").MedalTier | null; hint: string | null } | undefined;
   let resultThresholds: import("./medals").MedalThresholds | undefined;
   let runShare: RunShare | null = null;
+  // False for a preview, a closed patrol, and a stored day that is another pilot's by now (signed in
+  // from another tab, or by the app): then this flight has only its own numbers to go by.
+  const onToday = !PREVIEW_ACTIVE && !closed && dayTakesResult(finished.spend);
   // best-of-day before this run lands, for the review prompt's "first medal / upgrade" test
-  const dayBestBefore = cappedDaily && !PREVIEW_ACTIVE && !runIsUnranked ? dailyBestScoreToday() : 0;
+  const dayBestBefore = cappedDaily && onToday && !runIsUnranked ? dailyBestScoreToday() : 0;
   if (cappedDaily && !runRefunded && !runIsUnranked) {
-    if (!PREVIEW_ACTIVE && !closed) {
-      // remember the run for the share card (rank arrives with the submit)
-      recordDailyResult(
-        {
-          score: Math.floor(world.score),
-          time: world.time,
-          maxMultiplier: world.maxMultiplier,
-          rank: null,
-        },
-        finished.spend,
-      );
-    }
+    const flown = { score: Math.floor(world.score), time: world.time, maxMultiplier: world.maxMultiplier };
+    if (!closed) noteDailyFlown(finished.spend, flown);
+    // remember the run for the share card (rank arrives with the submit)
+    if (onToday) recordDailyResult({ ...flown, rank: null });
     // best-of-day medal (score): the real day's running best, or (preview)
     // this run's own score against the forced mutator's thresholds.
     if (mutatorsToday.length > 0) {
       const thresholds = medalThresholdsFor(mutatorsToday, runPatrolDate, PREVIEW_FLAGS);
       resultThresholds = thresholds;
       const scoreNow = Math.floor(world.score);
-      const bestScoreToday = PREVIEW_ACTIVE || closed ? scoreNow : dailyBestScoreToday();
+      const bestScoreToday = onToday ? dailyBestScoreToday() : scoreNow;
       const medalTier = medalForScore(bestScoreToday, thresholds);
       dailyMedal = {
         tier: medalTier,
@@ -2693,7 +2700,7 @@ function showGameOverUi(): void {
         void loadCombinedDailyBoard().then((board) => {
           if (finishedRun !== finished) return;
           // a refusal may have taken this flight out of the day's best meanwhile
-          const best = finished.overCap ? dailyBestScoreToday() : bestScoreToday;
+          const best = finished.overCap ? finished.refusedBest : bestScoreToday;
           ui.setGameOverGoalLine(goalLine(scoreNow, thresholds, board ?? [], best));
         });
       }
@@ -2703,12 +2710,11 @@ function showGameOverUi(): void {
       time: world.time,
       maxMultiplier: world.maxMultiplier,
       rank: null,
-      // past midnight the day's count starts over, or sits in the history for a closed patrol
-      attempt: PREVIEW_ACTIVE
-        ? 1
-        : Math.max(1, closed
-          ? (loadDailyHistory().find((d) => d.date === finished.day)?.attemptsUsed ?? 1)
-          : loadDailyAttempts().used),
+      // past midnight the day's count starts over; a patrol that closed, or a day that is someone
+      // else's now, leaves the flight the number it launched with
+      attempt: onToday
+        ? Math.max(1, loadDailyAttempts().used)
+        : !PREVIEW_ACTIVE && finished.spend ? dailySpendAttempt(finished.spend) : 1,
       mutatorNames: mutatorsToday.length > 0 ? mutatorsToday.map((m) => m.name) : undefined,
       medal: dailyMedal?.tier,
       preview: PREVIEW_ACTIVE,
@@ -2815,11 +2821,12 @@ function isCurrentPilot(pilot: UserInfo | null): boolean {
 
 /**
  * The flight began signed in and that pilot still is, so it files itself. A launch can precede
- * the boot /api/me, so a held session with no name yet counts as signed in.
+ * the boot /api/me, so a session held since then counts as signed in before it has a name.
  */
 function flownByCurrentPilot(): boolean {
   if (!api.signedIn || !runPilot.held) return false;
-  return !runPilot.callsign || isCurrentPilot({ callsign: runPilot.callsign, country: "" });
+  if (!runPilot.callsign) return runPilot.session === api.session;
+  return isCurrentPilot({ callsign: runPilot.callsign, country: "" });
 }
 
 /**
@@ -2869,11 +2876,17 @@ function renderRankResult(r: SubmitResult, f: FinishedRun): void {
   const shows = resultShows(f);
   const current = isCurrentPilot(f.pilot);
   let minting = false;
-  if (
-    day && ownsDay(f) &&
-    recordDailyFiling(f.spend, { session: f.session, callsign: f.pilot!.callsign }, day, r.dailyRank ?? null)
-  ) {
-    dayCorrected(f);
+  if (day) {
+    // sent as one day's and filed on the next: the number it launched with was the old day's
+    const moved = !!f.spend && f.spend.date !== day.date;
+    const recorded =
+      ownsDay(f) &&
+      recordDailyFiling(f.spend, { session: f.session, callsign: f.pilot!.callsign }, day, r.dailyRank ?? null);
+    if (f.share && f.spend) {
+      const nth = recorded ? dailySpendAttempt(f.spend) : day.used;
+      f.share.attempt = moved ? nth : Math.max(f.share.attempt, nth);
+    }
+    if (recorded) dayCorrected(f);
   }
   // daily-only site: the submit response carries the rank for the share card
   if (DAILY_ONLY && f.daily && r.dailyRank) {
@@ -2979,6 +2992,8 @@ function fileSignedInRun(f: FinishedRun): void {
     (e) => {
       if (scoreFailure(e) !== "unsure") notStored();
       if (e instanceof ApiError && isDailyCap(e)) return refusedAtCap(f, e);
+      // any other 429 is a limit that passes, whatever its words
+      if (e instanceof ApiError && e.status !== 429 && scoreFailure(e) === "refused") return refusedForGood(f, e);
       f.save = "retry";
       if (resultShows(f)) ui.showGameOverSubmitError(() => fileSignedInRun(f));
       syncSpaceHint(f);
@@ -3003,6 +3018,14 @@ function ownsDay(f: FinishedRun): boolean {
   );
 }
 
+/** The server read this score and said no, for the reason it gives: sending it again cannot help. */
+function refusedForGood(f: FinishedRun, e: ApiError): void {
+  // only Gold can file a past day: the patrol closed while the save was on its way
+  f.save = e.code === "PREMIUM_REQUIRED" && patrolClosed(f) ? "closed" : "refused";
+  f.saveError = `Score not saved. ${e.message.charAt(0).toUpperCase()}${e.message.slice(1)}`;
+  paintSave(f);
+}
+
 /** The day's ranked attempts were filed before this one: it never counts, and sending it again cannot help. */
 function refusedAtCap(f: FinishedRun, e: ApiError): void {
   f.save = "refused";
@@ -3014,7 +3037,8 @@ function refusedAtCap(f: FinishedRun, e: ApiError): void {
   if (f.share) Object.assign(f.share, { rank: null, medal: null, attempt: 0 });
   if (reviewRun === f) reviewCandidate = null; // no rating ask over a score that did not count
   const wrote = ownsDay(f) && recordDailyRefusal(f.spend, { session: f.session, callsign: f.pilot!.callsign }, day);
-  correctMedal(f, f, wrote ? dailyBestScoreToday() : (day.best ?? 0));
+  f.refusedBest = wrote ? dailyBestScoreToday() : (day.best ?? 0);
+  correctMedal(f, f, f.refusedBest);
   if (wrote) dayCorrected(f);
   paintSave(f);
 }
@@ -3155,7 +3179,7 @@ function reopenResult(f: FinishedRun): void {
   if (view.challenge) view.challenge = challengeResultFor(f.score, !api.signedIn);
   if (view.dailyMedal && f.thresholds && f.day === patrolDateStr()) {
     // best-of-day medal: the pilot who signed in may already hold a better one
-    const best = Math.max(f.overCap ? 0 : f.score, dailyBestScoreToday());
+    const best = Math.max(f.overCap ? 0 : f.score, api.ownsDevice ? dailyBestScoreToday() : 0);
     view.dailyMedal = {
       tier: medalForScore(best, f.thresholds),
       hint: goalLine(f.score, f.thresholds, cachedCombinedDaily ?? [], best),
@@ -3237,15 +3261,12 @@ async function fileGuestRun(f: FinishedRun): Promise<void> {
     const outcome = scoreFailure(e);
     if (outcome !== "unsure") notStored();
     if (e instanceof ApiError && isDailyCap(e)) return refusedAtCap(f, e);
+    if (e instanceof ApiError && outcome === "refused") return refusedForGood(f, e);
     f.save = outcome;
     if (outcome === "retry") {
       f.saveError = e instanceof ApiError && e.status === 429
         ? "Score not saved yet. Too many submissions, wait a minute and retry."
         : "Score not saved. Couldn't reach the leaderboard.";
-    } else if (outcome === "refused" && e instanceof ApiError) {
-      // only Gold can file a past day: the patrol closed while the save was on its way
-      if (e.code === "PREMIUM_REQUIRED" && patrolClosed(f)) f.save = "closed";
-      f.saveError = `Score not saved. ${e.message.charAt(0).toUpperCase()}${e.message.slice(1)}`;
     }
     return paintSave(f);
   }
@@ -3514,6 +3535,10 @@ function frame(now: number): void {
   const dt = Math.min((now - last) / 1000, 0.1);
   last = now;
   uiTime += dt;
+  // launched before the boot /api/me: name the pilot as soon as it answers, before anyone can replace them
+  if (runPilot.held && !runPilot.callsign && runPilot.session === api.session) {
+    runPilot.callsign = api.user?.callsign ?? null;
+  }
 
   // cinematic transition timeline
   if (state === "intro" && fx?.kind === "intro") {

@@ -48,6 +48,7 @@ import {
   PATROL_COMPLETE_BODY_GOLD_FAIR,
   PATROL_COMPLETE_TITLE,
   formatKeyList,
+  hasRunDetails,
   loadDailyAttempts,
   loadDailyHistory,
   loadRunCount,
@@ -2402,7 +2403,7 @@ export class Ui {
       if (html) html += `<span class="dot">·</span>`;
       html += `<span>${escapeHtml(rankText)}</span>`;
     }
-    html += `<span class="dot">·</span><span class="time">${fmtTime(best.time)}</span>`;
+    if (hasRunDetails(best)) html += `<span class="dot">·</span><span class="time">${fmtTime(best.time)}</span>`;
     meta.innerHTML = html;
   }
 

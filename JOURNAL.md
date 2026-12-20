@@ -4,6 +4,18 @@ Newest first. Every substantive change gets a dated entry here (what changed,
 why, commit hash, follow-ups), committed together with the work. See
 `AGENTS.md` -> "Recording your work".
 
+## 2026-12-19 PT: Attempts, refusals and bests stay with the flight's own pilot
+
+- Why: review of the attempt correction found five gaps. A signed-in score refused for good (a two second flight, a rejected session) kept a Retry that could not work and blocked the next key. A tab left open under one pilot could charge, refund or record on the day of the pilot who had since signed in on the device. An attempt number could be refreshed from another pilot's flight. A flight sent third before reset but filed first after it was shared as attempt 3. A best known only from the server was shared with time 0:00 and x1.0.
+- What (refusals, `src/main.ts`): signed-in refusals use the guest path's refused line and reason, with no Retry, and Space or Enter flies again. The Daily cap is handled first. Any other 429, an offline send and an uncertain reply keep Retry as before.
+- What (stored day, `src/save.ts`, `src/main.ts`): launch, refund and death write to the stored day only when the device is still this page's, or the day carries this pilot's callsign. Each launch remembers which day counted it, so a refund goes back there or nowhere. A refund never takes the day below what the server counted. A stale tab keeps flying, and its medal and attempt come from its own flights. Its launch check still reads the stored count, so no launch is newly blocked.
+- What (matching): attempt refreshes and dropped results prefer the flights of the sign-in that sent them, among launches the stored day counted. A guest flight keeps its attribution after sign-in. A flight with no known pilot is not filed under one the device switched to.
+- What (after reset): a flight filed on another patrol takes the attempt number the server counted there, first send or Retry. A late reply to another flight no longer changes the result in front. Signed-in sends stay undated.
+- What (`src/share.ts`, `src/shareCardV2.ts`, `src/ui.ts`): time 0 means unknown, so the lobby omits the time, and the share text and both cards omit time and peak. A real x1.0 peak, or a run with attempt 0, keeps its details. The stored shape is unchanged.
+- Tests: seven new cases in `scripts/test-guest-save.ts`, in both layouts, and a time 0 block in `scripts/test-share-card.ts`. The fake page gained a `FileReader`. No earlier expectation changed. `npx tsc --noEmit` and the related share, practice, result, lobby and shell tests pass. Full `npm test` not run here. Not checked in a browser.
+- Limits: a stored day with no owner is still taken over by whoever signs in. A stale tab numbers its launches from its own page and the server's replies, so a quit before a reload is unknown to it. An older server sends no `daily`, so a flight filed after midnight there keeps its launch number.
+- No new copy. Commit: `git log --grep "flight's own pilot"`.
+
 ## 2026-12-19 PT: A filed Daily corrects the day's attempts and best
 
 - Why: a guest who signed in to file a Daily kept the guest's own count. With earlier filings from another device, the result offered ranked flights the server would refuse, held practice back, and showed a refused score as the day's best with a medal. The old sync also lent one flight's time, rank and attempt to another's score.

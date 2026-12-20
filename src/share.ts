@@ -5,7 +5,7 @@ import { COPY } from "./challenge";
 import { MEDAL_EMOJI, MEDAL_LABEL, type MedalTier } from "./medals";
 import { isAppBinary, isNativeApp, isNativePlay, isShellHost, nativeShare, postNativeShare } from "./native";
 import { patrolDateStr } from "./patrolDate";
-import { DAILY_MAX_ATTEMPTS } from "./save";
+import { DAILY_MAX_ATTEMPTS, hasRunDetails } from "./save";
 import type { TraceBox, TracePath } from "./flightTrace";
 import { MEDAL_WORD_COLOR, shareCardV2Model, drawShareCardV2, STORY_HEIGHT } from "./shareCardV2";
 
@@ -35,7 +35,7 @@ export function dailyNumber(date = new Date()): number {
 export interface ShareStats {
   dayNumber: number;
   score: number;
-  /** Seconds survived. */
+  /** Seconds survived; 0 = unknown (a best from another device), and the peak with it: both are left out. */
   time: number;
   maxMultiplier: number;
   /** Daily board rank, if known (signed-in runs only). */
@@ -107,11 +107,8 @@ export function shareLastLine(s: ShareStats): string {
 export function buildShareText(s: ShareStats): string {
   const mins = Math.floor(s.time / 60);
   const secs = Math.floor(s.time % 60).toString().padStart(2, "0");
-  const line = [
-    `⏱ ${mins}:${secs}`,
-    `${Math.floor(s.score).toLocaleString()} pts`,
-    `×${s.maxMultiplier.toFixed(1)} peak`,
-  ];
+  const points = `${Math.floor(s.score).toLocaleString()} pts`;
+  const line = hasRunDetails(s) ? [`⏱ ${mins}:${secs}`, points, `×${s.maxMultiplier.toFixed(1)} peak`] : [points];
   if (s.rank !== null) line.push(`🏆 #${s.rank} today`);
   const medalLine = s.medal ? `${MEDAL_EMOJI[s.medal]} ${MEDAL_LABEL[s.medal]}` : null;
   const maxAtt =
@@ -241,11 +238,10 @@ export function drawShareCard(ctx: CanvasRenderingContext2D, s: ShareStats, asse
 
   const mins = Math.floor(s.time / 60);
   const secs = Math.floor(s.time % 60).toString().padStart(2, "0");
-  const lines: Array<[string, string, string]> = [
-    ["SCORE", Math.floor(s.score).toLocaleString(), "#ffd700"],
-    ["SURVIVED", `${mins}:${secs}`, "#fff7e0"],
-    ["PEAK", `×${s.maxMultiplier.toFixed(1)}`, "#fff7e0"],
-  ];
+  const lines: Array<[string, string, string]> = [["SCORE", Math.floor(s.score).toLocaleString(), "#ffd700"]];
+  if (hasRunDetails(s)) {
+    lines.push(["SURVIVED", `${mins}:${secs}`, "#fff7e0"], ["PEAK", `×${s.maxMultiplier.toFixed(1)}`, "#fff7e0"]);
+  }
   if (s.rank !== null) lines.push(["RANK", `#${s.rank} today`, "#fff7e0"]);
   if (s.medal) lines.push(["MEDAL", MEDAL_LABEL[s.medal], MEDAL_WORD_COLOR[s.medal]]);
   if (s.mutatorNames && s.mutatorNames.length > 0) {

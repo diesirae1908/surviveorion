@@ -696,6 +696,14 @@ export class Page {
       AudioContext: anything(),
       webkitAudioContext: undefined,
       MediaRecorder: undefined,
+      // the app's share sends its picture along; here there is none to read
+      FileReader: class {
+        result = "data:,";
+        onload: (() => void) | null = null;
+        readAsDataURL() {
+          queueMicrotask(() => this.onload?.());
+        }
+      },
       // nothing scrolls here, so nothing ever comes into view
       IntersectionObserver: class {
         observe() {}
