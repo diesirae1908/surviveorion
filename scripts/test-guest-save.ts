@@ -3641,8 +3641,9 @@ const cases: Record<string, Case> = {
     const IDS = { off: "titanfall", on: "twin-orbs" };
     for (const live of ["off", "on"] as const) {
       const crew = live === "off" ? "on" : "off"; // OrbitQA's preview turns the day's switch the other way
-      for (const path of ["expired", "expired, no briefing", "expired, Fly again", "signed out", "signed out, expired", "deleted", "shell, signed out", "shell, signed out in the warp"]) {
+      for (const path of ["expired", "expired, no briefing", "expired, Fly again", "signed out", "signed out, expired", "deleted", "deleted under the Full Board", "deleted, getItem fails", "deleted, removeItem fails", "shell, signed out", "shell, signed out in the warp"]) {
         const tag = `${NAMES[live]} live, ${path}`;
+        const broken = (["getItem", "removeItem"] as const).find((op) => path.includes(op));
         const shell = path.startsWith("shell");
         const guest = !path.startsWith("expired");
         const briefing = !path.endsWith("no briefing");
@@ -3665,7 +3666,8 @@ const cases: Record<string, Case> = {
           return reply;
         };
         const storage = new FakeStorage();
-        storage.setItem("orion.session", s.session("OrbitQA"));
+        const token = s.session("OrbitQA");
+        storage.setItem("orion.session", token);
         const p = await open(storage, at, shell ? { search: "?shell=1&appv=1.2&sessions=1", native: () => {} } : {});
         const { page } = p;
         storage.removeItem("orion.briefing.v1");
@@ -3698,16 +3700,43 @@ const cases: Record<string, Case> = {
           await p.tell("orion-native-session", { signedIn: false });
         } else if (guest) {
           await openProfile(p);
-          if (path === "deleted") await pressDelete(p, s).reply();
+          const reads = s.to("/api/leaderboard/daily").length;
+          const deletion = path.startsWith("deleted") ? pressDelete(p, s) : null;
+          if (path === "deleted under the Full Board") {
+            p.back();
+            await page.run(300);
+            page.tap(/FULL BOARD/);
+            await settle();
+            const board = page.$(".full-board");
+            await deletion!.reply();
+            await page.run(300);
+            check(`${tag}: the open board stays up`, !!board && page.$(".full-board") === board, now());
+            if (page.$(".full-board")) p.back();
+          } else if (broken) {
+            // storage fails once, on the deleted pilot's sign-in
+            const real = storage[broken].bind(storage);
+            let failed = 0;
+            storage[broken] = (k: string): any => {
+              if (k === "orion.session" && !failed++) throw new Error("storage unavailable");
+              return real(k);
+            };
+            await deletion!.reply();
+            storage[broken] = real;
+            check(`${tag}: storage failed`, failed > 0);
+          } else if (deletion) await deletion.reply();
           else page.tap(/^Sign out$/);
-          await settle();
+          await page.run(300);
+          if (!deletion) check(`${tag}: the board is read once`, s.to("/api/leaderboard/daily").length === reads + 1, s.to("/api/leaderboard/daily").length - reads);
+          check(`${tag}: crew controls gone`, !!page.$(".launch") && !page.$(".creator-day-select"), now());
         }
         if (path.includes("expired")) page.now += 61_000;
         if (path === "expired, Fly again") page.tap(/^Fly again/i, ".gameover-actions");
         else if (!guest) page.$(".launch")!.click(); // it still says preview: this press only brings the live lobby
         await page.run(3000);
         check(`${tag}: at the live lobby, nothing spent`, p.hook.state === "menu" && !!page.$(".launch") && !offersPreview() && !page.$(".briefing") && unspent(), now());
-        if (guest) check(`${tag}: nobody is signed in`, !read(storage, "session") && !/OrbitQA/i.test(page.text(LOBBY)), now());
+        // what storage would not give up is left as it was, a dead token
+        if (guest) check(`${tag}: nobody is signed in`, read(storage, "session") === (broken ? token : null) && !/OrbitQA/i.test(page.text(LOBBY)), now());
+        if (broken) continue; // with that token still stored, the device does not count this page's launches
         await launch(NAMES[live]);
         await p.airborne();
         check(`${tag}: flown once, ranked`, p.flights === 1 && p.day.used === 1, now());

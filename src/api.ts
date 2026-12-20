@@ -220,6 +220,16 @@ const TOKEN_KEY = "orion.session";
  */
 const GUEST_SECRET_KEY = "orion.guestSecret";
 
+/** Take `value` off the device if it is still the one stored. What cannot be read or removed stays. */
+function dropStored(name: string, value: string | null): void {
+  if (!value) return;
+  try {
+    if (localStorage.getItem(name) === value) localStorage.removeItem(name);
+  } catch {
+    // storage unavailable: never erased unchecked
+  }
+}
+
 /** Codes this client puts on an ApiError itself; the server never sends them. */
 export const UNSENT = "CLIENT_UNSENT";
 export const UNREADABLE = "CLIENT_UNREADABLE";
@@ -678,11 +688,11 @@ export class Api {
     this.dailyToday = null;
     this.setMeOrders(null);
     if (stored) localStorage.removeItem(TOKEN_KEY);
-    // Last: the page repaints on it, and must find nobody signed in.
+    // Last: the page updates on it, and must find nobody signed in. The next screen is the caller's.
     try {
-      setCreatorPreview(null);
+      setCreatorPreview(null, "sign-out");
     } catch {
-      // a failed repaint never breaks a sign-out
+      // a failed update never breaks a sign-out
     }
   }
 
@@ -712,8 +722,9 @@ export class Api {
     this.deletedSessions.add(asked);
     const { session, token, key } = deletion;
     const ended = this.session === session;
-    if (token && localStorage.getItem(TOKEN_KEY) === token) localStorage.removeItem(TOKEN_KEY);
-    if (key && localStorage.getItem(GUEST_SECRET_KEY) === key) localStorage.removeItem(GUEST_SECRET_KEY);
+    // each on its own: storage that fails on one keeps neither the other nor the page signed in
+    dropStored(TOKEN_KEY, token);
+    dropStored(GUEST_SECRET_KEY, key);
     if (ended) this.clearLocalSession(false);
     return ended;
   }

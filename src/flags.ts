@@ -355,7 +355,10 @@ function patrolToday(): string {
 }
 let stamp = 0;
 const waiters: Array<() => void> = [];
-const listeners: Array<() => void> = [];
+/** Why the flags changed, when a listener must know: a sign-out already has a next screen of its own. */
+export type FlagsChangeReason = "sign-out";
+type FlagsListener = (reason?: FlagsChangeReason) => void;
+const listeners: FlagsListener[] = [];
 
 function validRow(r: unknown): r is FlagRow {
   const o = r as FlagRow;
@@ -380,14 +383,14 @@ function validPayload(p: unknown): p is FeaturesPayload {
   return true;
 }
 
-function changed(): void {
+function changed(reason?: FlagsChangeReason): void {
   stamp++;
   snapshotCache = null;
-  for (const fn of listeners) fn();
+  for (const fn of listeners) fn(reason);
 }
 
 /** Subscribe to remote/preview changes (main re-syncs its preview state). */
-export function onFlagsChange(fn: () => void): void {
+export function onFlagsChange(fn: FlagsListener): void {
   listeners.push(fn);
 }
 
@@ -456,14 +459,14 @@ export function flagsReady(timeoutMs: number): Promise<void> {
 }
 
 /** Creator preview from GET /api/me; null clears it. Applied only while unexpired. */
-export function setCreatorPreview(p: unknown): void {
+export function setCreatorPreview(p: unknown, reason?: FlagsChangeReason): void {
   const o = p as CreatorPreviewPayload | null;
   if (o && typeof o === "object" && typeof o.expiresAt === "number" && o.flags && typeof o.flags === "object") {
     creatorPreview = o;
   } else {
     creatorPreview = null;
   }
-  changed();
+  changed(reason);
 }
 
 /** The armed creator preview, or null when none or expired. */

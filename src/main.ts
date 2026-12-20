@@ -785,15 +785,17 @@ syncPreview();
 // Overlay Daily Mutators (THE PASSAGE): the `mutators.overlay` switch decides,
 // per patrol date, whether an overlay entry replaces the legacy pick. Off with
 // no row, so before the rows arrive the day is the legacy one (what older
-// bundles fly). When rows change the day, the lobby repaints once.
+// bundles fly). When rows or a preview change the day, the lobby repaints once.
+// Not for a preview ended by a sign-out or a deletion: what asked for it paints
+// the next screen, and the pilot can be on another one by then.
 setOverlayGate((date, id) => overlayEntryOn(date, id, PREVIEW_FLAGS));
-onFlagsChange(() => {
+onFlagsChange((reason) => {
   const before = getMutatorsForDateStr(patrolDateStr()); // first: a preview that ends drops the old pick
   syncPreview();
   invalidateOverlayCache();
   const after = getMutatorsForDateStr(patrolDateStr());
   dropOutdatedBriefing();
-  if (mutatorIds(before) !== mutatorIds(after)) repaintMenu();
+  if (reason !== "sign-out" && mutatorIds(before) !== mutatorIds(after)) repaintMenu();
 });
 
 function mutatorIds(mutators: { id?: string }[]): string {
