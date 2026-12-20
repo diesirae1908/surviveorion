@@ -308,15 +308,43 @@ export class CommunityUi {
   showAuth(onDone: () => void, result?: ResultSignIn): void {
     if (this.nativeAccountRoute?.("pilot", onDone)) return;
     const { screen, body, error } = this.screen("PILOT LOGIN", result?.onBack ?? this.onBack);
+    /** Sign-ins sent from this screen and not settled yet, their profile included. */
+    let waiting = 0;
+    /** One of them went through, then another sign-in replaced it. */
+    let superseded = false;
+    /** A replaced plain login stays up while it waits for another answer, then shows who is signed in. */
+    const giveWay = (): void => {
+      if (superseded && waiting === 0 && this.isUp(screen)) this.onBack();
+    };
     /** `session`: the sign-in this reply made. Another one may have replaced it while its profile loaded. */
     const signedIn = (session: number, isNew = false): void => {
       this.onAuthChange();
-      if (result && !this.isUp(screen)) return result.onLate();
-      // replaced: never go on as the other pilot. An unsaved result asks them, a plain login waits.
-      if (this.api.session !== session) return result?.onBack();
+      // given up on: the sign-in holds, but the page is somewhere else by now
+      if (!this.isUp(screen)) return result?.onLate();
+      // replaced: never go on as the other pilot. An unsaved result asks them.
+      if (this.api.session !== session) {
+        if (result) return result.onBack();
+        superseded = true;
+        return giveWay();
+      }
       // Google gives us no reliable location: confirm country for new pilots
       if (isNew) this.showConfirmCountry(onDone, result);
       else onDone();
+    };
+    const submit = (send: () => Promise<{ session: number; isNew?: boolean }>): void => {
+      void this.guard(error, async () => {
+        waiting += 1;
+        let made: { session: number; isNew?: boolean };
+        try {
+          made = await send();
+        } catch (e) {
+          waiting -= 1;
+          giveWay();
+          throw e;
+        }
+        waiting -= 1;
+        signedIn(made.session, made.isNew);
+      });
     };
     body.appendChild(
       this.el("div", "field-hint center", "Enter the ranks. Your scores join the leaderboard."),
@@ -332,7 +360,9 @@ export class CommunityUi {
     if (hasGoogle) {
       const gwrap = this.el("div", "google-wrap hero");
       body.appendChild(gwrap);
-      void this.mountGoogleButton(gwrap, error, signedIn);
+      void this.mountGoogleButton(gwrap, (idToken) =>
+        submit(() => this.api.googleSignIn(idToken, guessCountry())),
+      );
       body.appendChild(this.el("div", "field-hint center", "One tap, takes 5 seconds"));
     }
 
@@ -389,13 +419,12 @@ export class CommunityUi {
 
       form.appendChild(
         this.button(mode === "login" ? "Sign in" : "Create pilot", true, () => {
-          void this.guard(error, async () => {
-            signedIn(
+          submit(async () => ({
+            session:
               mode === "login"
                 ? await this.api.login(callsign.value, password.value)
                 : await this.api.register(callsign.value, password.value, country?.value ?? ""),
-            );
-          });
+          }));
         }),
       );
     };
@@ -469,8 +498,7 @@ export class CommunityUi {
 
   private async mountGoogleButton(
     wrap: HTMLElement,
-    error: HTMLElement,
-    onSignedIn: (session: number, isNew: boolean) => void,
+    onCredential: (idToken: string) => void,
   ): Promise<void> {
     const google = await this.loadGoogle();
     if (!google) {
@@ -480,12 +508,7 @@ export class CommunityUi {
     }
     google.accounts.id.initialize({
       client_id: this.api.googleClientId,
-      callback: (resp) => {
-        void this.guard(error, async () => {
-          const { session, isNew } = await this.api.googleSignIn(resp.credential, guessCountry());
-          onSignedIn(session, isNew);
-        });
-      },
+      callback: (resp) => onCredential(resp.credential),
     });
     google.accounts.id.renderButton(wrap, {
       theme: "filled_black",

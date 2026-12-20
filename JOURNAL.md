@@ -4,6 +4,17 @@ Newest first. Every substantive change gets a dated entry here (what changed,
 why, commit hash, follow-ups), committed together with the work. See
 `AGENTS.md` -> "Recording your work".
 
+## 2026-12-20 PT: A late sign-in keeps off the next screen, and the lobby shows the right pilot
+
+- Why: a login left with Back still opened its next screen when its reply came: the menu, the country step, Wingmates or the paywall with a checkout, even over a flight or another form. That late menu was also what showed the new pilot, so dropping it alone would leave the lobby on the old name, week and rank.
+- What (`src/community.ts`): a plain sign-in goes on only if its own form is still up, Back was not pressed and its session still holds. Otherwise the session is kept and nothing moves. A form whose sign-in was replaced waits for its last answer, then shows the menu as the pilot signed in. A refusal alone keeps its form and reason. The sign-in opened from a result is unchanged.
+- What (`src/main.ts`, `src/ui.ts`): after a sign-in, a late profile or a sign-out, the lobby in front is updated where it stands: header, launch, offers, orders, rank, week and board. Controls that did not change keep their focus. A launch, a flight or a result is never painted over. Another sign-in drops the server week and the personal rank, and a reply asked for by an earlier one no longer paints.
+- What (reads): a sign-in that lands with the menu, or a page opened from it, in front gets one background read of the board and history. If it is lost, the rows stay and the app does not count as offline (`dailyHistory` takes the same optional flag as the board). A later board that loads shows a card hidden by a failed one.
+- What (ways back): Powers, Settings, Feedback and the dossier keep the board rows and return to the current pilot. PATROL paints the menu with its reads. On `/fullgame` the badge follows a late sign-in, and its pages go back to it.
+- Tests: one case in `scripts/test-guest-save.ts`, both lobbies (the suite can now open the tabbed one on the website). It failed on the code before. No earlier expectation changed. Fake replies and simulated pages only: no real sign-in or checkout, not checked in a browser or on a device. Full `npm test` not run here.
+- Limits: a checkout already asked for before leaving can still redirect. The calendar's months and device history without an owner can be an earlier pilot's. An open dossier or Settings keeps the details it was drawn with. If a late profile is lost, the lobby shows offline until the menu is painted after another request gets through. A lobby painted offline has no board card until its next paint.
+- No new copy, stored shape unchanged. Commit: `git log --grep "late sign-in keeps off"`.
+
 ## 2026-12-20 PT: A lobby read lost in flight no longer holds back a signed-in score
 
 - Why: the lobby's board and Daily history reads can still be out at launch. If one was lost during the flight, the app counted as offline and a signed-in pilot's score was never sent: the result stayed on "Scoring…" with no Retry.

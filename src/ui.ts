@@ -164,6 +164,8 @@ export interface UiCallbacks {
   onNativeSettings?: () => void;
   /** Lobby v3 tab bar: open the pilot dossier. Falls back to onProfile. */
   onPilotTab?: () => void;
+  /** Lobby v3 tab bar: paint the lobby with its reads. Falls back to the last lobby painted. */
+  onPatrolTab?: () => void;
   /** Lobby v3 tab bar: open the full board. Falls back to the current full board. */
   onBoardTab?: () => void;
   /** Result screen: share the story-format (1080x1920) card. */
@@ -546,6 +548,8 @@ export class Ui {
   private dailyBoardPinned: DailyBoardRow | null = null;
   private dailyBoardSearchQuery = "";
   private lobbyInfo: DailyLobbyInfo | null = null;
+  /** What the arcade menu last painted its account from. */
+  private menuAccount: MenuCommunity | null = null;
   /** ui.challenge banner for the next lobby render (null: the lobby is unchanged). */
   private challengeBanner: BannerModel | null = null;
 
@@ -1577,7 +1581,25 @@ export class Ui {
     return badge;
   }
 
+  private menuBadge(community: MenuCommunity): HTMLElement {
+    const badge = document.createElement("button");
+    badge.className = "pilot-badge";
+    badge.innerHTML = community.callsign
+      ? `<span class="wing">✦</span> <b>${community.callsign.replace(/[&<>]/g, "")}</b> <span class="sub">pilot profile</span>`
+      : `<span class="wing">✦</span> Pilot login <span class="sub">join the leaderboards</span>`;
+    badge.addEventListener("click", () => this.cb.onProfile());
+    return badge;
+  }
+
+  /** The arcade menu's account changed: its pages go back to the new one, and the badge in front follows. */
+  refreshMenu(next: MenuCommunity, paint: boolean): void {
+    if (!this.menuAccount) return;
+    Object.assign(this.menuAccount, next);
+    if (paint && next.callsign !== null) this.swapIfChanged(this.root.querySelector(".pilot-badge"), this.menuBadge(next));
+  }
+
   showMenu(bestScore: number, touchDevice: boolean, community?: MenuCommunity): void {
+    this.menuAccount = community ?? null;
     this.clear();
     this.pauseBtn.style.display = "none";
 
@@ -1642,13 +1664,7 @@ export class Ui {
       row.appendChild(friends);
       screen.appendChild(row);
 
-      const badge = document.createElement("button");
-      badge.className = "pilot-badge";
-      badge.innerHTML = community.callsign
-        ? `<span class="wing">✦</span> <b>${community.callsign.replace(/[&<>]/g, "")}</b> <span class="sub">pilot profile</span>`
-        : `<span class="wing">✦</span> Pilot login <span class="sub">join the leaderboards</span>`;
-      badge.addEventListener("click", () => this.cb.onProfile());
-      screen.appendChild(badge);
+      screen.appendChild(this.menuBadge(community));
     }
 
     screen.appendChild(
@@ -1672,29 +1688,123 @@ export class Ui {
   /**
    * The day's count or best changed while the lobby, or a screen opened from it, is up. The last
    * lobby's info is updated where it stands, so every way back paints the new day. If the lobby is
-   * in front, only its hero and launch are repainted: no refetch, popup, scroll or open menu.
+   * in front, only what changed is repainted: no refetch, popup, scroll or open menu.
    */
-  refreshDailyLobby(next: DailyLobbyInfo): void {
+  refreshDailyLobby(next: DailyLobbyInfo, paint = true, switched = false): void {
     const info = this.lobbyInfo;
     if (!info) return;
+    const was = { ...info };
     const phase = lobbyPhase(info, loadRunCount());
-    const bestWas = JSON.stringify(info.best);
-    const countWas = info.attemptsLeft;
     Object.assign(info, next);
     const screen = this.root.querySelector<HTMLElement>(".daily-lobby");
-    const bestMoved = JSON.stringify(info.best) !== bestWas;
-    if (!screen || (!bestMoved && countWas === info.attemptsLeft)) return;
+    if (!screen || !paint) return;
 
+    const bestMoved = JSON.stringify(info.best) !== JSON.stringify(was.best);
+    const countMoved = was.attemptsLeft !== info.attemptsLeft;
+    const pilotMoved = switched || was.callsign !== info.callsign;
+    const actionsMoved = (
+      ["tier", "unlimitedDaily", "showWebGoldPatrol", "canFlyUnranked", "creator", "preview", "previewDate", "maxAttempts"] as const
+    ).some((k) => was[k] !== info[k]);
     const sub = screen.querySelector(".lobby-launch-sub");
     const block = screen.querySelector(".lobby-result");
-    if (lobbyPhase(info, loadRunCount()) === phase && !!block === !!info.best) {
+    if (!actionsMoved && lobbyPhase(info, loadRunCount()) === phase && !!block === !!info.best) {
       // same buttons: leave them be, a press on one may be under way
       if (block && bestMoved) block.replaceWith(this.resultBlock(info, phase));
-      if (sub && countWas !== info.attemptsLeft) sub.innerHTML = this.launchSubHtml(info, phase);
-    } else {
+      if (sub && countMoved) sub.innerHTML = this.launchSubHtml(info, phase);
+    } else if (actionsMoved || bestMoved || countMoved || was.online !== info.online) {
       this.replaceLobbyHero(screen, info);
     }
-    if (bestMoved) this.setLobbyWeekServer([...this.lobbyWeekServer.values()]);
+    this.syncLobbyHeader(screen, info);
+    this.syncLobbyOrders(screen);
+    if (bestMoved || pilotMoved) {
+      this.setLobbyWeekServer([...this.lobbyWeekServer.values()]);
+      this.renderLobbyBoard(info);
+      this.refreshLobbyHeroRank(info);
+    }
+  }
+
+  /**
+   * The account behind the lobby changed: its profile loaded, or (`switched`) another sign-in took
+   * over. Then the week and the place of the one before go, and the public rows stay.
+   */
+  refreshLobbyPilot(next: DailyLobbyInfo, switched: boolean, paint: boolean): void {
+    if (switched) {
+      this.lobbyWeekServer = new Map();
+      this.dailyBoardPinned = null;
+      this.dailyBoardFull = this.dailyBoardFull?.map((r) => ({ ...r, isMe: r.callsign === next.callsign })) ?? null;
+    }
+    this.refreshDailyLobby(next, paint, switched);
+    if (switched && paint) this.renderDailyBoardRows();
+  }
+
+  /** Put `fresh` where `old` is. Focus held there stays at that spot. */
+  private swapInPlace(old: HTMLElement, fresh: HTMLElement): void {
+    const focused = old.contains(document.activeElement);
+    old.replaceWith(fresh);
+    if (focused) this.parkFocus(fresh.tagName === "BUTTON" ? fresh.parentElement! : fresh);
+  }
+
+  /** Never onto a button: the key meant for the old one would press the new one. */
+  private parkFocus(host: HTMLElement): void {
+    host.tabIndex = -1;
+    host.focus({ preventScroll: true });
+  }
+
+  /** The same, only if it reads differently now. */
+  private swapIfChanged(old: HTMLElement | null, fresh: HTMLElement): void {
+    if (old && old.outerHTML !== fresh.outerHTML) this.swapInPlace(old, fresh);
+  }
+
+  /** Header controls that changed are replaced one by one; the others keep their focus and press. */
+  private syncLobbyHeader(screen: HTMLElement, info: DailyLobbyInfo): void {
+    const model = screen.classList.contains("lobby-v3") ? this.lobbyModel(info) : null;
+    const fresh = model ? this.lobbyV3Header(info, model) : this.lobbyHeader(info);
+    screen.classList.toggle("has-rec", !!info.creator);
+    if (model) this.swapIfChanged(screen.querySelector(".v3-id"), fresh.querySelector<HTMLElement>(".v3-id")!);
+    const group = model ? ".v3-header-right" : ".lobby-header-icons";
+    const host = screen.querySelector<HTMLElement>(group);
+    if (!host) return;
+    const focused = host.contains(document.activeElement);
+    let at = host.firstElementChild;
+    for (const want of Array.from(fresh.querySelector(group)!.children)) {
+      let kept = at;
+      while (kept && kept.outerHTML !== want.outerHTML) kept = kept.nextElementSibling;
+      if (!kept) {
+        host.insertBefore(want, at);
+        continue;
+      }
+      while (at !== kept) {
+        const gone: Element = at!;
+        at = gone.nextElementSibling;
+        gone.remove();
+      }
+      at = kept.nextElementSibling;
+    }
+    while (at) {
+      const gone: Element = at;
+      at = gone.nextElementSibling;
+      gone.remove();
+    }
+    if (focused && !host.contains(document.activeElement)) this.parkFocus(host);
+  }
+
+  /** Lobby v3's orders, or null while the switch is off. */
+  private lobbyOrders(): HTMLElement | null {
+    const orders = ordersPanel(ordersTodayView());
+    if (!orders) return null;
+    const slot = this.el("div", "v3-orders", "");
+    slot.appendChild(orders);
+    return slot;
+  }
+
+  private syncLobbyOrders(screen: HTMLElement): void {
+    const side = screen.querySelector(".v3-side");
+    if (!side) return;
+    const old = side.querySelector(".v3-orders");
+    const fresh = this.lobbyOrders();
+    if (old?.outerHTML === fresh?.outerHTML) return;
+    old?.remove();
+    if (fresh) side.appendChild(fresh); // always last there
   }
 
   private replaceLobbyHero(screen: HTMLElement, info: DailyLobbyInfo): void {
@@ -1702,16 +1812,10 @@ export class Ui {
     const model = screen.classList.contains("lobby-v3") ? this.lobbyModel(info) : null;
     const swap = (selector: string, build: () => HTMLElement): void => {
       const old = screen.querySelector<HTMLElement>(selector);
-      if (!old) return;
-      const focused = old.contains(document.activeElement);
-      const fresh = build();
-      old.replaceWith(fresh);
-      if (!focused) return;
-      // never onto a button: the key meant for the old one would press the new one
-      fresh.tabIndex = -1;
-      fresh.focus({ preventScroll: true });
+      if (old) this.swapInPlace(old, build());
     };
     if (model) {
+      this.swapIfChanged(screen.querySelector(".v3-emblem"), this.lobbyV3Emblem(model));
       swap(".v3-hero", () => this.lobbyV3HeroText(info, model, phase));
       swap(".v3-launch", () => this.lobbyV3Launch(info, phase));
     } else {
@@ -1765,12 +1869,8 @@ export class Ui {
 
     const side = this.el("div", "v3-side", "");
     if (model.sections.includes("board")) side.appendChild(this.lobbyBoardCard(info, true));
-    const orders = ordersPanel(ordersTodayView());
-    if (orders) {
-      const slot = this.el("div", "v3-orders", "");
-      slot.appendChild(orders);
-      side.appendChild(slot);
-    }
+    const orders = this.lobbyOrders();
+    if (orders) side.appendChild(orders);
     main.appendChild(side);
     main.appendChild(this.lobbyPatrolsCard(info, true));
     screen.appendChild(main);
@@ -1997,8 +2097,14 @@ export class Ui {
     };
   }
 
+  /** Back from a lobby page: the kept info is current, the one a dossier was built with may not be. */
+  private backToLobby(info: DailyLobbyInfo): void {
+    this.showDailyLobby(this.lobbyInfo ?? info);
+  }
+
   private openLobbySettings(info: DailyLobbyInfo): void {
-    this.showSettings(info.touchDevice, () => this.showDailyLobby(info), this.lobbySettingsCommunity(info));
+    const now = this.lobbyInfo ?? info;
+    this.showSettings(now.touchDevice, () => this.backToLobby(info), this.lobbySettingsCommunity(now));
   }
 
   private lobbyHeader(info: DailyLobbyInfo): HTMLElement {
@@ -2118,9 +2224,9 @@ export class Ui {
       calendar: () => this.cb.onPatrolCalendar(),
       wingmates: () => this.cb.onFriends(),
       howto: () => this.cb.onTutorial(),
-      powers: () => this.showPowers(() => this.showDailyLobby(info)),
+      powers: () => this.showPowers(() => this.backToLobby(info)),
       updates: () => this.openLatestFieldUpdate(),
-      feedback: () => this.showFeedback(() => this.showDailyLobby(info)),
+      feedback: () => this.showFeedback(() => this.backToLobby(info)),
       settings: () => this.openLobbySettings(info),
       iphone: () => {
         window.open(APP_STORE_URL, "_blank", "noopener");
@@ -2140,7 +2246,8 @@ export class Ui {
   private tabCallbacks(): TabCallbacks {
     return {
       onPatrol: () => {
-        if (this.lobbyInfo) this.showDailyLobby(this.lobbyInfo);
+        if (this.cb.onPatrolTab) this.cb.onPatrolTab();
+        else if (this.lobbyInfo) this.showDailyLobby(this.lobbyInfo);
       },
       onBoard: () => (this.cb.onBoardTab ? this.cb.onBoardTab() : this.showFullBoardFromTab()),
       onWingmates: () => this.cb.onFriends(),
@@ -2167,7 +2274,7 @@ export class Ui {
    * `div.screen`, lets `build` fill it, then an optional back arrow and tab bar.
    */
   showCustomScreen(build: (root: HTMLElement) => void, opts: { back?: () => void; tab?: LobbyTab } = {}): void {
-    this.clear();
+    this.newPage();
     const screen = this.el("div", "screen", "");
     if (opts.back) this.makeSubmenu(screen, opts.back);
     build(screen);
@@ -2570,7 +2677,9 @@ export class Ui {
   private renderLobbyBoard(info: DailyLobbyInfo, v3?: boolean): void {
     const list = document.getElementById("lobby-board-list");
     if (!list) return;
+    const focused = list.contains(document.activeElement);
     list.innerHTML = "";
+    if (focused) this.parkFocus(list);
     if (v3 ?? list.closest(".lobby-v3") !== null) {
       this.renderLobbyBoardV3(info, list);
       return;
@@ -2747,7 +2856,7 @@ export class Ui {
   }
 
   showFullBoard(info: DailyLobbyInfo): void {
-    this.clearKeepLobby(info);
+    this.newPage(info);
     const screen = this.el("div", "screen menu full-board", "");
     this.makeSubmenu(screen, () => this.showDailyLobby(info));
     screen.appendChild(this.el("div", "heading gold small", "TODAY'S BOARD"));
@@ -2773,7 +2882,8 @@ export class Ui {
     this.renderDailyBoardRows();
   }
 
-  private clearKeepLobby(info: DailyLobbyInfo): void {
+  /** Clear for a page opened from the lobby: its rows stay for the way back. */
+  private newPage(info = this.lobbyInfo): void {
     const week = this.lobbyWeekServer;
     const board = this.dailyBoardFull;
     const pinned = this.dailyBoardPinned;
@@ -2789,9 +2899,9 @@ export class Ui {
   setLobbyWeekServer(entries: ServerDayEntry[]): void {
     this.lobbyWeekServer = new Map(entries.map((e) => [e.date, e]));
     if (this.lobbyInfo && this.root.querySelector(".lobby-patrols-card")) {
-      const card = this.root.querySelector(".lobby-patrols-card");
+      const card = this.root.querySelector<HTMLElement>(".lobby-patrols-card")!;
       const v3 = this.root.querySelector(".lobby-v3") !== null;
-      card?.replaceWith(this.lobbyPatrolsCard(this.lobbyInfo, v3));
+      this.swapInPlace(card, this.lobbyPatrolsCard(this.lobbyInfo, v3));
       const chip = this.root.querySelector<HTMLElement>(".v3-streak");
       if (v3 && chip) {
         const n = this.lobbyStreak(this.lobbyInfo);
@@ -3366,7 +3476,7 @@ export class Ui {
 
   /** Powers codex: what every pickup does, so nothing in a run is a mystery. */
   showPowers(onBack: () => void): void {
-    this.clear();
+    this.newPage();
     this.pauseBtn.style.display = "none";
 
     const screen = this.el("div", "screen", "");
@@ -3456,7 +3566,7 @@ export class Ui {
 
   /** Settings screen: audio/shake toggles + flight manual. */
   showSettings(touchDevice: boolean, onBack: () => void, community?: MenuCommunity): void {
-    this.clear();
+    this.newPage();
     this.pauseBtn.style.display = "none";
 
     const screen = this.el("div", "screen", "");
@@ -3781,7 +3891,7 @@ export class Ui {
     const prevBack = this.submenuBack;
     const prevScreen = this.submenuBackScreen;
     if (!overlay) {
-      this.clear();
+      this.newPage();
       this.pauseBtn.style.display = "none";
     }
 
@@ -4896,17 +5006,20 @@ export class Ui {
    * Paint the daily-only lobby's inline leaderboard once it loads. `null`
    * hides the board entirely (fetch failed) instead of leaving "Loading…"
    * stuck — a no-op if the lobby isn't the screen currently showing.
+   * `keep`: a background read, whose failure leaves the rows already there.
    */
-  setDailyBoard(data: DailyBoardData | null): void {
+  setDailyBoard(data: DailyBoardData | null, keep = false): void {
     const wrap = document.getElementById("daily-lobby-board-wrap");
     const list = document.getElementById("daily-lobby-board");
     const search = document.getElementById("daily-board-search") as HTMLInputElement | null;
     if (data === null) {
+      if (keep && this.dailyBoardFull) return;
       if (wrap) wrap.style.display = "none";
       this.dailyBoardFull = null;
       this.dailyBoardPinned = null;
       return;
     }
+    if (wrap) wrap.style.display = "";
     this.dailyBoardFull = data.entries;
     this.dailyBoardPinned = data.pinned;
     if (search && search.value !== this.dailyBoardSearchQuery) {

@@ -951,8 +951,8 @@ export class Api {
 
   /** One pilot's own completed-run record for a bounded date range (the
    * patrol history calendar, a month at a time). Signed-in only. */
-  dailyHistory(from: string, to: string): Promise<{ entries: DailyHistoryEntry[] }> {
-    return this.request("GET", `/api/me/daily-history?from=${from}&to=${to}`);
+  dailyHistory(from: string, to: string, optional = false): Promise<{ entries: DailyHistoryEntry[] }> {
+    return this.request("GET", `/api/me/daily-history?from=${from}&to=${to}`, undefined, optional);
   }
 
   /** Today's Daily Patrol board (shared-seed runs, resets at midnight PT). */

@@ -66,6 +66,8 @@ class Server {
   gold = new Set<string>();
   /** The app's switches, for a page opened in its shell. */
   shell = false;
+  /** The tabbed lobby, on the website. */
+  lobbyV3 = false;
   /** Next replies for a path, used up in order before the normal rules apply. */
   private next = new Map<string, Handler[]>();
   fairness = false;
@@ -168,9 +170,9 @@ class Server {
                 "ui.result": flag({ deathMoment: true, resultV2: this.layout === "current", freezeMs: 120, shareV2: true, stories: true }),
                 "ui.hud": flag({ paceChip: true }), // reads the board in flight
                 "ui.funnel": flag({ skipIntroGate: true, skipControlModalAfterFirst: true, skippableFirstFlight: true }),
+                ...(this.shell || this.lobbyV3 ? { "ui.lobby": flag({ tabBar: true, briefing: false, pilotTab: true }) } : {}),
                 ...(this.shell
                   ? {
-                      "ui.lobby": flag({ tabBar: true, briefing: false, pilotTab: true }),
                       "app.shell": flag({ briefing: false, pilotTab: true, stories: true, minShell: 1 }),
                     }
                   : {}),
@@ -2691,6 +2693,100 @@ const cases: Record<string, Case> = {
       await settle();
       quiet(press);
       check(`${press}: asks before saving`, p.onResult && p.slot.includes("Save this score as VegaQA"), p.page.text());
+    }
+  },
+  async "session: a login given up on keeps off the next screen"(s, open) {
+    s.lobbyV3 = s.layout === "current";
+    const checkout = "/api/billing/checkout";
+    const id = (p: Pilot): string => p.page.text(".lobby-id-btn, .v3-id");
+    const holder = (p: Pilot) => s.sessions.get(read(p.page.storage, "session") ?? "");
+    /** The login the paywall asks for before it can sell anything. */
+    const paywall = async (p: Pilot): Promise<void> => {
+      await p.tell("orion-open-gold-patrol-paywall", { source: "wingmates" });
+      p.page.$(".paywall-plan")!.click();
+      await settle();
+    };
+    // Gold arrives with a profile that lands after Back: the same lobby, nothing read or spent twice
+    {
+      s.gold.add("VegaQA");
+      const rules = s.rules.bind(s);
+      s.on("/api/config", (c) => ({ body: { ...(rules(c).body as object), billing: { stripeCheckout: true, monthly: { displayAmount: "x" }, yearly: { displayAmount: "x" } } } }));
+      const storage = new FakeStorage();
+      storage.setItem("orion.dailyAttempts", JSON.stringify({ date: DAY, used: 3, owner: "vegaqa", best: { ...bare(300), attempt: 3 } }));
+      s.prior("VegaQA", 100, 200, 300);
+      const p = await open(storage);
+      check("the lobby under test", !!p.page.$(".lobby-v3") === s.lobbyV3);
+      await openProfile(p);
+      const profile = s.hold("/api/me");
+      p.submitLogin("VegaQA", "password2");
+      await settle();
+      p.back();
+      await p.page.run(300);
+      const lobby = p.page.$(".daily-lobby");
+      check("gold: signed in, still on the free day", id(p).includes("VegaQA") && !!p.page.$(".lobby-upsell") && !p.page.$(".lobby-launch-sub"), p.page.text());
+      await profile();
+      check("gold: same lobby, unlimited now", !!lobby && p.page.$(".daily-lobby") === lobby && !p.page.$(".lobby-upsell") && !!p.page.$(".lobby-launch-sub"), p.page.text());
+      check("gold: one read of each", ["/api/me/daily-history", "/api/leaderboard/daily"].every((path) => s.to(path).filter((c) => c.pilot === "VegaQA").length === 1));
+      check("gold: nothing spent", p.day.used === 3 && !s.to("/api/scores").length, p.day);
+      s.gold.clear();
+      s.filed = [];
+    }
+    // the paywall's login, left for the lobby or a flight
+    for (const then of ["lobby", "flight"]) {
+      s.calls = [];
+      const p = await open(new FakeStorage());
+      await paywall(p);
+      const login = s.hold("/api/auth/login");
+      p.submitLogin("VegaQA", "password2");
+      await settle();
+      p.back();
+      await p.page.run(300);
+      if (then === "flight") await p.launch();
+      const launch = p.page.$(".launch");
+      launch?.focus();
+      await login();
+      check(`paywall, ${then}: signed in, nothing bought`, holder(p) === "VegaQA" && !s.to(checkout).length && !p.page.$(".paywall-plan"), p.page.text());
+      if (then === "flight") check("paywall, flight: goes on", p.hook.state === "playing" && !p.page.$("#ui .panel") && !p.page.$(".daily-lobby"), p.page.text());
+      else {
+        check("paywall, lobby: shows the pilot", id(p).includes("VegaQA") && p.page.text("#lobby-board-list").includes("Ace"), p.page.text());
+        check("paywall, lobby: launch and focus kept", p.page.$(".launch") === launch && p.page.document.activeElement === launch);
+      }
+    }
+    // an earlier login replaces this form's, then this form's last try is refused
+    for (const then of ["still up", "leaving"]) {
+      s.calls = [];
+      const p = await open(new FakeStorage());
+      await openProfile(p);
+      const first = s.hold("/api/auth/login");
+      p.submitLogin("VegaQA", "password2");
+      p.back();
+      await p.page.run(300);
+      await paywall(p);
+      const profile = s.hold("/api/me");
+      p.submitLogin("OrbitQA", "password1");
+      await settle();
+      const last = s.hold("/api/auth/login");
+      p.submitLogin("OrbitQA", "wrong");
+      await settle();
+      const field = p.page.$("#ui input");
+      await first();
+      await profile();
+      check(`${then}: the form waits for its last answer`, holder(p) === "VegaQA" && !!field && p.page.$("#ui input") === field, p.page.text());
+      if (then === "leaving") p.back();
+      await last();
+      if (then === "leaving") {
+        check("leaving: left to Back", !!field && p.page.$("#ui input") === field, p.page.text());
+        await p.page.run(300);
+      }
+      check(`${then}: then the lobby, as the pilot signed in`, id(p).includes("VegaQA") && !/PILOT LOGIN/.test(p.page.text()) && !s.to(checkout).length, p.page.text());
+    }
+    // a refusal alone keeps its form
+    {
+      const p = await open(new FakeStorage());
+      await openProfile(p);
+      p.submitLogin("OrbitQA", "wrong");
+      await settle();
+      check("refused: form and reason stay", /PILOT LOGIN/.test(p.page.text()) && /wrong callsign or password/.test(p.page.text()), p.page.text());
     }
   },
   async "session: a late save leaves the next screen and flight alone"(s, open) {

@@ -382,6 +382,7 @@ async function startStripePortal(): Promise<void> {
 
 function openWebGoldPatrolPaywall(source: PaywallSource = paywallSource): void {
   if (isAppBinary()) return;
+  menuFront = false; // every way out of the paywall paints the menu again
   trackPaywall("open", source);
   let checkoutInFlight = false;
   const onDismiss = (): void => {
@@ -1258,6 +1259,7 @@ const ui = new Ui(settings, {
   },
   onProfile: () => (api.signedIn ? community.showProfile() : community.showAuth(showMenu)),
   onPilotTab: () => openPilotDossier(),
+  onPatrolTab: () => showMenu(),
   onBoardTab: () => ui.showFullBoardFromTab(),
   onPatrolCalendar: (focusDate) => openPatrolCalendar(focusDate),
   onPlayArchiveDay: (date) => playArchiveDay(date),
@@ -1420,6 +1422,8 @@ const community = new CommunityUi(
   showMenu,
   () => {
     applyCreatorAccess(api.clipInbox);
+    syncLobbyPilot();
+    queueMicrotask(readLobbyForNewPilot); // once the form took its own next step, often the menu
     if (isShellHost() && api.user) shellSignedOutPosted = false;
     if (isShellHost()) exportNativeSession();
   },
@@ -1485,6 +1489,45 @@ function dailyLobbyInfo(): DailyLobbyInfo {
   };
 }
 
+/** A menu, or a screen opened from it, is up: from its paint to the next launch. After a result too. */
+let menuFront = false;
+/** The sign-in the lobby's week and personal rank belong to. */
+let lobbyPilot = api.session;
+/** The last sign-in the lobby's reads went out for. */
+let lobbyReadFor: number | null = null;
+
+/**
+ * Bring what the menu kept in line with the account: the same one once its profile loads, or
+ * another. Repainted in place if a menu is in front, never over a launch, a flight or a result.
+ */
+function syncLobbyPilot(paint = menuFront && !briefingOpen): void {
+  const switched = lobbyPilot !== api.session;
+  lobbyPilot = api.session;
+  if (DAILY_ONLY) ui.refreshLobbyPilot(dailyLobbyInfo(), switched, paint);
+  else ui.refreshMenu(menuCommunity(), paint);
+}
+
+/** The lobby's own reads. `extra`: in the background, for a sign-in no menu was painted for. */
+function readLobby(extra = false): void {
+  if (api.online) lobbyReadFor = api.session;
+  fillDailyBoard(extra);
+  fillLobbyWeek(extra);
+}
+
+function readLobbyForNewPilot(): void {
+  if (!DAILY_ONLY || !menuFront || briefingOpen || community.isOpen || lobbyReadFor === api.session) return;
+  readLobby(true);
+}
+
+function menuCommunity(): MenuCommunity {
+  return {
+    callsign: api.online ? (api.user?.callsign ?? undefined) : null,
+    pendingFriends: api.pendingFriends,
+    clipInbox: api.clipInbox,
+    ...menuCommunityExtras(),
+  };
+}
+
 /** The result is gone: late replies may finish its save but no longer adopt a pilot or paint. */
 function leaveResult(): void {
   finishedRun = null;
@@ -1502,24 +1545,20 @@ function showMenu(): void {
     ui.clearScreens();
     return;
   }
+  syncLobbyPilot(false); // a guest save or a sign-out can have come since the last menu
+  menuFront = true;
   if (DAILY_ONLY) {
     ui.setChallengeBanner(currentChallengeBanner());
     prefetchChallengeMint();
     ui.showDailyLobby(dailyLobbyInfo());
-    fillDailyBoard();
-    fillLobbyWeek();
+    readLobby();
     maybeShowPatrolComplete(false);
     maybeAskForReview();
     return;
   }
   bestScore = loadBestScore(pendingGameMode);
   bestTime = loadBestTime(pendingGameMode);
-  ui.showMenu(bestScore, isTouchDevice(), {
-    callsign: api.online ? (api.user?.callsign ?? undefined) : null,
-    pendingFriends: api.pendingFriends,
-    clipInbox: api.clipInbox,
-    ...menuCommunityExtras(),
-  });
+  ui.showMenu(bestScore, isTouchDevice(), menuCommunity());
   fillDailyHint();
 }
 
@@ -1603,15 +1642,18 @@ function fillDailyHint(): void {
  * Fill the daily-only lobby's inline leaderboard: one ranking merging every
  * device. The UI shows the top 10 by default; the full board is kept client-
  * side for search. The viewer's row is pinned below when their rank is outside
- * the top 10 (no pin if anonymous or no daily run today).
+ * the top 10 (no pin if anonymous or no daily run today). A reply asked for by
+ * an earlier sign-in only feeds the public cache: its `me` is someone else.
  */
-function fillDailyBoard(): void {
+function fillDailyBoard(extra = false): void {
   if (!api.online) return;
+  const asked = api.session;
   void api
-    .dailyLeaderboardCombined(200)
+    .dailyLeaderboardCombined(200, extra)
     .then((d) => {
       cachedCombinedDaily = d.entries.map((e) => ({ callsign: e.callsign, score: e.best }));
       cachedCombinedDate = d.date;
+      if (api.session !== asked) return;
       const myCallsign = api.user?.callsign;
       const entries = d.entries.map((e, i) => ({
         rank: i + 1,
@@ -1638,11 +1680,14 @@ function fillDailyBoard(): void {
           : null;
       ui.setDailyBoard({ entries, pinned });
     })
-    .catch(() => ui.setDailyBoard(null));
+    .catch(() => {
+      if (api.session === asked) ui.setDailyBoard(null, extra);
+    });
 }
 
-function fillLobbyWeek(): void {
+function fillLobbyWeek(extra = false): void {
   if (!api.signedIn || !api.online) return;
+  const asked = api.session;
   const today = patrolDateStr();
   const shiftDate = (dateStr: string, days: number): string => {
     const [y, m, d] = dateStr.split("-").map(Number);
@@ -1653,8 +1698,9 @@ function fillLobbyWeek(): void {
     const from = shiftDate(to, -(DAILY_HISTORY_MAX_SPAN_DAYS - 1));
     const clampedFrom = from < DAILY_EPOCH_DATE ? DAILY_EPOCH_DATE : from;
     void api
-      .dailyHistory(clampedFrom, to)
+      .dailyHistory(clampedFrom, to, extra)
       .then((r) => {
+        if (api.session !== asked) return; // another pilot's week by now
         all.push(...r.entries);
         ui.setLobbyWeekServer(all);
         // Only fetch an earlier chunk if the pilot's streak actually reaches the boundary.
@@ -2048,6 +2094,7 @@ function buildBriefingContext(quick: boolean): briefing.BriefingContext {
 }
 
 function doLaunchAfterBriefing(quick: boolean): void {
+  menuFront = false;
   audio.unlock();
   audio.pauseMusic();
   warpSeconds = quick ? RETRY_WARP_SECONDS : WARP_SECONDS;
@@ -2075,7 +2122,8 @@ function openPilotDossier(): void {
     signedIn && api.joinedAt
       ? maxDateStr(DAILY_EPOCH_DATE, new Date(api.joinedAt).toISOString().slice(0, 10))
       : DAILY_EPOCH_DATE;
-  const lobbyInfo = dailyLobbyInfo(); // what the hamburger rows act on
+  const lobbyInfo = dailyLobbyInfo();
+  ui.refreshDailyLobby(lobbyInfo, false); // the hamburger rows lead back to the kept lobby: bring it up to date
   const attempts = loadDailyAttempts();
   const base: PilotDossierData = {
     signedIn,
@@ -2346,6 +2394,7 @@ async function loadCombinedDailyBoard(): Promise<{ callsign: string; score: numb
 }
 
 function startTutorial(): void {
+  menuFront = false;
   audio.unlock();
   clearActiveMutators();
   currentViewScale = 1;
@@ -3809,6 +3858,7 @@ async function bootShellHost(): Promise<void> {
     pendingNativeAuth = null;
     void api.adoptStoredSession().then(() => {
       applyCreatorAccess(api.clipInbox);
+      syncLobbyPilot();
       if (signedIn && !shellSignedOutPosted && pending && pending.state === state) pending.done();
       else shellRepaint();
     });
