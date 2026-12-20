@@ -3318,7 +3318,7 @@ export class Ui {
   /**
    * Patrol history calendar: a month at a time, Sunday-start grid, tap a
    * day for its mutator(s) and result. Reached from the daily lobby's
-   * Patrol Calendar button.
+   * Patrol Calendar button. Returns its screen, so the caller can tell when it is gone.
    */
   showPatrolCalendar(
     month: PatrolCalendarMonth,
@@ -3329,7 +3329,7 @@ export class Ui {
       onPlayDay?: (date: string) => void;
     },
     focusDate?: string,
-  ): void {
+  ): HTMLElement {
     this.clear();
     this.pauseBtn.style.display = "none";
 
@@ -3422,6 +3422,7 @@ export class Ui {
     }
     this.root.appendChild(screen);
     this.scrollCalendarToDate(weekList, focusDate);
+    return screen;
   }
 
   /**

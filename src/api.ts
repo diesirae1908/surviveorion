@@ -310,6 +310,38 @@ export class Api {
     return localStorage.getItem(TOKEN_KEY) === this.token;
   }
 
+  /** The sign-in whose GET /api/me was applied last, and those reads still out. Never stored. */
+  private profiled: number | null = null;
+  private readonly profileReads = new Set<{ session: number }>();
+
+  /** The tier and crew fields are this sign-in's own. Until then they can be an earlier pilot's. */
+  get profileReady(): boolean {
+    return this.profiled === this.sessions;
+  }
+
+  /** A GET /api/me for the sign-in held now is still out. */
+  get profileLoading(): boolean {
+    for (const read of this.profileReads) if (read.session === this.sessions) return true;
+    return false;
+  }
+
+  /** GET /api/me, counted as out until it settles, whoever is signed in by then. */
+  private async readProfile<T>(): Promise<T> {
+    const read = { session: this.session };
+    this.profileReads.add(read);
+    try {
+      return await this.request<T>("GET", "/api/me");
+    } finally {
+      this.profileReads.delete(read);
+    }
+  }
+
+  /** Apply a GET /api/me the caller checked is for this sign-in. A reply cut short names no pilot and proves nothing. */
+  private applyProfile(me: Parameters<Api["applyMeFields"]>[0] & { user?: UserInfo }): void {
+    this.applyMeFields(me);
+    if (me.user) this.profiled = this.session;
+  }
+
   /** Sessions whose account was deleted here: a late repair of that guest never brings its key back. Never stored. */
   private readonly deletedSessions = new Set<number>();
   /** Deletions still out, with the sign-in and guest key each one ends. Gone with the reply, never stored. */
@@ -459,7 +491,7 @@ export class Api {
     if (this.token) {
       const session = this.session;
       try {
-        const me = await this.request<{
+        const me = await this.readProfile<{
           user: UserInfo;
           pendingFriends?: number;
           hasPassword?: boolean;
@@ -471,14 +503,14 @@ export class Api {
           premiumSource?: string | null;
           stripeCustomer?: boolean;
           stripeBilling?: boolean;
-        }>("GET", "/api/me");
+        }>();
         if (this.session !== session) return; // someone signed in meanwhile: not their profile
         this.user = me.user;
         this.pendingFriends = me.pendingFriends ?? 0;
         this.hasPassword = me.hasPassword ?? true;
         this.isGuest = me.guest === true;
         this.joinedAt = me.joinedAt ?? null;
-        this.applyMeFields(me);
+        this.applyProfile(me);
         // another tab may have signed in or out while the profile loaded: its choice stays
         if (me.guest && this.ownsDevice && !localStorage.getItem(GUEST_SECRET_KEY)) {
           try {
@@ -685,7 +717,7 @@ export class Api {
     if (!this.token) return;
     const session = this.session;
     try {
-      const me = await this.request<{
+      const me = await this.readProfile<{
         user: UserInfo;
         pendingFriends?: number;
         hasPassword?: boolean;
@@ -697,14 +729,14 @@ export class Api {
         premiumSource?: string | null;
         stripeCustomer?: boolean;
         stripeBilling?: boolean;
-      }>("GET", "/api/me");
+      }>();
       if (this.session !== session) return; // another pilot signed in meanwhile: not their profile
       this.user = me.user;
       this.pendingFriends = me.pendingFriends ?? 0;
       this.hasPassword = me.hasPassword ?? true;
       this.isGuest = me.guest === true;
       this.joinedAt = me.joinedAt ?? null;
-      this.applyMeFields(me);
+      this.applyProfile(me);
     } catch {
       /* keep prior session */
     }
@@ -741,16 +773,17 @@ export class Api {
     }
     const session = this.session;
     try {
-      const me = await this.request<{
+      const me = await this.readProfile<{
+        user?: UserInfo;
         clipInbox?: boolean;
         tier?: "free" | "premium" | "admin";
         premiumActive?: boolean;
         premiumSource?: string | null;
         stripeCustomer?: boolean;
         stripeBilling?: boolean;
-      }>("GET", "/api/me");
+      }>();
       if (this.session !== session) return; // another pilot signed in meanwhile: not their profile
-      this.applyMeFields(me);
+      this.applyProfile(me);
     } catch {
       if (this.session === session) this.clipInbox = false;
     }

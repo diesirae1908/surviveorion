@@ -2872,6 +2872,70 @@ const cases: Record<string, Case> = {
       check("Back, board lost: no launch offline", p.hook.state === "menu" && !p.day.used, [p.hook.state, p.day]);
     }
   },
+  async "session: the calendar shows only the month of the pilot signed in"(s, open) {
+    current(s);
+    s.gold.add("OrbitQA");
+    const history = "/api/me/daily-history";
+    const best: Record<string, number> = { OrbitQA: 87_000 };
+    const rules = s.rules.bind(s);
+    s.rules = (c) => {
+      if (c.path !== history) return rules(c);
+      const score = best[c.pilot ?? ""];
+      return { body: { entries: score ? [{ date: "2026-12-18", best: score, bestTime: 42, runs: 1, rank: 17 }] : [] } };
+    };
+    // the calendar's own reads: the lobby's week comes from the same route
+    let months: string[] = [];
+    let wait: Promise<void> | null = null;
+    const send = s.fetch;
+    s.fetch = async (url, init) => {
+      const reply = send(url, init);
+      if (/daily-history\?from=2026-12-01&to=2026-12-31$/.test(url)) {
+        months.push(s.to(history).at(-1)!.pilot!);
+        await wait;
+      }
+      return reply;
+    };
+    for (const [first, theirs] of [["answered", 23_000], ["answered", 0], ["pending", 23_000]] as const) {
+      const tag = `${first}, then ${theirs || "an empty month"}`;
+      best.VegaQA = theirs;
+      months = [];
+      let answer = (): void => {};
+      wait = first === "pending" ? new Promise((r) => (answer = r)) : null;
+      const p = await open(new FakeStorage());
+      // a VegaQA login, given up on, that lands under OrbitQA's calendar
+      await openProfile(p);
+      const replace = s.hold("/api/auth/login");
+      p.submitLogin("VegaQA", "password2");
+      p.back();
+      await p.page.run(300);
+      await openProfile(p);
+      p.submitLogin("OrbitQA", "password1");
+      await settle();
+      const calendar = async (): Promise<void> => {
+        p.page.document.querySelectorAll(".lobby-day").find((b) => b.getAttribute("aria-label")?.includes("Dec 18"))!.click();
+        await settle();
+      };
+      const card = () => p.page.document.querySelectorAll(".day-card").find((c) => c.dataset.date === "2026-12-18")!;
+      const score = () => card().querySelector(".day-card-score")?.textContent ?? "";
+      const fly = () => !!card().querySelector(".day-card-action");
+      await calendar();
+      check(`${tag}: OrbitQA's month and archive`, months.join() === "OrbitQA" && score() === (first === "answered" ? "87,000" : "") && fly(), [months, score()]);
+      wait = null;
+      const profile = s.hold("/api/me");
+      await replace();
+      await p.page.run(50);
+      check(`${tag}: VegaQA's own month at once`, months.join() === "OrbitQA,VegaQA" && score() === (theirs ? "23,000" : ""), [months, score()]);
+      check(`${tag}: no archive or lock before the profile`, !fly() && !card().classList.contains("day-card-locked"), card().textContent);
+      await profile();
+      answer();
+      await p.page.run(50);
+      check(`${tag}: locked for VegaQA, the old answer changes nothing`, card().classList.contains("day-card-locked") && !fly() && score() === (theirs ? "23,000" : ""), card().textContent);
+      p.back();
+      await settle();
+      await calendar();
+      check(`${tag}: reopened without another read`, months.join() === "OrbitQA,VegaQA" && score() === (theirs ? "23,000" : ""), [months, score()]);
+    }
+  },
   async "session: a checkout reply stays with its own paywall and pilot"(s, open) {
     current(s);
     const checkout = "/api/billing/checkout";

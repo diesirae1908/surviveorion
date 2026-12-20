@@ -4,6 +4,18 @@ Newest first. Every substantive change gets a dated entry here (what changed,
 why, commit hash, follow-ups), committed together with the work. See
 `AGENTS.md` -> "Recording your work".
 
+## 2026-12-20 PT: The calendar and a picked past patrol stay with their pilot
+
+- Why: the calendar kept its server months for the whole page. After another sign-in it showed the earlier pilot's scores, their Gold controls, or an empty month it never asked for again, and a late month could cover a paywall or a flight. A past patrol picked by a Gold pilot still took off if another sign-in landed during the wait or the warp, or after Back.
+- What (`src/api.ts`): the page knows whether the GET /api/me of the sign-in held now was applied, and whether one is still out. Billing replies do not count, nor does a reply cut short.
+- What (`src/main.ts`, months): server rows and month reads belong to one sign-in, with one read at a time per month. A new pilot's visible month is asked for at once, in the background. Opening the calendar or turning to a month that failed asks again. All other redraws go through one check, each frame and when a month settles, only with the calendar in front. The briefing is never painted over.
+- What (`src/main.ts`, Gold): until the profile lands there is no archive launch, lock, offer, infinity or future day, unless the app itself says Gold. A token whose profile failed says the server could not be reached instead of "Signed out", and each opening tries that profile once more.
+- What (`src/main.ts`, launch): a past patrol keeps the sign-in that picked it, checked after the waits and at the end of the warp. If it no longer fits, the menu opens with nothing flown or spent. Each launch has a number, so a wait that was cancelled (Back, the menu) or replaced (a second tap, a refusal) stops there and never becomes today's ranked run. Fly again on a past patrol's result counts as a new pick by whoever presses it.
+- Unchanged: local days without an owner, `joinedAt` on a direct switch, tiers outside the calendar, billing sync, live Daily launches, attempts, native dates and the shell's returns to the menu.
+- Tests: one case in `scripts/test-guest-save.ts`, both layouts: an answered, an empty and a pending month across a pilot change, then reopened. It failed on the code before. No earlier expectation changed. Fake replies and simulated pages only: no real sign-in, not checked in a browser or on a device. Full `npm test` not run here.
+- Limits: a month that gets no reply at all after a press still counts as offline, so it is asked for again only once another request gets through. This device's own days can still be an earlier pilot's.
+- No new copy, stored shape unchanged. Commit: `git log --grep "calendar and a picked past patrol"`.
+
 ## 2026-12-20 PT: The lobby tabs keep the board, the week and the launch
 
 - Why: going from Board to Patrol reads the board and the week again. If either reply was lost, the app counted as offline and refused the ranked launch; a lost board also hid the rows. A guest going from Wingmates to Board found an empty list. After a sign-in from Wingmates, Board showed no place for the new pilot and asked for nothing.

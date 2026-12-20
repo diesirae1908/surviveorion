@@ -249,6 +249,8 @@ const NATIVE_PATROL_DATE = IS_NATIVE_PLAY && NATIVE_PLAY === "daily" ? parseNati
 const NATIVE_ARCHIVE = !!(NATIVE_PATROL_DATE && NATIVE_PATROL_DATE !== patrolDateStr());
 /** Website Gold Patrol calendar: past Daily file for this session (cleared on lobby). */
 let webArchiveDate: string | null = null;
+/** The sign-in (Api.session) that picked it. Set and cleared with the date. */
+let webArchivePilot: number | null = null;
 const WEB_OVERRIDE = consumeWebOverride(location.search);
 const PHONE_LANDING = shouldShowPhoneLanding({
   search: location.search,
@@ -264,6 +266,21 @@ const PHONE_LANDING = shouldShowPhoneLanding({
 /** Account holds Gold Patrol / admin entitlement (archive access, analytics, no upsell). */
 function isGoldPatrol(): boolean {
   return nativeGold() || api.goldPatrolUnlimited;
+}
+
+/** The same for the calendar's archive: never on a tier kept from an earlier sign-in. */
+function archiveGold(): boolean {
+  return nativeGold() || (api.profileReady && api.goldPatrolUnlimited);
+}
+
+function setWebArchive(date: string | null): void {
+  webArchiveDate = date;
+  webArchivePilot = date ? api.session : null;
+}
+
+/** False once the past patrol waiting to launch is no longer this pilot's to fly. */
+function webArchiveAllowed(): boolean {
+  return !webArchiveDate || (webArchivePilot === api.session && archiveGold());
 }
 
 /** Active `daily.fairness` params for today's live patrol, or null when off. */
@@ -1232,7 +1249,7 @@ const ui = new Ui(settings, {
   onResume: resume,
   // restarts keep the mode chosen at launch (no picker friction) and use the
   // quick warp — the "one more go" loop stays under ~1.5s
-  onRestart: () => doLaunch(true),
+  onRestart: flyAgain,
   onQuitToMenu: quitToMenu,
   onPauseRequest: pause,
   onTutorial: startTutorial,
@@ -1333,7 +1350,11 @@ const ui = new Ui(settings, {
       showMenu();
     }),
   onPilot: (callsign) => community.showPilot(callsign, showMenu),
-  onUnlockGoldPatrol: (source) => openGoldPatrol(source ?? "lobby_upsell"),
+  onUnlockGoldPatrol: (source) => {
+    // an offer the calendar drew for an earlier sign-in or tier: the next frame redraws it
+    if (source === "calendar_unlock" && !calendarCurrent()) return;
+    openGoldPatrol(source ?? "lobby_upsell");
+  },
   onGoldPatrolWebCheckout: (plan) => {
     void (async () => {
       try {
@@ -1750,18 +1771,23 @@ function fillLobbyWeek(extra = false): void {
 let calendarMonth: MonthKey | null = null;
 /** Date the lobby strip asked to show. Scroll only; never click/unlock that day. */
 let calendarFocusDate: string | null = null;
-/** Server day entries fetched so far this session, keyed by date string.
- * Never evicted (a session-lifetime cache of a few dozen small rows at
- * most) so flipping back to an already-seen month is instant. */
-const calendarServerCache = new Map<string, DailyHistoryEntry>();
-/** "YYYY-MM" keys already fetched (or attempted), so re-opening a month
- * doesn't refire the request — including a month with zero entries, which
- * would otherwise look identical to "not fetched yet" and refetch forever. */
-const calendarFetchedMonths = new Set<string>();
-/** Bumped on every navigation; a fetch response for a month the player has
- * since navigated away from is discarded instead of repainting a stale
- * screen (see renderPatrolCalendar). */
-let calendarFetchToken = 0;
+/**
+ * What the server said to one sign-in (Api.session). `days`: entries by date, never evicted (a few
+ * dozen small rows at most) so flipping back to a month is instant. `months`: where each "YYYY-MM"
+ * read stands, so one is never out twice and a month with zero entries is not asked for again.
+ */
+type CalendarServer = { session: number; days: Map<string, DailyHistoryEntry>; months: Map<string, "pending" | "fetched" | "failed"> };
+let calendarServerHeld: CalendarServer | null = null;
+/** The calendar drawn last, with what it showed of the account. Forgotten once its screen is gone. */
+let calendarDrawn: { screen: HTMLElement; view: string } | null = null;
+
+/** The rows of the sign-in held now: another pilot's are dropped before anyone reads them. */
+function calendarServer(): CalendarServer {
+  if (calendarServerHeld?.session !== api.session) {
+    calendarServerHeld = { session: api.session, days: new Map(), months: new Map() };
+  }
+  return calendarServerHeld!;
+}
 
 function monthKeyStr({ year, month }: MonthKey): string {
   return `${year}-${String(month + 1).padStart(2, "0")}`;
@@ -1801,7 +1827,9 @@ function openPatrolCalendar(focusDate?: string): void {
   const fromStrip = focusDate ? monthKeyFromDate(focusDate) : null;
   calendarMonth = fromStrip ? clampMonthKey(fromStrip, min, max) : (calendarMonth ?? max);
   calendarFocusDate = fromStrip ? focusDate ?? null : null;
-  renderPatrolCalendar();
+  // a profile that never landed gets one more try per opening
+  if (api.hasSession && !api.profileReady && !api.profileLoading) void api.refreshAccount();
+  renderPatrolCalendar(true);
 }
 
 function calendarHandlers(): {
@@ -1810,25 +1838,29 @@ function calendarHandlers(): {
   onNextMonth: () => void;
   onPlayDay: (date: string) => void;
 } {
+  const session = api.session;
   return {
     onBack: () => {
       calendarMonth = null;
       calendarFocusDate = null;
+      cancelLaunch(); // a patrol picked here can still be waiting
       showMenu();
     },
     onPrevMonth: () => {
       if (!calendarMonth) return;
       calendarMonth = prevMonthOf(calendarMonth);
       calendarFocusDate = null;
-      renderPatrolCalendar();
+      renderPatrolCalendar(true);
     },
     onNextMonth: () => {
       if (!calendarMonth) return;
       calendarMonth = nextMonthOf(calendarMonth);
       calendarFocusDate = null;
-      renderPatrolCalendar();
+      renderPatrolCalendar(true);
     },
-    onPlayDay: (date) => playArchiveDay(date),
+    onPlayDay: (date) => {
+      if (api.session === session) playArchiveDay(date); // else the next frame redraws it
+    },
   };
 }
 
@@ -1837,26 +1869,44 @@ function playArchiveDay(date: string): void {
   const today = patrolDateStr();
   if (date > today) return;
   if (date === today) {
-    webArchiveDate = null;
-    calendarMonth = null;
     beginLaunch(true);
     return;
   }
-  if (!isGoldPatrol()) {
-    if (goldOfferAvailable()) openGoldPatrol("archive_day");
+  if (!archiveGold()) {
+    if (goldOfferAvailable() && !profileUnproven()) openGoldPatrol("archive_day");
     return;
   }
-  webArchiveDate = date;
-  calendarMonth = null;
-  beginLaunch(true);
+  beginLaunch(true, "classic", false, false, date);
+}
+
+/** A sign-in is held and its own profile has not landed: no tier to show, neither Gold nor free. */
+function profileUnproven(): boolean {
+  return api.hasSession && !api.profileReady;
+}
+
+/**
+ * What the calendar shows of the account right now. `loading` and `unavailable` follow the visible
+ * month for a named pilot, whatever their profile does, and the profile read for a token without one.
+ */
+function calendarAccount() {
+  const read = calendarMonth ? calendarServer().months.get(monthKeyStr(calendarMonth)) : undefined;
+  return {
+    session: api.session,
+    gold: archiveGold(),
+    neutral: profileUnproven() && !nativeGold(),
+    loading: api.signedIn ? read === "pending" : api.profileLoading,
+    unavailable: api.signedIn ? read === "failed" : api.hasSession && !api.profileLoading,
+  };
 }
 
 /** Build one month's grid from whatever data is available right now (local
- * history is synchronous; server rows already in calendarServerCache are
- * layered in immediately, everything else fills in once the fetch below
- * resolves). `loading` tells the UI a signed-in fetch for this exact month
- * is still in flight, so it doesn't look like a clean "no server data". */
-function buildCalendarMonth(key: MonthKey, loading: boolean, serverUnavailable: boolean): PatrolCalendarMonth {
+ * history is synchronous; server rows already fetched are layered in
+ * immediately, everything else fills in once its read settles). `loading`
+ * tells the UI that read is still in flight, so it doesn't look like a
+ * clean "no server data". */
+function buildCalendarMonth(key: MonthKey, account: ReturnType<typeof calendarAccount>): PatrolCalendarMonth {
+  const { gold, neutral } = account;
+  const { days } = calendarServer();
   const bounds = patrolCalendarBounds();
   const today = patrolDateStr();
   const epochDate =
@@ -1867,7 +1917,7 @@ function buildCalendarMonth(key: MonthKey, loading: boolean, serverUnavailable: 
   const pad = leadingPadding(key.year, key.month);
   const total = daysInMonth(key.year, key.month);
 
-  const showFutureCalendarDays = api.tier === "admin" || creatorAccess;
+  const showFutureCalendarDays = api.profileReady && (api.tier === "admin" || api.clipInbox);
   const cells: CalendarCell[] = [];
   for (let i = 0; i < pad; i++) cells.push(null);
   for (let d = 1; d <= total; d++) {
@@ -1877,7 +1927,7 @@ function buildCalendarMonth(key: MonthKey, loading: boolean, serverUnavailable: 
       epochDate,
       signedIn: api.signedIn,
       local: local.get(dateStr) ?? null,
-      server: calendarServerCache.get(dateStr) ?? null,
+      server: days.get(dateStr) ?? null,
     });
     if (showFutureCalendarDays && info.status === "future") {
       info = { ...info, mutators: getMutatorsForDateStr(dateStr) };
@@ -1893,66 +1943,97 @@ function buildCalendarMonth(key: MonthKey, loading: boolean, serverUnavailable: 
   const afterMax = key.year > bounds.max.year || (key.year === bounds.max.year && key.month >= bounds.max.month);
 
   const attempts = loadDailyAttempts();
-  const gold = isGoldPatrol();
   return {
     label: monthLabel(key.year, key.month),
     weeks,
     canGoPrev: !beforeMin,
     canGoNext: !afterMax,
     signedIn: api.signedIn,
-    loading,
-    serverUnavailable,
+    loading: account.loading,
+    serverUnavailable: account.unavailable,
     canFlyArchive: gold,
-    showWebGoldPatrol: goldOfferAvailable() && !gold,
+    showWebGoldPatrol: goldOfferAvailable() && !gold && !neutral,
     todayDate: today,
     attemptsLeft: Math.max(0, rankedDailyCap() - attempts.used),
-    unlimitedDaily: unlimitedDailyRuns(),
-    isPremiumOrAdmin: gold,
+    unlimitedDaily: gold && unlimitedDailyRuns(),
+    isPremiumOrAdmin: gold || neutral, // also what locks a past day and makes its card open the offer
     showFutureCalendarDays,
   };
 }
 
-/** Paint the calendar for calendarMonth, kicking off (or reusing) a
- * signed-in server fetch for that month if it hasn't been fetched yet. */
-function renderPatrolCalendar(): void {
+/** Paint calendarMonth, asking the server for it if needed. `pressed`: the pilot opened or turned to it. */
+function renderPatrolCalendar(pressed: boolean): void {
   if (!calendarMonth) return;
-  const key = calendarMonth;
+  readCalendarMonth(calendarMonth, pressed);
+  const account = calendarAccount();
+  const screen = ui.showPatrolCalendar(buildCalendarMonth(calendarMonth, account), calendarHandlers(), calendarFocusDate ?? undefined);
+  calendarDrawn = { screen, view: Object.values(account).join() };
+}
+
+/**
+ * One read per sign-in and month. Only a press asks again after a failure. A read nobody pressed
+ * for is a background one: losing it does not count as offline (see `Api.request`).
+ */
+function readCalendarMonth(key: MonthKey, pressed: boolean): void {
+  const server = calendarServer();
   const mKey = monthKeyStr(key);
-  const alreadyFetched = calendarFetchedMonths.has(mKey);
-  const loading = api.signedIn && api.online && !alreadyFetched;
-
-  ui.showPatrolCalendar(buildCalendarMonth(key, loading, false), calendarHandlers(), calendarFocusDate ?? undefined);
-
-  if (!api.signedIn || !api.online || alreadyFetched) return;
-  const token = ++calendarFetchToken;
-  const from = utcDateStr(key.year, key.month, 1);
-  const to = utcDateStr(key.year, key.month, daysInMonth(key.year, key.month));
+  const read = server.months.get(mKey);
+  if (!api.signedIn || !api.online || (read && !(pressed && read === "failed"))) return;
+  server.months.set(mKey, "pending");
+  const settle = (how: "fetched" | "failed", entries: DailyHistoryEntry[] = []): void => {
+    if (api.session !== server.session) return; // another pilot's calendar by now
+    for (const entry of entries) server.days.set(entry.date, entry);
+    server.months.set(mKey, how);
+    syncPatrolCalendar();
+  };
   void api
-    .dailyHistory(from, to)
-    .then((r) => {
-      calendarFetchedMonths.add(mKey);
-      for (const entry of r.entries) calendarServerCache.set(entry.date, entry);
-      // a slower fetch for a month the player has since navigated away
-      // from would otherwise clobber whatever's on screen now
-      if (token !== calendarFetchToken || !calendarMonth || monthKeyStr(calendarMonth) !== mKey) return;
-      ui.showPatrolCalendar(buildCalendarMonth(key, false, false), calendarHandlers(), calendarFocusDate ?? undefined);
-    })
-    .catch(() => {
-      if (token !== calendarFetchToken || !calendarMonth || monthKeyStr(calendarMonth) !== mKey) return;
-      ui.showPatrolCalendar(buildCalendarMonth(key, false, true), calendarHandlers(), calendarFocusDate ?? undefined);
-    });
+    .dailyHistory(utcDateStr(key.year, key.month, 1), utcDateStr(key.year, key.month, daysInMonth(key.year, key.month)), !pressed)
+    .then((r) => settle("fetched", [...r.entries]))
+    .catch(() => settle("failed"));
+}
+
+/** The calendar in front still shows this account as it is. */
+function calendarCurrent(): boolean {
+  return calendarDrawn?.view === Object.values(calendarAccount()).join();
+}
+
+/**
+ * Every redraw nobody pressed for comes through here: each frame, and when a month settles. Only
+ * with the calendar itself in front. One covered by the briefing or a launch fade is left alone.
+ */
+function syncPatrolCalendar(): void {
+  if (!calendarDrawn) return;
+  if (!calendarDrawn.screen.isConnected) calendarDrawn = null;
+  else if (state !== "launching" && !briefingOpen && !calendarCurrent() && !ui.hasPatrolComplete()) renderPatrolCalendar(false);
+}
+
+/** The latest launch asked for. One that waits (switches, tilt, the control picker) goes on only while it is this one. */
+let launchRequest = 0;
+
+/** Drop a launch still waiting, with its past patrol. */
+function cancelLaunch(): void {
+  launchRequest += 1;
+  setWebArchive(null);
 }
 
 /**
  * Launch entry point: on touch devices with a motion sensor, first offer the
  * choice between the default touch stick and tilt mode.
- * Desktop has no sensor, so it goes straight in.
+ * Desktop has no sensor, so it goes straight in. `archive`: the past patrol picked, else none is flown.
  */
-function beginLaunch(daily: boolean, gameMode: GameMode = "classic", training = false, unranked = false): void {
+function beginLaunch(
+  daily: boolean,
+  gameMode: GameMode = "classic",
+  training = false,
+  unranked = false,
+  archive: string | null = null,
+): void {
   ensureSessionRecording();
   if (state === "launching") return;
+  const request = ++launchRequest;
+  setWebArchive(archive);
   if (daily && !training && !api.online) {
-    webArchiveDate = null; // a past patrol refused here must not become the next Daily
+    setWebArchive(null); // a past patrol refused here must not become the next Daily
     ui.toast("Can't reach patrol command. Training Ground is open offline.");
     return;
   }
@@ -1996,7 +2077,7 @@ function beginLaunch(daily: boolean, gameMode: GameMode = "classic", training = 
   }
   if (IS_NATIVE_PLAY && NATIVE_AUTO === "stick") {
     setStickMode();
-    void flagsReady(1500).then(() => doLaunch());
+    void flagsReady(1500).then(() => doLaunch(false, request));
     return;
   }
   if (IS_NATIVE_PLAY && NATIVE_AUTO === "tiltconfirm") {
@@ -2017,16 +2098,18 @@ function beginLaunch(daily: boolean, gameMode: GameMode = "classic", training = 
     })
   ) {
     ui.showModeSelect(controls.mode, (mode) => {
+      if (request !== launchRequest) return;
       controls.tiltPromptSeen = true;
       saveControlPrefs(controls);
       if (mode === "tilt") {
         void enableTilt().then((r) => {
+          if (request !== launchRequest) return;
           if (r !== "ok") failTiltToStick(r); // permission denied -> fly with the stick
-          doLaunch();
+          doLaunch(false, request);
         });
       } else {
         setStickMode();
-        doLaunch();
+        doLaunch(false, request);
       }
     });
     return;
@@ -2038,27 +2121,41 @@ function beginLaunch(daily: boolean, gameMode: GameMode = "classic", training = 
     }
     if (controls.mode === "tilt" && !input.tilt.ready) {
       void enableTilt().then((r) => {
+        if (request !== launchRequest) return;
         if (r !== "ok") failTiltToStick(r);
-        doLaunch();
+        doLaunch(false, request);
       });
       return;
     }
     if (controls.mode !== "tilt") setStickMode();
   }
-  doLaunch();
+  doLaunch(false, request);
 }
 
 /** True while the mission briefing is up: launch handlers (Space, taps, retries) are ignored. */
 let briefingOpen = false;
 
-function doLaunch(quick = false): void {
+/** Fly again, by button or key. From its result, a past patrol is picked anew by whoever presses. */
+function flyAgain(): void {
+  if (state !== "launching" && finishedRun?.archive) setWebArchive(webArchiveDate);
+  doLaunch(true);
+}
+
+/** `request`: the launch this goes on with after a wait. Left out, it is a new one. */
+function doLaunch(quick = false, request?: number): void {
   if (state === "launching" || briefingOpen) return;
+  if (request === undefined) request = ++launchRequest;
+  else if (request !== launchRequest) return; // cancelled or replaced while it waited
   // An expired creator preview must not keep sandboxing the next real run.
   refreshPreviewActive();
   // First launch of a session with stale or no switch rows: give the server a
   // moment (1.5 s max) so the run resolves today's rules, not yesterday's cache.
   if (flagsNeedWait()) {
-    void flagsReady(1500).then(() => doLaunch(quick));
+    void flagsReady(1500).then(() => doLaunch(quick, request));
+    return;
+  }
+  if (!webArchiveAllowed()) {
+    quitToMenu();
     return;
   }
   // daily-only retry path (Fly again / Space): the attempt budget still
@@ -2118,6 +2215,7 @@ function buildBriefingContext(quick: boolean): briefing.BriefingContext {
 
 function doLaunchAfterBriefing(quick: boolean): void {
   menuFront = false;
+  calendarMonth = null; // kept until here, so a calendar that stays up after a refused press stays whole
   audio.unlock();
   audio.pauseMusic();
   warpSeconds = quick ? RETRY_WARP_SECONDS : WARP_SECONDS;
@@ -2476,7 +2574,7 @@ function resume(): void {
 
 function quitToMenu(): void {
   leaveResult();
-  webArchiveDate = null;
+  cancelLaunch();
   pendingUnranked = false;
   runIsUnranked = false;
   if (IS_NATIVE_PLAY) {
@@ -3639,6 +3737,7 @@ function frame(now: number): void {
   if (runPilot.held && !runPilot.callsign && runPilot.session === api.session) {
     runPilot.callsign = api.user?.callsign ?? null;
   }
+  syncPatrolCalendar();
 
   // cinematic transition timeline
   if (state === "intro" && fx?.kind === "intro") {
@@ -3647,8 +3746,10 @@ function frame(now: number): void {
   } else if (state === "launching" && fx?.kind === "warp") {
     fx.t += dt / warpSeconds;
     if (fx.t >= 1) {
-      startRun();
-      fx = { kind: "flash", t: 0 };
+      if (webArchiveAllowed()) {
+        startRun();
+        fx = { kind: "flash", t: 0 };
+      } else quitToMenu(); // another sign-in landed during the warp
     }
   } else if (fx?.kind === "flash") {
     fx.t += dt / FLASH_SECONDS;
@@ -3963,7 +4064,7 @@ window.addEventListener("keydown", (e) => {
     if (isControlTarget(e.target)) return;
     if (community.isOpen || ui.hasPatrolComplete()) return;
     if (!resultTakesKey(e)) return;
-    doLaunch(true); // instant retry without reaching for the mouse
+    flyAgain(); // instant retry without reaching for the mouse
   } else {
     skipDeathCinematic();
   }
