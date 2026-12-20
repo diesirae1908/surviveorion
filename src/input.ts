@@ -54,6 +54,11 @@ export function isTypingTarget(target: EventTarget | null): boolean {
   );
 }
 
+/** True on (or inside) a button or link, which Enter and Space already activate. */
+export function isControlTarget(target: EventTarget | null): boolean {
+  return target instanceof HTMLElement && !!target.closest("button, a[href], [role=button]");
+}
+
 /**
  * Keyboard + touch input. Keys are sampled per fixed tick from held state, so
  * inputs are never dropped (fixes the Unity Update/FixedUpdate race).
@@ -89,6 +94,13 @@ export class Input {
       // typing in a form field (e.g. callsign) must not be swallowed by
       // flight keys — preventDefault on WASD would block those letters
       if (isTypingTarget(e.target)) return;
+      // Enter/Space on a screen's own button is a click, not a flight key. The in-flight
+      // pause button sits outside .screen, so flight controls keep their behavior.
+      if (
+        (e.code === "Enter" || e.code === "Space") &&
+        isControlTarget(e.target) &&
+        (e.target as HTMLElement).closest(".screen")
+      ) return;
       this.keys.add(e.code);
       if (this.pressed("pause")) this.onPause?.();
       // stop arrows/space (and any rebound equivalents) from scrolling the page

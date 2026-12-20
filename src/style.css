@@ -2081,6 +2081,17 @@ button.link-btn:active {
   margin: 0 auto 6px;
 }
 
+/* result v2 nests this row in .gameover-actions, whose full-width buttons would
+   squeeze the name field to nothing: size Save to its label here only */
+.gameover-actions .guest-save-row button {
+  width: auto;
+}
+
+/* focus lands here when a save replaces the form it was typed in (not a control) */
+.rank-line:focus {
+  outline: none;
+}
+
 .rank-line .form-error {
   margin-bottom: 2px;
 }

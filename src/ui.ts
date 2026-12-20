@@ -345,6 +345,18 @@ export function deriveGameOverRank(
   };
 }
 
+/** Live handle on a result's name form. The same elements stay up through both requests. */
+export interface GuestSaveForm {
+  /** Still on screen (a repaint or another screen drops it). */
+  readonly live: boolean;
+  /** Freeze the name while a claim is out; `name` shows a claim made on another result. */
+  hold(name?: string): void;
+  /** Give editing and sign-in back, with the reason under the field. */
+  release(error?: string): void;
+  /** "Would be #N of M today", once the board is known. Touches nothing else. */
+  setProvisional(text: string): void;
+}
+
 /** Everything the daily-only lobby needs to paint itself. */
 export interface DailyLobbyInfo {
   dayNumber: number;
@@ -4479,9 +4491,26 @@ export class Ui {
    * Archive files set `boardCaption` so this slot cannot be read as today's board.
    */
   setGameOverRank(data: GameOverRankResult): void {
+    this.fillRankSlot((line) => this.paintGameOverRank(line, data));
+  }
+
+  /**
+   * Replace what the rank slot shows. If the keyboard was in there (the name field, Save,
+   * Retry) focus moves to the slot itself: never to the page, where the next Enter or Space
+   * is "fly again", and never to a button a repeated key would press.
+   */
+  private fillRankSlot(build: (line: HTMLElement) => void): void {
     const line = document.getElementById("rank-line");
     if (!line) return;
+    const hadFocus = line.contains(document.activeElement);
     line.innerHTML = "";
+    build(line);
+    if (!hadFocus) return;
+    line.tabIndex = -1;
+    line.focus({ preventScroll: true });
+  }
+
+  private paintGameOverRank(line: HTMLElement, data: GameOverRankResult): void {
     this.setGameOverCountryRank(data.country);
     // result v2: "#N TODAY" tag on a real daily rank only
     const rankTag = document.getElementById("result-rank-tag");
@@ -4562,54 +4591,137 @@ export class Ui {
 
   /** Submission failed: say so loudly and offer a retry (daily runs especially). */
   showGameOverSubmitError(onRetry: () => void): void {
-    const line = document.getElementById("rank-line");
-    if (!line) return;
-    line.innerHTML = "";
-    line.appendChild(
-      this.el("div", "form-error", "Score not saved. Couldn't reach the leaderboard."),
+    this.showGameOverSaveProblem("Score not saved. Couldn't reach the leaderboard.", onRetry);
+  }
+
+  /** Why this score is not (known to be) saved, with a Retry only when sending again is safe. */
+  showGameOverSaveProblem(text: string, onRetry?: () => void): void {
+    this.fillRankSlot((line) => {
+      line.appendChild(this.el("div", "form-error", escapeHtml(text)));
+      if (!onRetry) return;
+      const retry = this.oneShotButton("Retry", false, onRetry);
+      retry.classList.add("small-btn");
+      line.appendChild(retry);
+    });
+  }
+
+  /** The patrol day this run belongs to is over, so its board takes no more scores. */
+  showGameOverPatrolClosed(patrolDate: string): void {
+    this.showGameOverSaveProblem(
+      `The ${formatPatrolShort(patrolDate)} patrol has closed. This run is not ranked.`,
     );
-    const retry = this.button("Retry", false, onRetry);
-    retry.classList.add("small-btn");
-    line.appendChild(retry);
+  }
+
+  /** Nothing to save or rank on this result (a flight the server always refuses). */
+  clearGameOverRankSlot(): void {
+    this.fillRankSlot(() => {});
+  }
+
+  /** A guest's flight, with a pilot signed in since: filing it under that name is their choice. */
+  showGameOverPilotSave(callsign: string, onSave: () => void): void {
+    this.fillRankSlot((line) => {
+      line.appendChild(
+        this.el("div", "guest-save-title", `Save this score as <b>${escapeHtml(sanitizeCallsignForDisplay(callsign))}</b>?`),
+      );
+      const save = this.oneShotButton("Save score", true, onSave);
+      save.classList.add("small-btn");
+      line.appendChild(save);
+    });
+  }
+
+  /**
+   * A button that acts once, then reads "Saving…" until the slot is repainted. It is held with
+   * aria-disabled, not `disabled`, which would drop keyboard focus to the page.
+   */
+  private oneShotButton(label: string, primary: boolean, onClick: () => void): HTMLButtonElement {
+    let used = false;
+    const btn = this.button(label, primary, () => {
+      if (used) return;
+      used = true;
+      btn.setAttribute("aria-disabled", "true");
+      btn.textContent = "Saving…";
+      onClick();
+    });
+    return btn;
   }
 
   /**
    * Unsigned players: inline save-score form in the rank-line slot.
    * A name is enough — the save handler creates the account and files the run.
+   * The form holds itself on submit; the caller releases it or repaints the slot.
    */
   showGameOverGuestPrompt(handlers: {
-    /** Rejects with a user-readable message shown under the field. */
-    onSave: (name: string) => Promise<void>;
-    onSignIn: () => void;
+    onSave: (name: string) => void;
+    /** Gets the name typed so far, so Back can restore it. */
+    onSignIn: (typed: string) => void;
     /** Guest daily: "Would be #N of M today" above the name prompt. */
     provisionalRankLine?: string | null;
-  }): void {
-    const line = document.getElementById("rank-line");
-    if (!line) return;
-    line.innerHTML = "";
+    name?: string;
+  }): GuestSaveForm | null {
+    let form: GuestSaveForm | null = null;
+    this.fillRankSlot((line) => (form = this.buildGuestForm(line, handlers)));
+    return form;
+  }
 
-    if (handlers.provisionalRankLine) {
-      line.appendChild(this.el("div", "rank-provisional", handlers.provisionalRankLine));
-    }
-
-    line.appendChild(
-      this.el("div", "guest-save-title", "Enter a name to save your score to the leaderboard"),
-    );
+  private buildGuestForm(
+    line: HTMLElement,
+    handlers: Parameters<Ui["showGameOverGuestPrompt"]>[0],
+  ): GuestSaveForm {
+    const title = this.el("div", "guest-save-title", "Enter a name to save your score to the leaderboard");
+    line.appendChild(title);
     const row = this.el("div", "form-row guest-save-row", "");
     const name = document.createElement("input");
     name.className = "field";
     name.placeholder = "Your name";
     name.maxLength = 20;
-    const save = this.button("Save score", true, () => void submit());
+    name.value = handlers.name ?? "";
+    const save = this.button("Save score", true, () => submit());
     row.append(name, save);
     line.appendChild(row);
     const error = this.el("div", "form-error", "");
     line.appendChild(error);
-    const signIn = this.el("button", "link-btn", "Already a pilot? Sign in");
-    signIn.addEventListener("click", () => handlers.onSignIn());
+    const signIn = this.el("button", "link-btn", "Already a pilot? Sign in") as HTMLButtonElement;
+    signIn.addEventListener("click", () => {
+      if (!held) handlers.onSignIn(name.value);
+    });
     line.appendChild(signIn);
 
-    const submit = async (): Promise<void> => {
+    let held = false;
+    const form: GuestSaveForm = {
+      get live() {
+        return row.isConnected;
+      },
+      hold(shown) {
+        held = true;
+        if (shown !== undefined) name.value = shown;
+        error.textContent = "";
+        // readOnly and aria-disabled keep focus where it is; `disabled` would drop it to the page
+        name.readOnly = true;
+        save.setAttribute("aria-disabled", "true");
+        save.textContent = "Saving…";
+        signIn.disabled = true;
+      },
+      release(message = "") {
+        held = false;
+        error.textContent = message;
+        name.readOnly = false;
+        save.removeAttribute("aria-disabled");
+        save.textContent = "Save score";
+        signIn.disabled = false;
+      },
+      setProvisional: (text) => {
+        let slot = line.querySelector<HTMLElement>(".rank-provisional");
+        if (!slot) {
+          slot = this.el("div", "rank-provisional", "");
+          line.insertBefore(slot, title);
+        }
+        slot.textContent = text;
+      },
+    };
+    if (handlers.provisionalRankLine) form.setProvisional(handlers.provisionalRankLine);
+
+    const submit = (): void => {
+      if (held) return; // a second Enter or click while the first is out
       const value = name.value.trim();
       if (!/^[A-Za-z0-9_\- ]{3,20}$/.test(value)) {
         error.textContent = "3-20 characters: letters, digits, spaces, - or _";
@@ -4621,20 +4733,17 @@ export class Ui {
         error.textContent = pickRejectionMessage();
         return;
       }
-      error.textContent = "";
-      save.disabled = true;
-      save.textContent = "Saving…";
-      try {
-        await handlers.onSave(value);
-      } catch (e) {
-        error.textContent = e instanceof Error ? e.message : "couldn't save, try again";
-        save.disabled = false;
-        save.textContent = "Save score";
-      }
+      form.hold();
+      handlers.onSave(value);
     };
+    // a held key must not resubmit the name that was just refused
     name.addEventListener("keydown", (e) => {
-      if (e.key === "Enter") void submit();
+      if (e.key === "Enter" && !e.repeat) submit();
     });
+    save.addEventListener("keydown", (e) => {
+      if (e.key === "Enter" && e.repeat) e.preventDefault();
+    });
+    return form;
   }
 
   /** Update the Daily Patrol menu hint once today's board loads. */

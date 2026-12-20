@@ -4,6 +4,16 @@ Newest first. Every substantive change gets a dated entry here (what changed,
 why, commit hash, follow-ups), committed together with the work. See
 `AGENTS.md` -> "Recording your work".
 
+## 2026-12-19 PT: First guest save keeps its flight, pilot and keys straight
+
+- Why: a guest's first save could send twice, launch a flight from Enter or Space, file or rank the wrong flight, adopt a pilot after leaving, store a cut signup reply, or claim a save that was not confirmed. The Save button also squeezed the name field in the current result layout.
+- What (`src/main.ts`): each result is frozen as a `FinishedRun` (numbers, patrol date, run token, run index, pilot). Replies act on that record and paint only while its result is up. One guest signup at a time across results. A flight that began as a guest asks before filing under a pilot who signed in later. Flights started signed in still file themselves.
+- What (`src/api.ts`): signup replies are checked before the session or device key changes, and ignored if either changed meanwhile. `scoreFailure()` allows a guest-flow Retry only for the exact per-minute 429 or a request that never left the device. A failed background board read no longer marks the server offline.
+- What (`src/ui.ts`, `src/input.ts`, `src/community.ts`, `src/style.css`): the form stays in place through both requests and focus moves to the rank slot when it is replaced. Enter and Space on buttons, links and community screens no longer reach the launch shortcut. Back from a result's sign-in restores that result without replaying it. Save is sized to its label in the guest row.
+- Tests: new `scripts/test-guest-save.ts` (in `npm test`) runs the real client on a small fake page (`scripts/lib/fake-page.ts`) in both result layouts, plus one pass against the real server on loopback. The same cases fail on 64669bc. `test-app-shell.ts` follows the new `showAuth` signature. `npx tsc --noEmit` and `npm test` pass. Not checked in a browser.
+- Limits: a signup reply lost after the server made the account leaves that name without a key, which needs server support. A score whose reply is lost stays unconfirmed and is not resent. Attempt-count reconciliation and the midnight policy are unchanged.
+- Follow-ups: new result copy needs approval. Commit: `git log --grep "First guest save"`.
+
 ## 2026-12-06 PT: Slice 5 iOS 1.2 web-shell edge-case fixes
 
 - Why: Fix 4 iOS 1.2 WKWebView shell traps ahead of MacBook release and switch flips without touching `server/flags-registry.json` or allowing any Stripe leak into the app binary.

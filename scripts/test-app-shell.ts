@@ -206,7 +206,7 @@ check("native: shell-only messages are no-ops elsewhere", /export function postS
 {
   const comm = src("src/community.ts");
   const profile = comm.slice(comm.indexOf("showProfile(): void {"), comm.indexOf("showPilot(callsign"));
-  check("community: sign in routes to native Settings in the shell", /showAuth\(onDone: \(\) => void\): void \{\s*if \(this\.nativeAccountRoute\?\.\("pilot", onDone\)\) return;/.test(comm));
+  check("community: sign in routes to native Settings in the shell", /showAuth\(onDone: \(\) => void, result\?: ResultSignIn\): void \{\s*if \(this\.nativeAccountRoute\?\.\("pilot", onDone\)\) return;/.test(comm));
   check("community: the web profile stays in the shell (no early native route)", !/showProfile\(\): void \{\s*if \(this\.nativeAccountRoute/.test(comm));
   check("community: in the shell the profile swaps sign out and delete for one native Account button", /const route = this\.nativeAccountRoute;\s*if \(route\) \{[\s\S]*?Account \(sign out, delete\)[\s\S]*?\} else \{[\s\S]*?this\.api\.logout\(\)/.test(profile) && /if \(!route\) danger\.appendChild\(/.test(profile) && /if \(!route\) body\.appendChild\(danger\)/.test(profile));
 }

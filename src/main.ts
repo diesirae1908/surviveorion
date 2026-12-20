@@ -4,7 +4,7 @@ import "./styles/pilot.css"; // pilot dossier (lobby v3 PILOT tab)
 import "./styles/lobby.css"; // lobby v3 + tab bar (ui.lobby)
 import "./styles/briefing.css"; // mission briefing (ui.lobby.briefing)
 import "./styles/orders.css"; // orders panel, result block, ladder, board chips (orders)
-import { Api, ApiError, type BoardMode, type DailyHistoryEntry, type PaywallSource, type PaywallStep, type SubmitResult } from "./api";
+import { Api, ApiError, scoreFailure, SUPERSEDED, type BoardMode, type DailyHistoryEntry, type PaywallSource, type PaywallStep, type SubmitResult, type UserInfo } from "./api";
 import { AudioSystem, PATROL_COMPLETE_TRACK, PATROL_COMPLETE_VOLUME } from "./audio";
 import { badgeInfo } from "./badges";
 import { CommunityUi } from "./community";
@@ -69,7 +69,7 @@ import * as deathFx from "./fx/deathFx";
 import * as orders from "./orders";
 import * as pace from "./pace";
 import * as briefing from "./lobby/briefing";
-import { Input, isTypingTarget } from "./input";
+import { Input, isControlTarget, isTypingTarget } from "./input";
 import { sanitizePinnedRow } from "./nickname";
 import { patrolDateStr } from "./patrolDate";
 import { clamp01, hashString, setRunSeed } from "./math";
@@ -196,7 +196,7 @@ import { calmForReview, reviewDecision, type ReviewReason } from "./reviewPrompt
 import { TiltControl } from "./tilt";
 import { Tutorial } from "./tutorial";
 import type { FxContext, World } from "./types";
-import { deriveGameOverRank, Ui, type CalendarCell, type MenuCommunity, type PatrolCalendarMonth } from "./ui";
+import { deriveGameOverRank, Ui, type CalendarCell, type GuestSaveForm, type MenuCommunity, type PatrolCalendarMonth } from "./ui";
 import type { DailyLobbyInfo } from "./ui";
 import { buildPilotDossier, pilotDossierModel, type PilotDossierCallbacks, type PilotDossierData } from "./lobby/pilotView";
 import { DAILY_HISTORY_MAX_SPAN_DAYS, patrolCalendarBoundsFor } from "./dailyHistory";
@@ -862,6 +862,8 @@ let runIsFirstFlight = false;
 let lastFirstFlightHint = "";
 /** Combined daily board (bots included), cached from the lobby fetch. */
 let cachedCombinedDaily: { callsign: string; score: number }[] | null = null;
+/** Patrol date of `cachedCombinedDaily`: a tab left open over midnight holds yesterday's board. */
+let cachedCombinedDate: string | null = null;
 /** Daily death inside the free-death window: the attempt was returned. */
 let runRefunded = false;
 /** Server-signed run token requested asynchronously on run launch (never blocks start). */
@@ -926,8 +928,8 @@ async function stopSessionRecording(keepBlob: boolean): Promise<Blob | null> {
   }
   return blob;
 }
-/** Share card for the daily run that just ended (rank fills in on submit). */
-let lastRunShare: {
+/** Share card data for a daily run. */
+interface RunShare {
   score: number;
   time: number;
   maxMultiplier: number;
@@ -940,7 +942,57 @@ let lastRunShare: {
   kills?: number;
   grazes?: number;
   causeLabel?: string;
-} | null = null;
+}
+/** Share card for the daily run that just ended (rank fills in on submit). */
+let lastRunShare: RunShare | null = null;
+
+/**
+ * The server refuses anything shorter (server/validate.mjs). Compared with the exact time
+ * sent: 180 ticks add up to just under three seconds, whatever the result rounds it to.
+ */
+const MIN_FILED_SECONDS = 3;
+
+/**
+ * Where a finished flight stands with the leaderboard.
+ * open: a guest's flight waiting for a name or a signed-in pilot's OK. claiming: its signup is
+ * out. sending: its score is out. retry: proven not stored, may be sent again. unsure: may or
+ * may not be stored, never sent again. The others are final.
+ */
+type SaveState =
+  | "none" | "open" | "claiming" | "sending" | "retry" | "saved" | "unsure" | "refused" | "closed" | "elsewhere";
+
+/** A finished flight, frozen at its result. Late replies act on this, never on the live world. */
+interface FinishedRun {
+  /** Exactly what is filed for it. */
+  run: Parameters<Api["submitScore"]>[0];
+  score: number;
+  /** Patrol date it launched on. */
+  day: string;
+  daily: boolean;
+  refunded: boolean;
+  archive: boolean;
+  share: RunShare | null;
+  view: Parameters<Ui["showGameOver"]>[0];
+  thresholds: import("./medals").MedalThresholds | undefined;
+  /** The one pilot it may be filed for: who flew it, or whom the guest chose. */
+  pilot: UserInfo | null;
+  /** Local day's owner when a signed-in pilot flew it (survives a callsign change). */
+  dayOwner: string | undefined;
+  save: SaveState;
+  saveError: string;
+  form: GuestSaveForm | null;
+  typedName: string;
+  provisional: string | null;
+}
+/** The flight whose result is up; null once the pilot launches or leaves. */
+let finishedRun: FinishedRun | null = null;
+/** Today's counted flights not confirmed on the board: a rank reply must not land on one of them. */
+const unfiledToday = new Set<FinishedRun>();
+/** The one guest signup in progress, kept across results. `wanted` turns false when the pilot leaves for Base. */
+let guestClaim: { name: string; wanted: boolean } | null = null;
+/** Patrol date and session at launch, for the flight in progress. */
+let runDay = "";
+let runPilot: { held: boolean; callsign: string | null } = { held: false, callsign: null };
 /** Game mode picked on the menu; retries reuse it (Daily is always Classic). */
 let pendingGameMode: GameMode = loadGameMode();
 let runGameMode: GameMode = "classic";
@@ -1389,7 +1441,14 @@ function dailyLobbyInfo(): DailyLobbyInfo {
   };
 }
 
+/** The result is gone: late replies may finish its save but no longer adopt a pilot or paint. */
+function leaveResult(): void {
+  finishedRun = null;
+  if (guestClaim) guestClaim.wanted = false;
+}
+
 function showMenu(): void {
+  leaveResult();
   if (PHONE_LANDING) {
     ui.showPhoneLanding();
     return;
@@ -1508,6 +1567,7 @@ function fillDailyBoard(): void {
     .dailyLeaderboardCombined(200)
     .then((d) => {
       cachedCombinedDaily = d.entries.map((e) => ({ callsign: e.callsign, score: e.best }));
+      cachedCombinedDate = d.date;
       const myCallsign = api.user?.callsign;
       const entries = d.entries.map((e, i) => ({
         rank: i + 1,
@@ -2075,6 +2135,9 @@ function toPaceRows(d: { entries: { callsign: string; best: number }[] }): pace.
 function startRun(): void {
   reviewCandidate = null; // a new run voids any held review ask
   pendingNativeAuth = null;
+  finishedRun = null; // a pending guest claim stays: the pilot asked for it and only flew on
+  runDay = currentPatrolDateStr();
+  runPilot = { held: api.hasSession, callsign: api.user?.callsign ?? null };
   audio.unlock();
   // boards are per platform: phone tilt, phone touch stick, or desktop keys
   runMode = input.tiltActive ? "tilt" : isTouchDevice() ? "touch" : "desktop";
@@ -2149,7 +2212,7 @@ function startRun(): void {
     archive: isArchiveRun(),
     preview: PREVIEW_ACTIVE || world.rules.preview || runIsUnranked,
     online: api.online,
-    fetchBoard: () => api.dailyLeaderboardCombined(100).then(toPaceRows),
+    fetchBoard: () => api.dailyLeaderboardCombined(100, true).then(toPaceRows),
     ...(paceTarget ? { target: paceTarget, firstFlight: runIsFirstFlight } : {}),
   });
   if (runTarget && runTarget.status === "live") fireChallengeEvent(runTarget.code, "flew");
@@ -2223,14 +2286,16 @@ function completeFirstFlight(): void {
   });
 }
 
-async function loadCombinedDailyBoard(): Promise<{ callsign: string; score: number }[]> {
-  if (cachedCombinedDaily) return cachedCombinedDaily;
+/** Today's combined board, or null when it cannot be read. A background read: see `Api.request`. */
+async function loadCombinedDailyBoard(): Promise<{ callsign: string; score: number }[] | null> {
+  if (cachedCombinedDaily && cachedCombinedDate === patrolDateStr()) return cachedCombinedDaily;
   try {
-    const d = await api.dailyLeaderboardCombined(200);
+    const d = await api.dailyLeaderboardCombined(200, true);
     cachedCombinedDaily = d.entries.map((e) => ({ callsign: e.callsign, score: e.best }));
+    cachedCombinedDate = d.date;
     return cachedCombinedDaily;
   } catch {
-    return [];
+    return null;
   }
 }
 
@@ -2292,6 +2357,7 @@ function resume(): void {
 }
 
 function quitToMenu(): void {
+  leaveResult();
   webArchiveDate = null;
   pendingUnranked = false;
   runIsUnranked = false;
@@ -2464,6 +2530,73 @@ async function emitNativePlayGameOver(medal: string | null): Promise<void> {
   });
 }
 
+/** The result's parts that follow the signed-in account, re-read when a sign-in repaints it. */
+function resultAccountView(): Pick<
+  FinishedRun["view"],
+  "attemptsLeft" | "canFlyUnranked" | "clipInbox" | "showGoldPatrolCta" | "showAnalyticsLink"
+> {
+  const gold = isGoldPatrol();
+  const cappedDaily = DAILY_ONLY && runIsDaily;
+  return {
+    // a preview run's retry never draws from the real budget
+    attemptsLeft:
+      cappedDaily && !PREVIEW_ACTIVE && !runIsUnranked && !unlimitedDailyRuns()
+        ? dailyAttemptsLeft(rankedDailyCap())
+        : undefined,
+    canFlyUnranked: unrankedDailyUnlocked(),
+    clipInbox: api.clipInbox,
+    showGoldPatrolCta: shouldShowGoldPatrolOnResult({
+      isGold: gold,
+      offerAvailable: IS_NATIVE_PLAY || goldOfferAvailable(),
+      cappedDaily,
+      isArchive: isArchiveRun(),
+      dailyAttemptsUsed: loadDailyAttempts().used,
+    }),
+    showAnalyticsLink: (IS_NATIVE_PLAY || isShellHost()) && gold,
+  };
+}
+
+/** Freeze the flight that just ended. The caller fills in its result view and share card. */
+function freezeRun(): FinishedRun {
+  return {
+    run: {
+      score: Math.floor(world.score),
+      timeSurvived: world.time,
+      kills: world.kills,
+      maxMultiplier: world.maxMultiplier,
+      mode: runMode,
+      gameMode: runGameMode,
+      platform: isTouchDevice() ? "touch" : "desktop",
+      daily: (runIsDaily && !runRefunded) || undefined,
+      dailyDate: runIsDaily ? (NATIVE_PATROL_DATE ?? webArchiveDate ?? undefined) : undefined,
+      ruleset: rulesetStamp(world.rules),
+      // Reporting only: which mutators this bundle flew (the admin day report
+      // counts old-bundle runs on an overlay day). Never read for scoring.
+      mutator: runIsDaily && getActiveMutators().length > 0 ? getActiveMutators().map((m) => m.id).join(",") : undefined,
+      odHot: world.overdrive.hotCount,
+      odFires: world.overdrive.fires,
+      orderStats: orders.runStats() ?? undefined,
+      runToken: activeRunToken ?? undefined,
+      runIndex: Math.max(0, loadRunCount() - 1),
+    },
+    score: Math.floor(world.score),
+    day: runDay,
+    daily: runIsDaily,
+    refunded: runRefunded,
+    archive: isArchiveRun(),
+    share: null,
+    view: undefined as never,
+    thresholds: undefined,
+    pilot: null,
+    dayOwner: undefined,
+    save: "none",
+    saveError: "",
+    form: null,
+    typedName: "",
+    provisional: null,
+  };
+}
+
 function showGameOverUi(): void {
   gameOverUiShown = true;
   if (runIsTraining) {
@@ -2481,6 +2614,8 @@ function showGameOverUi(): void {
     if (IS_NATIVE_PLAY && !runIsFirstFlight) void emitNativePlayGameOver(null);
     return;
   }
+  const finished = freezeRun();
+  finishedRun = finished;
   const cappedDaily = DAILY_ONLY && runIsDaily;
   const mutatorsToday = cappedDaily ? todaysMutators() : [];
   const runPatrolDate = currentPatrolDateStr();
@@ -2488,6 +2623,7 @@ function showGameOverUi(): void {
   // best-of-day entry, medal record, or daily board submission.
   let dailyMedal: { tier: import("./medals").MedalTier | null; hint: string | null } | undefined;
   let resultThresholds: import("./medals").MedalThresholds | undefined;
+  let runShare: RunShare | null = null;
   // best-of-day before this run lands, for the review prompt's "first medal / upgrade" test
   const dayBestBefore = cappedDaily && !PREVIEW_ACTIVE && !runIsUnranked ? dailyBestScoreToday() : 0;
   if (cappedDaily && !runRefunded && !runIsUnranked) {
@@ -2514,11 +2650,12 @@ function showGameOverUi(): void {
       };
       if (!medalTier) {
         void loadCombinedDailyBoard().then((board) => {
-          ui.setGameOverGoalLine(goalLine(scoreNow, thresholds, board, bestScoreToday));
+          if (finishedRun !== finished) return;
+          ui.setGameOverGoalLine(goalLine(scoreNow, thresholds, board ?? [], bestScoreToday));
         });
       }
     }
-    lastRunShare = {
+    runShare = lastRunShare = {
       score: Math.floor(world.score),
       time: world.time,
       maxMultiplier: world.maxMultiplier,
@@ -2544,9 +2681,7 @@ function showGameOverUi(): void {
     fireChallengeEvent(challengeTarget.code, challengeResult.outcome);
     refreshChallengeTarget();
   }
-  const gold = isGoldPatrol();
-  const cap = rankedDailyCap();
-  ui.showGameOver({
+  const view: FinishedRun["view"] = {
     challenge: challengeResult,
     resultV2: !!resultFlags?.resultV2,
     deathMoment: !!resultFlags?.deathMoment,
@@ -2572,36 +2707,24 @@ function showGameOverUi(): void {
     daily: runIsDaily,
     gameMode: runGameMode,
     touchDevice: isTouchDevice(),
-    // a preview run's retry never draws from the real budget
-    attemptsLeft:
-      cappedDaily && !PREVIEW_ACTIVE && !runIsUnranked && !unlimitedDailyRuns()
-        ? dailyAttemptsLeft(cap)
-        : undefined,
     showShare: cappedDaily && !runRefunded && !runIsUnranked,
     refunded: runRefunded,
     mutatorNames: mutatorsToday.length > 0 ? mutatorsToday.map((m) => m.name) : undefined,
     dailyMedal,
     preview: cappedDaily && PREVIEW_ACTIVE,
     unranked: runIsUnranked,
-    canFlyUnranked: unrankedDailyUnlocked(),
     fairnessGoldCopy: todayFairness()?.enforceForGold === true,
     closestCallLabel: closestCallLabel(world.closestCall),
     prevBest: prevBestScore,
     runCount: loadRunCount(),
     clipReady: lastClipBlob !== null || sessionRecording !== null,
     clipCapped: lastClipCapped,
-    clipInbox: api.clipInbox,
     patrolDate: archivePatrolDate() ?? undefined,
-    showGoldPatrolCta: shouldShowGoldPatrolOnResult({
-      isGold: gold,
-      offerAvailable: IS_NATIVE_PLAY || goldOfferAvailable(),
-      cappedDaily,
-      isArchive: isArchiveRun(),
-      dailyAttemptsUsed: loadDailyAttempts().used,
-    }),
-    showAnalyticsLink: (IS_NATIVE_PLAY || isShellHost()) && gold,
-  });
-  submitRun();
+    ...resultAccountView(),
+  };
+  Object.assign(finished, { view, share: runShare, thresholds: resultThresholds });
+  ui.showGameOver(view);
+  submitRun(finished);
   // shell: keep Swift's Keychain copy and the SwiftUI fallback's attempts in step after every run
   if (isShellHost()) exportNativeSession();
   if (!runIsUnranked) {
@@ -2632,136 +2755,309 @@ function maybeShowPatrolComplete(fromGameOver: boolean): void {
   });
 }
 
-/** Paint the rank line + badge celebration from a score-submit response. */
-function renderRankResult(r: SubmitResult): void {
+/** This flight's result is the one on display. */
+function resultShows(f: FinishedRun): boolean {
+  return finishedRun === f && state === "gameover";
+}
+
+function isCurrentPilot(pilot: UserInfo | null): boolean {
+  return !!pilot && api.signedIn && api.user?.callsign.toLowerCase() === pilot.callsign.toLowerCase();
+}
+
+/** A live patrol whose day ended: its board takes no more scores. */
+function patrolClosed(f: FinishedRun): boolean {
+  return f.run.daily === true && !f.archive && f.day !== patrolDateStr();
+}
+
+/**
+ * Put a confirmed rank on this device's record of the day, if that record is still this
+ * flight's day and this pilot's. Another tab may have signed the device in as someone else.
+ */
+function recordConfirmedRank(f: FinishedRun, rank: number): void {
+  if (f.day !== patrolDateStr() || !api.ownsDevice || !isCurrentPilot(f.pilot)) return;
+  const { best, owner } = loadDailyAttempts();
+  if (owner && owner !== f.pilot?.callsign.toLowerCase() && owner !== f.dayOwner) return;
+  const numbers = { time: f.run.timeSurvived, maxMultiplier: f.run.maxMultiplier, rank };
+  if (!best || best.score < f.score) {
+    recordDailyResult({ score: f.score, ...numbers });
+    return;
+  }
+  // the best may be a later flight the board does not have: this rank is not its rank
+  for (const other of unfiledToday) {
+    if (other !== f && other.score === best.score && other.run.timeSurvived === best.time) return;
+  }
+  // a score under the best refreshes its rank only, so the best keeps its own attempt number
+  recordDailyResult({ score: -1, ...numbers });
+}
+
+/** Record and paint a score-submit response for the flight it belongs to. */
+function renderRankResult(r: SubmitResult, f: FinishedRun): void {
+  unfiledToday.delete(f);
+  const closed = patrolClosed(f);
+  const shows = resultShows(f);
+  const current = isCurrentPilot(f.pilot);
   // daily-only site: the submit response carries the rank for the share card
-  if (DAILY_ONLY && runIsDaily && r.dailyRank) {
-    if (lastRunShare) lastRunShare.rank = r.dailyRank;
-    recordDailyResult({
-      score: Math.floor(world.score),
-      time: world.time,
-      maxMultiplier: world.maxMultiplier,
-      rank: r.dailyRank,
-    });
+  if (DAILY_ONLY && f.daily && r.dailyRank) {
+    // the share line reads "#N today", so a closed patrol leaves it out
+    if (f.share && !closed) f.share.rank = r.dailyRank;
+    recordConfirmedRank(f, r.dailyRank);
     // ui.challenge: the score is on the board, so a link can be minted now (cached for share).
     // The send-back button is held disabled until the mint settles (capped at 3 s, then the
     // plain share), so a tap cannot go out without the link. The share never awaits in its handler.
-    if (challengeAllowed()) {
-      const score = lastChallengeScore;
+    if (shows && current && !closed && challengeAllowed()) {
       const holdGuestShare =
         api.isGuest && clientFlagsSnapshot(PREVIEW_FLAGS).funnel?.guestChallengeMint === true;
       ui.holdChallengeBack();
       if (holdGuestShare) ui.setShareButtonsDisabled(true);
       const cap = new Promise<void>((res) => setTimeout(res, MINT_HOLD_MAX_MS));
       void Promise.race([prefetchChallengeMint(true), cap]).then(() => {
-        if (state !== "gameover") return;
+        if (!resultShows(f)) return;
         if (holdGuestShare) ui.setShareButtonsDisabled(false);
-        ui.replaceChallengeBack(challengeResultFor(score, false));
+        ui.replaceChallengeBack(challengeResultFor(f.score, false));
       });
     }
   }
+  if (!shows) return;
   ui.setGameOverRank(
     // deriveGameOverRank sanitizes opts.callsign internally (it's the
     // account's raw callsign, and `me` renders into a screenshot-prone
     // board row), so this call site doesn't need to do it itself.
     deriveGameOverRank(r, {
-      isDaily: runIsDaily,
-      callsign: api.user?.callsign ?? "You",
-      country: api.user?.country ?? "",
-      runScore: Math.floor(world.score),
-      archiveDate: archivePatrolDate(),
+      isDaily: f.daily,
+      callsign: f.pilot?.callsign ?? "You",
+      country: f.pilot?.country ?? "",
+      runScore: f.score,
+      // a day that is no longer today is named, so its rank cannot read as today's
+      archiveDate: f.archive || closed ? f.day : null,
     }),
   );
   const earned = (r.newBadges ?? [])
     .map((id) => badgeInfo(id))
     .filter((b): b is NonNullable<typeof b> => !!b);
   ui.showEarnedBadges(earned);
-  ui.setGameOverOrders(r.orders);
+  if (current) ui.setGameOverOrders(r.orders);
 }
 
 /** Push the finished run to the leaderboards and show the resulting ranks. */
-function submitRun(): void {
+function submitRun(f: FinishedRun): void {
   // preview runs are sandboxed from every board: no submission, period.
   // A switch preview (rules.preview) never submits in any mode.
   if (!shouldSubmit(world.rules)) return;
   if (runIsDaily && PREVIEW_ACTIVE) return;
-  if (!api.online) return;
-  const run = {
-    score: Math.floor(world.score),
-    timeSurvived: world.time,
-    kills: world.kills,
-    maxMultiplier: world.maxMultiplier,
-    mode: runMode,
-    gameMode: runGameMode,
-    platform: isTouchDevice() ? "touch" : "desktop",
-    daily: (runIsDaily && !runRefunded) || undefined,
-    dailyDate: runIsDaily ? (NATIVE_PATROL_DATE ?? webArchiveDate ?? undefined) : undefined,
-    ruleset: rulesetStamp(world.rules),
-    // Reporting only: which mutators this bundle flew (the admin day report
-    // counts old-bundle runs on an overlay day). Never read for scoring.
-    mutator: runIsDaily && getActiveMutators().length > 0 ? getActiveMutators().map((m) => m.id).join(",") : undefined,
-    odHot: world.overdrive.hotCount,
-    odFires: world.overdrive.fires,
-    orderStats: orders.runStats() ?? undefined,
-    runToken: activeRunToken ?? undefined,
-  };
   if (runIsUnranked) {
     // Unranked practice replay: telemetry-only /api/runs (never submits to /api/scores).
-    void api.logRun({ ...run, daily: true, ranked: false }).catch(() => {});
+    if (api.online) void api.logRun({ ...f.run, daily: true, ranked: false }).catch(() => {});
     return;
   }
-  if (!api.signedIn) {
-    void api.logRun(run).catch(() => {}); // analytics only, fire-and-forget
-    const guestHandlers = {
-      onSave: async (name: string) => {
-        // skip signup on a retry where the account was created but the score
-        // submit failed — the session is already live
-        let reusedName = false;
-        if (!api.signedIn) {
-          try {
-            reusedName = await api.guestSignup(name, guessCountry());
-          } catch (e) {
-            // 409 = the name is locked to a registered pilot or another
-            // device's guest — the server's message says which
-            if (e instanceof ApiError && e.status === 409) throw new Error(e.message);
-            throw e;
-          }
-        }
-        // shell: the guest session now exists, hand it to the Keychain before anything else can fail
-        if (isShellHost()) shellSignedOutPosted = false;
-        if (isShellHost()) exportNativeSession();
-        renderRankResult(await api.submitScore(run));
-        // the name matched this device's existing guest pilot: scores merge
-        if (reusedName) ui.appendGameOverRankNote(`Welcome back, “${name.trim()}”: this run counts for your existing pilot.`);
-      },
-      onSignIn: () => community.showAuth(showGameOverUi),
-      provisionalRankLine: null as string | null,
-    };
-    if (runIsDaily && !runRefunded) {
-      void loadCombinedDailyBoard()
-        .then((board) => {
-          guestHandlers.provisionalRankLine = guestRankLine({
-            score: Math.floor(world.score),
-            board,
-            signedIn: false,
-            refunded: false,
-          });
-          ui.showGameOverGuestPrompt(guestHandlers);
-        })
-        .catch(() => ui.showGameOverGuestPrompt(guestHandlers));
-    } else {
-      ui.showGameOverGuestPrompt(guestHandlers);
+  if (f.run.daily && !f.archive) {
+    for (const other of unfiledToday) if (other.day !== f.day) unfiledToday.delete(other);
+    unfiledToday.add(f);
+  }
+  // Flown signed in and still that pilot: file it right away. A launch can precede the boot
+  // /api/me, so a held session with no name yet counts as signed in.
+  if (api.signedIn && runPilot.held && (!runPilot.callsign || isCurrentPilot({ callsign: runPilot.callsign, country: "" }))) {
+    f.pilot = { ...api.user! };
+    f.dayOwner = loadDailyAttempts().owner;
+    if (api.online) fileSignedInRun(f);
+    return;
+  }
+  // A guest's flight. A failed background read must not hide the form, so `online` only gates the log.
+  if (api.online) void api.logRun(f.run).catch(() => {}); // analytics only, fire-and-forget
+  if (f.run.timeSurvived < MIN_FILED_SECONDS) {
+    ui.clearGameOverRankSlot(); // the server refuses it whoever asks: no name to give
+    return;
+  }
+  // filed on the patrol it was flown on, however long the name takes
+  if (f.run.daily) f.run.dailyDate = f.day;
+  f.save = patrolClosed(f) ? "closed" : "open";
+  if (f.daily && !f.refunded) {
+    if (cachedCombinedDaily && cachedCombinedDate === f.day) f.provisional = provisionalLine(f, cachedCombinedDaily);
+    else void loadCombinedDailyBoard().then((board) => showProvisionalRank(f, board));
+  }
+  paintSave(f);
+}
+
+/** Automatic filing for a flight flown signed in. Any failure offers Retry. */
+function fileSignedInRun(f: FinishedRun): void {
+  if (f.save === "sending" || f.save === "saved") return;
+  if (!isCurrentPilot(f.pilot)) {
+    f.save = "elsewhere";
+    paintSave(f);
+    return;
+  }
+  f.save = "sending";
+  // retry bypasses the api.online gate: a transient failure marks us offline
+  api.submitScore(f.run).then(
+    (r) => {
+      f.save = "saved";
+      renderRankResult(r, f);
+    },
+    () => {
+      f.save = "retry";
+      if (resultShows(f)) ui.showGameOverSubmitError(() => fileSignedInRun(f));
+    },
+  );
+}
+
+function provisionalLine(f: FinishedRun, board: { callsign: string; score: number }[]): string | null {
+  return guestRankLine({ score: f.score, board, signedIn: false, refunded: false });
+}
+
+/** A late board only adds the projected place, for the same flight, patrol and still no pilot. */
+function showProvisionalRank(f: FinishedRun, board: { callsign: string; score: number }[] | null): void {
+  if (!board || cachedCombinedDate !== f.day || f.day !== patrolDateStr()) return;
+  if (!resultShows(f) || api.signedIn || f.pilot) return;
+  f.provisional = provisionalLine(f, board);
+  if (f.provisional && f.form?.live) f.form.setProvisional(f.provisional);
+}
+
+/** Draw where a guest-flown result stands. A live form is updated in place, never rebuilt. */
+function paintSave(f: FinishedRun, error = ""): void {
+  if (!resultShows(f)) return;
+  switch (f.save) {
+    case "open": {
+      if (api.signedIn && !guestClaim) {
+        const pilot = { ...api.user! };
+        ui.showGameOverPilotSave(pilot.callsign, () => {
+          if (f.save !== "open") return;
+          if (!isCurrentPilot(pilot)) return paintSave(f); // someone else since: ask again
+          f.pilot = pilot;
+          void fileGuestRun(f);
+        });
+        return;
+      }
+      if (!f.form?.live) {
+        f.form = ui.showGameOverGuestPrompt({
+          onSave: (name) => void saveAsGuest(f, name),
+          onSignIn: (typed) => {
+            f.typedName = typed;
+            community.showAuth(() => signedInFromResult(f), {
+              onBack: () => (resultShows(f) ? reopenResult(f) : showMenu()),
+              onLate: () => {
+                if (finishedRun) paintSave(finishedRun);
+              },
+            });
+          },
+          provisionalRankLine: f.provisional,
+          name: f.typedName,
+        });
+      }
+      if (guestClaim) f.form?.hold(guestClaim.name);
+      else f.form?.release(error);
+      return;
     }
-    return;
+    case "retry":
+      ui.showGameOverSaveProblem(f.saveError, () => void fileGuestRun(f));
+      return;
+    case "closed":
+      ui.showGameOverPatrolClosed(f.day);
+      return;
+    case "unsure":
+      ui.showGameOverSaveProblem("We couldn't confirm this score was saved.");
+      return;
+    case "elsewhere":
+      ui.showGameOverSaveProblem("Score not saved. The signed-in pilot changed.");
+      return;
+    case "refused":
+      ui.showGameOverSaveProblem(f.saveError);
+      return;
   }
-  // retry bypasses the api.online gate — a transient failure marks us offline
-  const trySubmit = (): void => {
-    api
-      .submitScore(run)
-      .then(renderRankResult)
-      .catch(() => ui.showGameOverSubmitError(trySubmit));
-  };
-  trySubmit();
+}
+
+/** Put an unsaved result back after its sign-in screen. Paints only: nothing is recorded or logged again. */
+function reopenResult(f: FinishedRun): void {
+  const view = { ...f.view, ...resultAccountView(), deathMoment: false };
+  if (view.challenge) view.challenge = challengeResultFor(f.score, !api.signedIn);
+  if (view.dailyMedal && f.thresholds && f.day === patrolDateStr()) {
+    // best-of-day medal: the pilot who signed in may already hold a better one
+    const best = Math.max(f.score, dailyBestScoreToday());
+    view.dailyMedal = {
+      tier: medalForScore(best, f.thresholds),
+      hint: goalLine(f.score, f.thresholds, cachedCombinedDaily ?? [], best),
+    };
+    if (f.share) f.share.medal = view.dailyMedal.tier;
+  }
+  ui.showGameOver(view);
+  paintSave(f);
+}
+
+/** Signed in without leaving the sign-in this result opened: that is the choice to save, once. */
+function signedInFromResult(f: FinishedRun): void {
+  if (!resultShows(f)) return;
+  reopenResult(f);
+  if (f.save !== "open" || guestClaim || !api.signedIn) return;
+  f.pilot = { ...api.user! };
+  void fileGuestRun(f);
+}
+
+/** Create (or reopen) the guest pilot, then file this flight for them. */
+async function saveAsGuest(f: FinishedRun, name: string): Promise<void> {
+  if (guestClaim || f.save !== "open") return;
+  if (api.signedIn) return paintSave(f); // a pilot signed in under the form: ask, do not assume
+  if (patrolClosed(f)) {
+    f.save = "closed"; // no account for a score its board will not take
+    return paintSave(f);
+  }
+  const claim = { name, wanted: true };
+  guestClaim = claim;
+  f.save = "claiming";
+  let existing = false;
+  let refusal = "";
+  try {
+    const r = await api.guestSignup(name, guessCountry(), () => claim.wanted);
+    f.pilot = r.pilot;
+    existing = r.existing;
+    // shell: the guest session now exists, hand it to the Keychain before anything else can fail
+    if (isShellHost()) shellSignedOutPosted = false;
+    if (isShellHost()) exportNativeSession();
+  } catch (e) {
+    f.save = "open";
+    // 409 = the name is locked to a registered pilot or another device's guest:
+    // the server's message says which
+    if (!(e instanceof ApiError)) refusal = "couldn't save, try again";
+    else if (e.code !== SUPERSEDED || !api.signedIn) refusal = e.message;
+  }
+  guestClaim = null;
+  // whichever guest result is up gets its form back, or the confirmed pilot to save as
+  if (finishedRun?.save === "open") paintSave(finishedRun, refusal);
+  if (!f.pilot) return;
+  await fileGuestRun(f);
+  // the name matched this device's existing guest pilot: scores merge
+  if (existing && (f.save as SaveState) === "saved" && resultShows(f)) {
+    ui.appendGameOverRankNote(`Welcome back, “${name}”: this run counts for your existing pilot.`);
+  }
+}
+
+/**
+ * File a guest-flown flight for its chosen pilot. One request at a time, only under that
+ * pilot's own session, and again only when the last one is proven not to have been stored.
+ */
+async function fileGuestRun(f: FinishedRun): Promise<void> {
+  if (f.save !== "open" && f.save !== "claiming" && f.save !== "retry") return;
+  if (!isCurrentPilot(f.pilot)) {
+    f.save = "elsewhere";
+    return paintSave(f);
+  }
+  f.save = "sending";
+  let r: SubmitResult;
+  try {
+    r = await api.fileScore(f.run);
+  } catch (e) {
+    const outcome = scoreFailure(e);
+    f.save = outcome;
+    if (outcome === "retry") {
+      f.saveError = e instanceof ApiError && e.status === 429
+        ? "Score not saved yet. Too many submissions, wait a minute and retry."
+        : "Score not saved. Couldn't reach the leaderboard.";
+    } else if (outcome === "refused" && e instanceof ApiError) {
+      // only Gold can file a past day: the patrol closed while the save was on its way
+      if (e.code === "PREMIUM_REQUIRED" && patrolClosed(f)) f.save = "closed";
+      f.saveError = `Score not saved. ${e.message.charAt(0).toUpperCase()}${e.message.slice(1)}`;
+    }
+    return paintSave(f);
+  }
+  f.save = "saved";
+  renderRankResult(r, f);
 }
 
 input.onPause = () => {
@@ -3330,7 +3626,10 @@ window.addEventListener("keydown", (e) => {
   } else if (state === "intro" && fx && fx.t * INTRO_SECONDS > INTRO_SKIP_AFTER) {
     endIntro();
   } else if (state === "gameover" && gameOverUiShown && (e.code === "Space" || e.code === "Enter")) {
-    if (ui.hasPatrolComplete()) return;
+    // a focused button or link is being pressed, the sign-in screen is up, or the rank slot
+    // took focus from the name form: none of those asks for another flight
+    if (isControlTarget(e.target) || (e.target instanceof HTMLElement && e.target.closest(".rank-line"))) return;
+    if (community.isOpen || ui.hasPatrolComplete()) return;
     doLaunch(true); // instant retry without reaching for the mouse
   } else {
     skipDeathCinematic();

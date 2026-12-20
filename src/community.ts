@@ -64,6 +64,15 @@ type Google = {
   };
 };
 
+/**
+ * A sign-in opened from an unsaved result. Back returns to that result, and a login that
+ * lands after its screen is gone reports `onLate` instead of navigating.
+ */
+export interface ResultSignIn {
+  onBack: () => void;
+  onLate: () => void;
+}
+
 export class CommunityUi {
   private boardMode: BoardMode = loadBoardMode();
   private boardGameMode: GameMode = loadBoardGameMode();
@@ -72,6 +81,10 @@ export class CommunityUi {
   private backAction: (() => void) | null = null;
   /** The screen element we last rendered (stale-check for popstate). */
   private currentScreen: HTMLElement | null = null;
+  /** A community screen is on display (page-wide launch keys must leave it alone). */
+  get isOpen(): boolean {
+    return !!this.currentScreen && this.root.contains(this.currentScreen);
+  }
   /** 1 while our sentinel history entry is pushed (system back support). */
   private navDepth = 0;
   /** Tab bar for the WINGMATES tab screen (null = ui.lobby.tabBar is off). Set by main.ts. */
@@ -283,9 +296,11 @@ export class CommunityUi {
 
   // --- auth ---
 
-  showAuth(onDone: () => void): void {
+  showAuth(onDone: () => void, result?: ResultSignIn): void {
     if (this.nativeAccountRoute?.("pilot", onDone)) return;
-    const { screen, body, error } = this.screen("PILOT LOGIN");
+    const { screen, body, error } = this.screen("PILOT LOGIN", result?.onBack ?? this.onBack);
+    const left = (): boolean => !!result && !this.root.contains(screen);
+    const finish = (): void => (left() ? result!.onLate() : onDone());
     body.appendChild(
       this.el("div", "field-hint center", "Enter the ranks. Your scores join the leaderboard."),
     );
@@ -300,7 +315,11 @@ export class CommunityUi {
     if (hasGoogle) {
       const gwrap = this.el("div", "google-wrap hero");
       body.appendChild(gwrap);
-      void this.mountGoogleButton(gwrap, error, onDone);
+      void this.mountGoogleButton(gwrap, error, (isNew) => {
+        // Google gives us no reliable location: confirm country for new pilots
+        if (isNew && !left()) this.showConfirmCountry(onDone, result?.onLate);
+        else finish();
+      });
       body.appendChild(this.el("div", "field-hint center", "One tap, takes 5 seconds"));
     }
 
@@ -361,7 +380,7 @@ export class CommunityUi {
             if (mode === "login") await this.api.login(callsign.value, password.value);
             else await this.api.register(callsign.value, password.value, country?.value ?? "");
             this.onAuthChange();
-            onDone();
+            finish();
           });
         }),
       );
@@ -434,7 +453,7 @@ export class CommunityUi {
   private async mountGoogleButton(
     wrap: HTMLElement,
     error: HTMLElement,
-    onDone: () => void,
+    onSignedIn: (isNew: boolean) => void,
   ): Promise<void> {
     const google = await this.loadGoogle();
     if (!google) {
@@ -448,9 +467,7 @@ export class CommunityUi {
         void this.guard(error, async () => {
           const isNew = await this.api.googleSignIn(resp.credential, guessCountry());
           this.onAuthChange();
-          // Google gives us no reliable location: confirm country for new pilots
-          if (isNew) this.showConfirmCountry(onDone);
-          else onDone();
+          onSignedIn(isNew);
         });
       },
     });
@@ -463,7 +480,7 @@ export class CommunityUi {
   }
 
   /** Post-signup step: confirm the guessed country (all-cases geo). */
-  showConfirmCountry(onDone: () => void): void {
+  showConfirmCountry(onDone: () => void, onLate?: () => void): void {
     const { screen, body, error } = this.screen("WHERE DO YOU FLY FROM?", null);
     body.appendChild(
       this.el("div", "field-hint", "Your country places you in its country leaderboard. You can change it anytime."),
@@ -475,7 +492,9 @@ export class CommunityUi {
         void this.guard(error, async () => {
           await this.api.updateProfile({ country: select.value });
           this.onAuthChange();
-          onDone();
+          // Skip may have moved on while this was saving
+          if (onLate && !this.root.contains(screen)) onLate();
+          else onDone();
         });
       }),
     );

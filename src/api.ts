@@ -205,6 +205,30 @@ const TOKEN_KEY = "orion.session";
  */
 const GUEST_SECRET_KEY = "orion.guestSecret";
 
+/** Codes this client puts on an ApiError itself; the server never sends them. */
+export const UNSENT = "CLIENT_UNSENT";
+export const UNREADABLE = "CLIENT_UNREADABLE";
+export const SUPERSEDED = "CLIENT_SUPERSEDED";
+
+/**
+ * What a failed score request proves.
+ * - retry: it was definitely not stored and may be sent again for the same pilot
+ *   (the per-minute limit, or a request that never left the device).
+ * - refused: the server read it and said no, sending it again cannot help.
+ * - unsure: it may have been stored (no reply, cut reply, 5xx, spent run token).
+ */
+export function scoreFailure(e: unknown): "retry" | "refused" | "unsure" {
+  if (!(e instanceof ApiError)) return "unsure";
+  if (e.code === UNSENT) return "retry";
+  if (e.status < 400 || e.status >= 500 || e.status === 408) return "unsure";
+  // request() builds this text when the body carried no reason, so a proxy may have answered
+  if (e.message === `request failed (${e.status})`) return "unsure";
+  // the Daily cap is also a 429: only this exact reason is temporary
+  if (e.status === 429 && e.message === "too many submissions") return "retry";
+  if (e.message === "run token already used") return "unsure";
+  return "refused";
+}
+
 export class Api {
   private token: string | null = localStorage.getItem(TOKEN_KEY);
   user: UserInfo | null = null;
@@ -242,12 +266,26 @@ export class Api {
     return !!this.token && !!this.user;
   }
 
+  /** A session is held, even while /api/me has not named its pilot yet. */
+  get hasSession(): boolean {
+    return !!this.token;
+  }
+
+  /** False once another tab signed this device in as someone else (or out). */
+  get ownsDevice(): boolean {
+    return localStorage.getItem(TOKEN_KEY) === this.token;
+  }
+
+  /** Accounts deleted from this page, so a late guest reply never brings one's key back. */
+  private deletions = 0;
+
   /** Gold Patrol IAP or admin/CREW: Daily launch stays open after the free cap. */
   get goldPatrolUnlimited(): boolean {
     return this.premiumActive || this.tier === "premium" || this.tier === "admin";
   }
 
-  private async request<T>(method: string, path: string, body?: unknown): Promise<T> {
+  /** `optional`: a background read. Its failure must not mark the server offline, which gates score filing. */
+  private async request<T>(method: string, path: string, body?: unknown, optional = false): Promise<T> {
     const headers: Record<string, string> = {};
     if (body !== undefined) headers["Content-Type"] = "application/json";
     if (this.token) headers.Authorization = `Bearer ${this.token}`;
@@ -261,7 +299,7 @@ export class Api {
       });
       this.online = true;
     } catch {
-      this.online = false;
+      if (!optional) this.online = false;
       throw new ApiError("can't reach the community server", 0);
     }
 
@@ -315,7 +353,8 @@ export class Api {
     if (me.dailyToday && typeof me.dailyToday.date === "string") {
       this.dailyToday = me.dailyToday;
       try {
-        syncDailyAttemptsFromServer(me.dailyToday, this.user?.callsign);
+        // the local day belongs to whoever this device is signed in as now
+        if (this.ownsDevice) syncDailyAttemptsFromServer(me.dailyToday, this.user?.callsign);
       } catch {
         // private mode / storage unavailable
       }
@@ -438,27 +477,62 @@ export class Api {
   /**
    * Game-over quick save: a callsign creates a real passwordless account,
    * device-locked via a secret the server hands out (kept in localStorage,
-   * reclaiming the name later requires it). Returns true when the name
+   * reclaiming the name later requires it). `existing` is true when the name
    * already existed as this device's guest pilot (scores merge into it).
    * A name owned by another device rejects with a 409.
+   *
+   * Nothing is stored until the reply is checked: a cut reply rejects as
+   * UNREADABLE, and one that lands after the session changed (here or in
+   * another tab) or after `stillWanted` turned false rejects as SUPERSEDED.
    */
-  async guestSignup(callsign: string, country: string): Promise<boolean> {
-    const r = await this.request<{
-      token: string;
-      user: UserInfo;
+  async guestSignup(
+    callsign: string,
+    country: string,
+    stillWanted: () => boolean = () => true,
+  ): Promise<{ existing: boolean; pilot: UserInfo }> {
+    const token = this.token;
+    const deviceToken = localStorage.getItem(TOKEN_KEY);
+    const deviceKey = localStorage.getItem(GUEST_SECRET_KEY);
+    const deletions = this.deletions;
+    const reply = await this.request<{
+      token?: unknown;
+      user?: { callsign?: unknown; country?: unknown } | null;
       existing?: boolean;
-      guestSecret?: string;
+      guestSecret?: unknown;
     }>("POST", "/api/auth/guest", {
       callsign,
       country,
-      guestSecret: localStorage.getItem(GUEST_SECRET_KEY) ?? undefined,
+      guestSecret: deviceKey ?? undefined,
     });
-    this.setSession(r.token, r.user);
-    if (r.guestSecret) localStorage.setItem(GUEST_SECRET_KEY, r.guestSecret);
+    const r = reply ?? {};
+    const existing = r.existing === true;
+    const key = typeof r.guestSecret === "string" && r.guestSecret ? r.guestSecret : null;
+    const name = r.user?.callsign;
+    // a returning guest keeps the key it already has; a new one is unrecoverable without its key
+    if (typeof r.token !== "string" || !r.token || typeof name !== "string" || !name.trim() || (!existing && !key)) {
+      throw new ApiError("couldn't save, try again", 0, UNREADABLE);
+    }
+    const keyNow = localStorage.getItem(GUEST_SECRET_KEY);
+    if (
+      this.token !== token ||
+      localStorage.getItem(TOKEN_KEY) !== deviceToken ||
+      keyNow !== deviceKey ||
+      !stillWanted()
+    ) {
+      // keep the only key to a name this request just created, never over another key
+      // and never after an account was deleted here
+      if (key && !existing && deviceKey === null && keyNow === null && this.deletions === deletions) {
+        localStorage.setItem(GUEST_SECRET_KEY, key);
+      }
+      throw new ApiError("couldn't save, try again", 0, SUPERSEDED);
+    }
+    const pilot: UserInfo = { callsign: name, country: typeof r.user?.country === "string" ? r.user.country : "" };
+    this.setSession(r.token, pilot);
+    if (key) localStorage.setItem(GUEST_SECRET_KEY, key);
     this.hasPassword = false;
     this.isGuest = true;
     await this.refreshClipInbox();
-    return !!r.existing;
+    return { existing, pilot };
   }
 
   async googleSignIn(idToken: string, country: string): Promise<boolean> {
@@ -507,6 +581,7 @@ export class Api {
    */
   async deleteAccount(): Promise<void> {
     await this.request("DELETE", "/api/me");
+    this.deletions += 1;
     this.clearLocalSession();
     localStorage.removeItem(GUEST_SECRET_KEY);
   }
@@ -567,6 +642,7 @@ export class Api {
       this.setMeOrders(null);
       return;
     }
+    const token = this.token;
     try {
       const me = await this.request<{
         clipInbox?: boolean;
@@ -576,9 +652,10 @@ export class Api {
         stripeCustomer?: boolean;
         stripeBilling?: boolean;
       }>("GET", "/api/me");
+      if (this.token !== token) return; // another pilot signed in meanwhile: not their profile
       this.applyMeFields(me);
     } catch {
-      this.clipInbox = false;
+      if (this.token === token) this.clipInbox = false;
     }
   }
 
@@ -702,17 +779,33 @@ export class Api {
     orderStats?: { grazes: number };
     /** Server-signed run token requested asynchronously on run launch. */
     runToken?: string;
+    /** 0-based index of this run, frozen at its result (a later flight moves the live count). */
+    runIndex?: number;
   }): Promise<SubmitResult> {
+    const token = this.token;
     return this.request<SubmitResult>("POST", "/api/scores", {
       ...run,
       fairnessAware: true,
       deviceId: loadDeviceId(),
       // 0-based index of the run just finished. onGameOver bumps the count first.
-      runIndex: Math.max(0, loadRunCount() - 1),
+      runIndex: run.runIndex ?? Math.max(0, loadRunCount() - 1),
     }).then((r) => {
-      this.applyOrdersResult(r.orders, run.dailyDate);
+      if (this.token === token) this.applyOrdersResult(r.orders, run.dailyDate);
       return r;
     });
+  }
+
+  /**
+   * submitScore for a flight a guest chose to save. Tells a request that never left
+   * the device (UNSENT) from a lost one, and never passes off a cut reply as saved.
+   */
+  async fileScore(run: Parameters<Api["submitScore"]>[0]): Promise<SubmitResult> {
+    if (navigator.onLine === false) throw new ApiError("can't reach the community server", 0, UNSENT);
+    const r = await this.submitScore(run);
+    if (!Array.isArray(r.newBadges) || (typeof r.best !== "number" && r.ranked !== false)) {
+      throw new ApiError("unreadable reply", 0, UNREADABLE);
+    }
+    return r;
   }
 
   /** Anonymous run telemetry (analytics only — signed-in runs go via submitScore). */
@@ -771,8 +864,8 @@ export class Api {
    * Combined daily board: every device merged into one ranking (the
    * daily-only lobby's inline leaderboard).
    */
-  dailyLeaderboardCombined(limit = 50): Promise<DailyCombinedResponse> {
-    return this.request("GET", `/api/leaderboard/daily?mode=all&limit=${limit}`);
+  dailyLeaderboardCombined(limit = 50, optional = false): Promise<DailyCombinedResponse> {
+    return this.request("GET", `/api/leaderboard/daily?mode=all&limit=${limit}`, undefined, optional);
   }
 
   createArena(name: string): Promise<{ arena: ArenaInfo }> {
