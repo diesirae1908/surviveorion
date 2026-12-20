@@ -3512,6 +3512,48 @@ async function flightOwners(): Promise<void> {
       assert.deepEqual(await t.lobby(), [t.first.name, 0, 420, [t.first.name, 420]]);
     });
 
+    for (const theirs of [500, 350, 420]) {
+      await test(`budget, ${tag}: a guest's flight after another pilot's ${theirs}, refused for the pilot who signs in, gives back that pilot's own best`, async () => {
+        const t = await budget(v2, [260, 350, 420], true);
+        const exports: any[] = [];
+        let done = noop;
+        Object.assign(t.env, {
+          clientFlagsSnapshot: () => ({ result: { resultV2: v2 }, funnel: null }),
+          isShellHost: () => true, exportNativeSession: () => exports.push(record()), community: { showAuth: (f: () => void) => (done = f) },
+        });
+        await adopt(t.api, t.next.token);
+        t.press();
+        await t.finish(theirs);
+        await serve();
+        assert.deepEqual(today(), [t.next.name.toLowerCase(), 2, theirs]);
+        t.call.quitToMenu();
+        await adopt(t.api, null);
+        t.press();
+        await t.finish(600);
+        assert.ok(input(), "signed out: a guest's result on the other pilot's day");
+        assert.deepEqual(today(), [t.next.name.toLowerCase(), 3, 600]);
+        await tap("Already a pilot? Sign in");
+        await adopt(t.api, t.first.token, score);
+        t.mine(3, 420);
+        const { best } = record();
+        assert.equal(best.attempt, 3);
+        done();
+        await serve(score);
+        t.mine(3, 600); // claimed until the server answers
+        exports.length = 0;
+        await serve(profile);
+        assert.ok(t.env.activeFlight.capped);
+        t.mine(3, 420);
+        assert.deepEqual(record().best, best, "before any fresh profile");
+        assert.deepEqual(exports.at(-1), record(), "the app gets the same day");
+        await serve();
+        t.mine(3, 420);
+        assert.deepEqual(record().best, best, "and after it");
+        assert.deepEqual(await t.lobby(), [t.first.name, 0, 420, [t.first.name, 420]]);
+        assert.deepEqual([filedScores(t), runs(t.next.name).map(([points]) => points)], [[260, 350, 420], [300, theirs]]);
+      });
+    }
+
     await test(`budget, ${tag}: an answer that is not the cap leaves the day as it was`, async () => {
       for (const how of ["429", "500", "offline"]) {
         const t = await withRecords([260]);

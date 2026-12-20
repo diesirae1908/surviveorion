@@ -4,6 +4,25 @@ Newest first. Every substantive change gets a dated entry here (what changed,
 why, commit hash, follow-ups), committed together with the work. See
 `AGENTS.md` -> "Recording your work".
 
+## 2026-12-20 PT | A refused guest flight gives the pilot who signed in their own best back, not the previous pilot's
+
+Found and reproduced by Sam, also on d52dd85: a pilot's 500 is the device's best when they sign out, and a guest flies 600. From the result the guest signs in as another pilot with 260, 350 and 420 filed. The server refuses the 600 for the cap, and the other pilot's 500 came back as this pilot's best, still there after a profile refresh. A 350 reached the app's copy until the refresh; an equal 420 came back under the wrong attempt number. The server's rows were right. Simulated; nothing says how often it happens.
+
+Cause: what a flight found as the day's best is noted once, when its result first opens. That was the previous pilot's day, and the redraw after the sign-in kept it.
+
+- When the result is drawn again on a day in another pilot's name, the best is noted again from that day, before the flight is added. Same account rule as everywhere (`sameDailyOwner`).
+- Unchanged: a redraw for the same pilot, a day without a name and how a guest's day is adopted.
+
+No server, app, storage, request, launch rule, switch, scoring or copy change. `scores.safeRetry` stays off.
+
+Checks: one new case in `test:result-board`, both layouts, with a higher, a lower and an equal previous best: all fail on the old code. Expectations that changed: none.
+
+Known limits:
+- Simulated connection and screens. Not tried in a browser or on a phone.
+- As before, on a day without a name: a guest's first flight refused after the sign-in leaves no best until the next profile refresh, and a guest's earlier unsaved best stays as the pilot's on the device.
+
+Local QA only. Find this commit with `git log -1 --format=%h --grep="Give the pilot who signed in their own best back"`.
+
 ## 2026-12-20 PT | A confirmed best that comes back after a refused flight keeps its own attempt number
 
 Independent review, reproduced by Sam: a pilot with 260 and 420 filed has a 500 accepted as attempt three, but its reply lands while a local 600 is the day's best. The server then refuses the 600 for the cap. The 500 came back, on the device and in the app's copy, as attempt two. Simulated; nothing says how often it happens.

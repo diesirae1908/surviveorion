@@ -1180,7 +1180,7 @@ let activeFlight: {
   unsure?: boolean;
   /** Nothing may be sent again. */
   closed?: boolean;
-  /** The day's best when its result first opened, and this run's own. */
+  /** The day's best when its result first opened on its pilot's day, and this run's own. */
   dayBest?: Landing<DailyBestResult | null>;
   /** The device's records when it ended, and this run's own. Unset when it can't set any. */
   records?: RecordLanding;
@@ -3097,7 +3097,9 @@ function showGameOverUi(): void {
     if (countsToday) {
       // remember the run for the share card (rank arrives with the submit)
       const result = { score: Math.floor(world.score), time: world.time, maxMultiplier: world.maxMultiplier, rank: null };
-      flight.dayBest ??= { before: day.best, own: { ...result, attempt: runAttempt } };
+      // drawn again after a guest signed in, the day can be another pilot's: theirs is then the best to give back
+      const handedOver = !!flight.day?.owner && !!day.owner && !sameDailyOwner(flight.day, day);
+      if (!flight.dayBest || handedOver) flight.dayBest = { before: day.best, own: { ...result, attempt: runAttempt } };
       if (ownDay) {
         recordDailyResult(result, runPatrolDate);
         day = loadDailyDay(runPatrolDate);
