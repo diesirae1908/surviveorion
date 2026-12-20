@@ -4,6 +4,16 @@ Newest first. Every substantive change gets a dated entry here (what changed,
 why, commit hash, follow-ups), committed together with the work. See
 `AGENTS.md` -> "Recording your work".
 
+## 2026-12-19 PT: A guest's launches move whole to the pilot they are saved as
+
+- Why: on a device where another pilot flew today and signed out, a guest who saved as someone new got the right count but the other pilot's attempt number ("attempt 3/3" for a first flight) in the stored best, both shares and the app's copy. With a second flight launched while the signup was out, an early death there was not handed back, so ranked play locked after two filings.
+- Cause: the new pilot's profile makes the day theirs before the first score is sent, when the guest's launches have no sign-in yet. The send then bound them to the new pilot and the count included them, but each still named the old owner, so the refund check refused it. The number a launch took on the old owner's day was also kept for good, by the launch and by the result's share.
+- What (`src/save.ts`): one step, `adoptSpends`, charges a pilot's day with the launches of their sign-in it does not count yet, in launch order, after what the day already holds. It runs when a day is claimed, and when a score leaves on a device that is still this page's with the day already under that pilot's name. Only a launch that cannot be on the board yet adds to the count. A launch from another owner's day is renumbered and marked as moved. A day nobody owned, and a pilot coming back to their own day, keep their quits and numbers.
+- What (`src/main.ts`): a moved flight's share takes its new number instead of the larger of the two, also when a profile lands under the result. If the first send fails, the result and the app get the corrected day without waiting for a reply.
+- Tests: three new "day:" cases in `scripts/test-guest-save.ts`, in both layouts. No earlier expectation changed. Not checked in a browser or on a device. Full `npm test` not run here.
+- Limits: memory only, as before. After a reload an earlier launch is only part of the stored count. A guest flight from before the one that is saved does not move to the new pilot. Switching to another pilot and back starts the day over from the server's count, so a quit can be missing there. Until a guest picks a pilot, the result still counts on the day of the pilot who signed out.
+- No new copy, stored shape unchanged. Commit: `git log --grep "launches move whole"`.
+
 ## 2026-12-19 PT: Attempts, refusals and bests stay with the flight's own pilot
 
 - Why: review of the attempt correction found five gaps. A signed-in score refused for good (a two second flight, a rejected session) kept a Retry that could not work and blocked the next key. A tab left open under one pilot could charge, refund or record on the day of the pilot who had since signed in on the device. An attempt number could be refreshed from another pilot's flight. A flight sent third before reset but filed first after it was shared as attempt 3. A best known only from the server was shared with time 0:00 and x1.0.

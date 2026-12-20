@@ -1466,6 +1466,106 @@ const cases: Record<string, Case> = {
     await g.crash(2000);
     check("a signup in flight keeps both attempts and the better score", g.day.owner === "novatest" && g.day.used === 2 && g.day.best.score === 2000 && g.day.best.attempt === 2, g.day);
   },
+  async "day: a guest's launches move to the pilot they are saved as"(s, open) {
+    current(s);
+    // the first save binds both flights; the new pilot's day can be claimed before, with or after that
+    for (const [i, claim] of ["with the signup", "during its profile", "by the score reply"].entries()) {
+      for (const [end, time] of [["free", 10], ["quit", 0], ["flown", 42]] as const) {
+        const tag = `${claim}, ${end}`;
+        const name = `Nova${end}${i}`; // a name belongs to the page that made it
+        s.filed = [];
+        const p = await handedOver(s, open, 1);
+        await p.fly(600);
+        const gate = s.hold(claim === "during its profile" ? "/api/me" : "/api/auth/guest");
+        if (claim === "by the score reply") s.on("/api/me", noProfile);
+        await p.saveAs(name);
+        await p.launch();
+        await gate();
+        check(`${tag}: both flights are the new pilot's`, p.day.owner === name.toLowerCase() && p.day.used === 2, p.day);
+        if (end === "quit") await p.quit();
+        else await p.crash(500, time);
+        const used = end === "free" ? 1 : 2;
+        check(`${tag}: used ${used}`, p.day.used === used && p.left === 3 - used, [p.day, p.left]);
+        check(`${tag}: the filed best is the first`, p.day.best.score === 600 && p.day.best.attempt === 1, p.day.best);
+        if (end === "flown") check(`${tag}: the second shares as the second`, (await p.share()).includes("attempt 2/3"));
+      }
+    }
+    // the second result is up before the first has a pilot: its number was the old day's
+    s.filed = [];
+    const up = await handedOver(s, open, 1);
+    await up.fly(600);
+    const signup = s.hold("/api/auth/guest");
+    await up.saveAs("NovaUp");
+    await up.fly(900);
+    await signup();
+    check("second result up: renumbered in place", (await up.share()).includes("attempt 2/3") && up.day.used === 2 && up.left === 1, [up.day, up.left]);
+
+    // an older server's reply says nothing of the day
+    s.filed = [];
+    const old = await handedOver(s, open, 1);
+    await old.fly(600);
+    const named = s.hold("/api/auth/guest");
+    await old.saveAs("NovaOld");
+    s.on("/api/scores", () => ({ body: { best: 600, dailyRank: 7, worldRank: null, countryRank: null, newBadges: [] } }));
+    await old.launch();
+    await named();
+    check("older server: first of two", old.day.used === 2 && old.day.best?.attempt === 1 && old.day.best.score === 600, old.day);
+  },
+  async "day: a moved launch is charged once, after what its pilot's day holds"(s, open) {
+    current(s);
+    // the pilot quit once in another tab, which the server never heard of
+    const p = await handedOver(s, open, 2);
+    await p.fly(600);
+    p.page.storage.setItem("orion.dailyAttempts", JSON.stringify({ date: DAY, used: 1, best: null, owner: "vegaqa" }));
+    await p.login("VegaQA", "password2");
+    check("their own quit stays, and comes first", p.day.used === 2 && p.day.best.attempt === 2 && (await p.share()).includes("attempt 2/3"), p.day);
+
+    // a send that fails, then Retry
+    s.filed = [];
+    const r = await handedOver(s, open, 2);
+    await r.fly(600);
+    s.on("/api/scores", () => ({ status: 429, body: { error: "too many submissions" } }));
+    await r.saveAs("NovaTest");
+    check("busy: charged to the new pilot, as their first", !!r.retry && r.day.owner === "novatest" && r.day.used === 1 && (await r.share()).includes("attempt 1/3"), r.day);
+    r.page.now += 61_000;
+    r.retry!.click();
+    await settle();
+    check("Retry: still once", r.day.used === 1 && r.left === 2 && r.day.best.attempt === 1 && s.filed.filter((f) => f.pilot === "NovaTest").length === 1, r.day);
+
+    // another tab takes the device before the reply: their day is theirs, the share has its own number
+    s.filed = [];
+    const t = await handedOver(s, open, 2);
+    await t.fly(600);
+    s.on("/api/me", noProfile);
+    const score = s.hold("/api/scores");
+    await t.saveAs("BoltQA");
+    const theirs = signInElsewhere(t, s, 77);
+    await score();
+    check("device lost: their day is untouched", same(t.day, theirs), t.day);
+    check("device lost: shared by the server's number", (await t.share()).includes("attempt 1/3"));
+  },
+  async "day: a profile that lands under the result renumbers its flight"(s, open) {
+    current(s);
+    s.shell = true;
+    for (const [prior, nth] of [[0, 1], [1, 2]] as const) {
+      s.filed = [];
+      const p = await app(s, open);
+      await p.fly(100);
+      await p.fly(200);
+      p.base();
+      await p.page.run(300);
+      if (prior) s.prior("VegaQA", 10);
+      const profile = s.hold("/api/me");
+      p.page.storage.setItem("orion.session", s.session("VegaQA"));
+      await p.tell("orion-native-session", { signedIn: true });
+      await p.fly(600);
+      await profile();
+      check(`${prior} prior: the day and its best`, p.day.owner === "vegaqa" && p.day.used === nth && p.day.best.score === 600 && p.day.best.attempt === nth, p.day);
+      await p.share();
+      const text: string = p.posted.findLast((m) => m.type === "share").text;
+      check(`${prior} prior: shared as attempt ${nth}`, text.includes(`attempt ${nth}/3`), text);
+    }
+  },
   async "day: the same numbers from two pilots"(s, open) {
     current(s);
     s.shell = true;
@@ -1854,6 +1954,13 @@ function signInElsewhere(p: Pilot, s: Server, score: number, date = DAY): object
   p.page.storage.setItem("orion.session", s.session("VegaQA"));
   p.page.storage.setItem("orion.dailyAttempts", JSON.stringify(day));
   return day;
+}
+/** A guest's page on a device where OrbitQA flew `flights` today and then signed out. */
+async function handedOver(s: Server, open: Open, flights: number): Promise<Pilot> {
+  const p = await filer(s, open, "flown");
+  for (let i = 1; i <= flights; i++) await p.fly(i * 100);
+  p.page.storage.removeItem("orion.session");
+  return open(p.page.storage);
 }
 /** A pilot about to fly: a guest, whose next sign-in gets no profile, or one signed in since boot. */
 async function filer(s: Server, open: Open, path: "login" | "flown", now = NOON): Promise<Pilot> {

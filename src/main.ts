@@ -1153,6 +1153,8 @@ function setStickMode(): void {
  * render the square card.
  */
 function shareCurrent(format: ShareFormat): Promise<ShareOutcome> {
+  // a profile that landed under this result may have moved its flight to another pilot's day
+  if (state === "gameover" && finishedRun?.spend?.moved) refreshShareAttempt(finishedRun);
   // game over shares the run that just ended; the lobby shares today's best
   const source =
     state === "gameover" && lastRunShare ? lastRunShare : loadDailyAttempts().best;
@@ -2854,7 +2856,8 @@ function recordConfirmedRank(f: FinishedRun, rank: number): void {
   if (owner && owner !== f.pilot?.callsign.toLowerCase() && owner !== f.dayOwner) return;
   const numbers = { time: f.run.timeSurvived, maxMultiplier: f.run.maxMultiplier, rank };
   if (!best || best.score < f.score) {
-    recordDailyResult({ score: f.score, ...numbers });
+    // a flight that moved here can have a later launch charged after it already
+    recordDailyResult({ score: f.score, ...numbers }, f.spend?.moved ? dailySpendAttempt(f.spend) : undefined);
     return;
   }
   // the best may be a later flight the board does not have: this rank is not its rank
@@ -2877,8 +2880,13 @@ function renderRankResult(r: SubmitResult, f: FinishedRun): void {
   const current = isCurrentPilot(f.pilot);
   let minting = false;
   if (day) {
-    // sent as one day's and filed on the next: the number it launched with was the old day's
-    const moved = !!f.spend && f.spend.date !== day.date;
+    // sent as one day's and filed on the next, or launched on another pilot's day: the number it
+    // launched with was that day's
+    const { spend } = f;
+    const moved =
+      !!spend &&
+      (spend.moved || spend.date !== day.date ||
+        (!!spend.owner && spend.owner !== f.pilot!.callsign.trim().toLowerCase()));
     const recorded =
       ownsDay(f) &&
       recordDailyFiling(f.spend, { session: f.session, callsign: f.pilot!.callsign }, day, r.dailyRank ?? null);
@@ -3004,7 +3012,7 @@ function fileSignedInRun(f: FinishedRun): void {
 /** The sign-in this score leaves under. Returns what to call when it is proven not stored. */
 function noteSend(f: FinishedRun): () => void {
   f.session = api.session;
-  return f.spend ? dailySpendSent(f.spend, api.session) : () => {};
+  return f.spend ? dailySpendSent(f.spend, { session: f.session, callsign: f.pilot!.callsign }) : () => {};
 }
 
 /**
@@ -3062,15 +3070,23 @@ function correctMedal(up: FinishedRun, f: FinishedRun, dayBest: number): void {
 }
 
 /**
+ * Number a result's share by what is known now. That only ever adds attempts, except for a flight
+ * that moved to another pilot's day: the number it was shown with counted someone else's launches.
+ */
+function refreshShareAttempt(f: FinishedRun): void {
+  if (!f.share || !f.spend || f.overCap) return;
+  const nth = dailySpendAttempt(f.spend);
+  f.share.attempt = f.spend.moved ? nth : Math.max(f.share.attempt, nth);
+}
+
+/**
  * A reply about `f` corrected the stored day. Bring what is in front in line with it, in place:
  * the result that is up (often a later flight's) or the lobby. A flight in progress, a launch on
  * its way or any other screen is left alone and reads the new day when it needs it.
  */
 function dayCorrected(f: FinishedRun): void {
   const up = finishedRun;
-  for (const x of up && up !== f ? [f, up] : [f]) {
-    if (x.share && x.spend && !x.overCap) x.share.attempt = Math.max(x.share.attempt, dailySpendAttempt(x.spend));
-  }
+  for (const x of up && up !== f ? [f, up] : [f]) refreshShareAttempt(x);
   if (state === "gameover" && gameOverUiShown && up) {
     if (!up.archive && up.day === patrolDateStr()) correctMedal(up, f, dailyBestScoreToday());
     const { attemptsLeft, canFlyUnranked } = resultAccountView();
@@ -3261,6 +3277,8 @@ async function fileGuestRun(f: FinishedRun): Promise<void> {
     const outcome = scoreFailure(e);
     if (outcome !== "unsure") notStored();
     if (e instanceof ApiError && isDailyCap(e)) return refusedAtCap(f, e);
+    // its new pilot's day took the launch on as it was sent, and no reply comes to say so
+    if (f.spend?.moved && ownsDay(f)) dayCorrected(f);
     if (e instanceof ApiError && outcome === "refused") return refusedForGood(f, e);
     f.save = outcome;
     if (outcome === "retry") {

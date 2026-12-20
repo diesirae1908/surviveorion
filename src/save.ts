@@ -393,8 +393,10 @@ export interface DailySpend {
   launchedAt: number;
   /** Sign-in it counts for (Api.session); null for a guest's flight nobody filed. */
   session: number | null;
-  /** The stored count right after its launch. */
+  /** The stored count right after its launch, or its place on the day of the pilot it moved to. */
   launchUsed: number;
+  /** It moved to another pilot's day than the one it was launched on: a number shown before is void. */
+  moved: boolean;
   /** When its first send that may have been stored left; null while none may have been. */
   sentAt: number | null;
   /** The server said it stored this flight. */
@@ -534,28 +536,56 @@ function filedEntry(state: DailyAttempts, session: number | null, score: number)
 }
 
 /**
+ * Charge this pilot's stored day with the launches of their sign-in that it does not count yet:
+ * those made while the day was another pilot's. Each takes its place in launch order after what
+ * the day already holds, a quit included. The number it had on the other pilot's day means nothing here.
+ */
+function adoptSpends(state: DailyAttempts, session: number | null): void {
+  const own = spendsOf(session, state.date);
+  for (const s of own.filter((x) => !chargedOn(state, x))) {
+    const later = own.filter((x) => x.launchedAt > s.launchedAt && chargedOn(state, x));
+    // one that may be on the board already may be in the count too: the server's number settles it
+    const unsent = s.sentAt === null;
+    if (unsent) {
+      state.used += 1;
+      for (const x of later) x.launchUsed += 1;
+    }
+    if (s.owner !== state.owner) {
+      s.launchUsed = Math.max(own.indexOf(s) + 1, unsent ? state.used - later.length : 0);
+      s.moved = true;
+    }
+    s.owner = state.owner;
+    s.counted = true;
+  }
+}
+
+/**
  * Make the stored day this pilot's. A day nobody owned is taken over as it is. Another pilot's is
  * started over, with only what this sign-in flew, so Account A's attempts/best never lock out
  * Account B or unlock unranked early.
  */
 function claimDay(state: DailyAttempts, owner: string | undefined, session: number | null): DailyAttempts {
-  if (!owner || state.owner === owner) return state;
+  if (!owner) return state;
+  if (state.owner && state.owner !== owner) {
+    const next: DailyAttempts = { date: state.date, used: 0, best: null, owner };
+    for (const s of spends) if (s.date === state.date) s.counted = false;
+    adoptSpends(next, session);
+    const own = spendsOf(session, state.date);
+    next.used = Math.max(next.used, own.length);
+    for (const s of own) {
+      if (s.result && s.result.score >= (next.best?.score ?? 0)) {
+        next.best = { ...s.result, rank: null, attempt: dailySpendAttempt(s) };
+      }
+    }
+    return next;
+  }
   if (!state.owner) {
     for (const s of spends) if (s.date === state.date) s.owner ??= owner;
     if (filedBest?.date === state.date) filedBest.owner ??= owner;
-    return { ...state, owner };
+    state = { ...state, owner };
   }
-  const next: DailyAttempts = { date: state.date, used: 0, best: null, owner };
-  for (const s of spends) if (s.date === state.date) s.counted = false;
-  for (const s of spendsOf(session, state.date)) {
-    s.counted = true;
-    s.owner = owner;
-    next.used += 1;
-    if (s.result && s.result.score >= (next.best?.score ?? 0)) {
-      next.best = { ...s.result, rank: null, attempt: dailySpendAttempt(s) };
-    }
-  }
-  return next;
+  adoptSpends(state, session);
+  return state;
 }
 
 /** The stored count includes this launch: the day has not turned, nor changed hands, since. */
@@ -613,6 +643,7 @@ export function useDailyAttempt(): DailyAttempts {
     launchedAt: ++clock,
     session: null,
     launchUsed: counted ? state.used : 0,
+    moved: false,
     sentAt: null,
     stored: false,
     filed: null,
@@ -653,14 +684,23 @@ export function refundDailyAttempt(spend?: DailySpend | null): void {
 }
 
 /**
- * This flight's score is leaving for `session`. It, and any later launch that had no pilot yet,
- * count for that sign-in; an earlier guest flight stays only in the stored count. Returns what to
- * call when this send is proven not to have been stored.
+ * This flight's score is leaving for `pilot`. It, and any later launch that had no pilot yet,
+ * count for that sign-in; an earlier guest flight stays only in the stored count. The pilot's
+ * profile can have made the day theirs before these launches were: they are charged to it now,
+ * while the server cannot have counted them. Returns what to call when this send is proven not to
+ * have been stored.
  */
-export function dailySpendSent(spend: DailySpend, session: number): () => void {
+export function dailySpendSent(spend: DailySpend, pilot: DailyPilot): () => void {
+  const { session } = pilot;
   const from = spends.indexOf(spend);
   if (from >= 0) for (const s of spends.slice(from)) s.session ??= session;
   spend.session = session;
+  const state = loadDailyAttempts();
+  if (state.owner && state.owner === normCallsign(pilot.callsign) && dayWriter().device) {
+    const was = JSON.stringify(state);
+    adoptSpends(state, session);
+    if (JSON.stringify(state) !== was) saveDailyAttempts(state);
+  }
   const before = spend.sentAt;
   spend.sentAt ??= ++clock;
   return () => {
@@ -786,10 +826,13 @@ export function noteDailyFlown(spend: DailySpend | null, result: NonNullable<Dai
   if (spend) spend.result = { score: result.score, time: result.time, maxMultiplier: result.maxMultiplier };
 }
 
-/** Record a finished daily run if it beats (or first sets) today's best. */
-export function recordDailyResult(result: Omit<DailyBestResult, "attempt">): DailyBestResult {
+/**
+ * Record a finished daily run if it beats (or first sets) today's best. It is the latest launch
+ * unless `nth` says which one it was.
+ */
+export function recordDailyResult(result: Omit<DailyBestResult, "attempt">, nth?: number): DailyBestResult {
   const state = loadDailyAttempts();
-  const attempt = Math.max(1, state.used);
+  const attempt = nth ?? Math.max(1, state.used);
   const entry: DailyBestResult = { ...result, attempt };
   if (!state.best || entry.score >= state.best.score) {
     // not on the board yet: keep the filed best it covers in case it never gets there
