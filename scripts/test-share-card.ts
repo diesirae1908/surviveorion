@@ -25,6 +25,7 @@ import {
   shareCardV2Model,
   type ShareCardFormat,
 } from "../src/shareCardV2";
+import { withServerDay } from "../src/save";
 
 for (let n = 1; n <= 6; n++) {
   const l = shareRowLayout(n);
@@ -314,6 +315,35 @@ for (const fmt of ["square", "story"] as ShareCardFormat[]) {
       const strokeCount = d.calls.filter((c) => c.fn === "stroke").length;
       assert.ok(strokeCount >= 2, `${fmt}: outer frame and gold corner accents stroked`);
     }
+  }
+}
+
+// --- a best learned from the profile is points only: nothing of the 260 it replaces goes with the 420 ---
+{
+  const here = { score: 260, time: 25, maxMultiplier: 2, rank: 2, attempt: 1 };
+  const day = { date: "2026-12-18", used: 1, best: here };
+  const raised = withServerDay(day, { used: 3, best: 420 }).best!;
+  assert.deepEqual(raised, { score: 420, time: 0, maxMultiplier: 1, rank: null, attempt: 3 });
+  for (const best of [260, 200]) assert.deepEqual(withServerDay(day, { used: 3, best }).best, here, "an equal or better local best keeps its own");
+
+  const url = "https://surviveorion.com";
+  const known = { ...raised, time: 25, attempt: 1 };
+  assert.equal(buildShareText({ ...raised, dayNumber: 158 }), `ORION Patrol #158\n420 pts\n${url}`);
+  assert.equal(buildShareText({ ...raised, dayNumber: 158, rank: 7 }), `ORION Patrol #158\n420 pts  ·  🏆 #7 today\n${url}`);
+  assert.equal(buildShareText({ ...known, dayNumber: 158 }), `ORION Patrol #158\n⏱ 0:25  ·  420 pts  ·  ×1.0 peak\nattempt 1/3\n${url}`, "a real ×1 shows");
+
+  const rows = (s: ShareStats): unknown[] => {
+    const { ctx, calls } = fakeCtx();
+    drawShareCard(ctx, s, { medalImg: img, markImg: img });
+    return calls.filter((c) => c.fn === "fillText").map((c) => c.args[0]).slice(2, -1);
+  };
+  assert.deepEqual(rows({ ...raised, dayNumber: 158 }), ["SCORE", "420"]);
+  assert.deepEqual(rows({ ...known, dayNumber: 158 }), ["SCORE", "420", "SURVIVED", "0:25", "PEAK", "×1.0"]);
+  for (const fmt of ["square", "story"] as ShareCardFormat[]) {
+    const labels = (s: ShareStats): string[] => shareCardV2Model(s, fmt).stats.map((c) => c.label.text);
+    assert.deepEqual(labels({ ...raised, dayNumber: 158 }), [], `${fmt}: no stats`);
+    assert.deepEqual(labels({ ...raised, dayNumber: 158, rank: 7 }), ["RANK"], `${fmt}: rank alone`);
+    assert.deepEqual(labels({ ...known, dayNumber: 158 }), ["SURVIVED", "PEAK"], fmt);
   }
 }
 

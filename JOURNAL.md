@@ -4,6 +4,27 @@ Newest first. Every substantive change gets a dated entry here (what changed,
 why, commit hash, follow-ups), committed together with the work. See
 `AGENTS.md` -> "Recording your work".
 
+## 2026-12-20 PT | A best learned from the profile no longer shows another flight's time, peak and rank
+
+Found by independent review, reproduced by Sam on 14e692c: a device has a 260 (25 seconds, 2×, rank 2) and the profile reports a 420 flown elsewhere. The 420 was stored with the 260's time, peak and rank, in a normal profile refresh and when a flight is refused for the cap. With no best on the device, the lobby and the shares gave 0:00 and ×1.0 as if real. Simulated; nothing says how often it happens.
+
+Cause: the profile gives points and a count, not the flight. The merge filled the rest from the best it replaced.
+
+- A strictly better profile best is stored with the empty values that already existed: time 0, multiplier 1, no rank (`withServerDay`). An equal or better best on the device keeps all its own. A rank from a later score reply is still added.
+- Time 0 now means the flight is not known. The lobby leaves out the time. The share text leaves out the time, peak and attempt number, which came from the count alone. Both share cards leave out survived and peak. Points, a known rank and the medal stay. A real ×1 with a time still shows.
+- Unchanged: the stored shape (the app's copy decodes the same fields), attempts used, whose day it is, the board rank in the lobby, previews and archive shares.
+
+No server, app, request, launch rule, switch, scoring or wording change.
+
+Checks: one new case in `test:share-card`: the 260 to 420 change, the share text and all three cards, with a known ×1 flight as control. Fails on the old code. Expectations that changed: none.
+
+Known limits:
+- Older data: a best already stored with another flight's details keeps them until a better one replaces it. Nothing in the record says which ones were mixed, so none are rewritten. They are today's best on a device and its local history.
+- The stored attempt number of such a best is still the count. It is only no longer shared.
+- Simulated screens and recorded draw calls. Not looked at in a browser or on a phone.
+
+Local QA only. Find this commit with `git log -1 --format=%h --grep="Show only known details for a best learned from the profile"`.
+
 ## 2026-12-20 PT | A refused guest flight on a day without a name keeps the best its pilot has filed
 
 Found and reproduced by Sam, also on 30c2089: on a day nobody had signed in on, a guest flies 600 and saves it under an account with 260, 350 and 420 filed. The server refuses the 600 for the cap. The device's day and the app's copy then had no best, or the guest's earlier 350, until a profile refresh; if that refresh was lost they stayed so. The lobby already said 420 and the server's rows were right. Simulated; nothing says how often it happens.

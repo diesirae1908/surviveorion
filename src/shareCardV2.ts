@@ -255,10 +255,9 @@ export function shareCardV2Model(s: ShareStats, format: ShareCardFormat): ShareC
   addTextBox("footer", footer);
   const footerW = estTextWidth(footer.text, footerSize, 3);
 
-  const cols: Array<[string, string]> = [
-    ["SURVIVED", fmtClock(s.time)],
-    ["PEAK", `×${s.maxMultiplier.toFixed(1)}`],
-  ];
+  // without a time only the points are known (see ShareStats.time): the row can be empty
+  const cols: Array<[string, string]> = [];
+  if (s.time > 0) cols.push(["SURVIVED", fmtClock(s.time)], ["PEAK", `×${s.maxMultiplier.toFixed(1)}`]);
   if (s.rank !== null) cols.push(["RANK", `#${s.rank.toLocaleString("en-US")}`]);
   else if ((s.kills ?? 0) > 0) cols.push(["KILLS", String(s.kills)]);
   const colGap = 44;

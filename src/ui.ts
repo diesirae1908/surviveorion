@@ -2416,8 +2416,11 @@ export class Ui {
       if (html) html += `<span class="dot">·</span>`;
       html += `<span>${escapeHtml(rankText)}</span>`;
     }
-    if (html) html += `<span class="dot">·</span>`;
-    html += `<span class="time">${fmtTime(best.time)}</span>`;
+    // no time: a best learned from the profile, which gives points only
+    if (best.time > 0) {
+      if (html) html += `<span class="dot">·</span>`;
+      html += `<span class="time">${fmtTime(best.time)}</span>`;
+    }
     meta.innerHTML = html;
   }
 

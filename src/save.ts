@@ -408,7 +408,10 @@ export function dailyAttemptsLeft(maxAttempts = DAILY_MAX_ATTEMPTS): number {
 
 const wholeCount = (v: number): number => (Number.isFinite(v) ? Math.max(0, Math.floor(v)) : 0);
 
-/** A pilot's day with what the server counted for the same pilot: the higher count and the better best. */
+/**
+ * A pilot's day with what the server counted for the same pilot: the higher count and the better best.
+ * A better best comes as points alone: its time (0), multiplier and rank are not known here.
+ */
 export function withServerDay(day: DailyAttempts, server: { used: number; best: number }): DailyAttempts {
   const used = Math.max(day.used, wholeCount(server.used));
   const score = wholeCount(server.best);
@@ -416,13 +419,7 @@ export function withServerDay(day: DailyAttempts, server: { used: number; best: 
   return {
     ...day,
     used,
-    best: {
-      score,
-      time: day.best?.time ?? 0,
-      maxMultiplier: day.best?.maxMultiplier ?? 1,
-      rank: day.best?.rank ?? null,
-      attempt: Math.max(1, used),
-    },
+    best: { score, time: 0, maxMultiplier: 1, rank: null, attempt: Math.max(1, used) },
   };
 }
 
