@@ -2936,6 +2936,47 @@ const cases: Record<string, Case> = {
       check(`${tag}: reopened without another read`, months.join() === "OrbitQA,VegaQA" && score() === (theirs ? "23,000" : ""), [months, score()]);
     }
   },
+  async "session: a launch taken back spends no attempt"(s, open) {
+    current(s);
+    s.gold.add("OrbitQA"); // today's card flies from the calendar with Gold only
+    const storage = new FakeStorage();
+    storage.setItem("orion.session", s.session("OrbitQA"));
+    // switch rows that go stale 20 s in, with no newer ones served: the next launch waits for them
+    const { features, ...config } = s.rules({ path: "/api/config" } as Call).body as Record<string, unknown>;
+    storage.setItem("orion.flags.v1", JSON.stringify({ fetchedAt: NOON - 86_400_000 + 20_000, payload: features }));
+    const rules = s.rules.bind(s);
+    s.rules = (c) => (c.path === "/api/config" ? { body: config } : rules(c));
+    const p = await open(storage);
+    const { page } = p;
+    const spent = (n: number) => p.flights === n && (p.day.used ?? 0) === n;
+    const now = () => [p.hook.state, p.flights, p.day.used];
+
+    page.document.querySelectorAll(".lobby-day").find((b) => b.getAttribute("aria-label")?.includes("Dec 18"))!.click();
+    await settle();
+    page.$(".day-card-today .day-card-action")!.click();
+    await page.run(500);
+    check("today's patrol takes off from the calendar", p.hook.state === "launching" && !!page.$(".calendar-screen") && spent(0), now());
+    page.key("Escape");
+    await page.run(2600);
+    check("Back stays at Base, nothing spent", p.hook.state === "menu" && !!page.$(LOBBY) && spent(0), now());
+    if (p.hook.state === "menu") await p.launch();
+    check("the next launch spends one", p.hook.state === "playing" && spent(1), now());
+
+    const world = p.hook.world;
+    page.key("Escape");
+    await page.run(NOON + 20_200 - page.now);
+    page.tap(/^Restart$/);
+    await page.run(100);
+    check("Restart waits over Pause", p.hook.state === "paused" && p.hook.world === world && spent(1), now());
+    page.tap(/^Resume$/);
+    await page.run(2600);
+    check("Resume keeps the flight, nothing more spent", p.hook.state === "playing" && p.hook.world === world && spent(1), now());
+    if (p.hook.world !== world) return;
+    page.key("Escape");
+    page.tap(/^Restart$/);
+    await page.run(2600);
+    check("a Restart left alone spends one", p.hook.state === "playing" && p.hook.world !== world && spent(2), now());
+  },
   async "session: a checkout reply stays with its own paywall and pilot"(s, open) {
     current(s);
     const checkout = "/api/billing/checkout";

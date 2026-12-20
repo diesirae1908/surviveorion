@@ -1843,8 +1843,8 @@ function calendarHandlers(): {
     onBack: () => {
       calendarMonth = null;
       calendarFocusDate = null;
-      if (state === "launching" && webArchiveDate) {
-        quitToMenu(); // Escape still works during the fade: stop the warp before its date is dropped
+      if (state === "launching") {
+        quitToMenu(); // Escape still works during the fade: stop the warp before any past date is dropped
         return;
       }
       cancelLaunch(); // a patrol picked here can still be waiting
@@ -2568,14 +2568,21 @@ function finishTutorial(): void {
 function pause(): void {
   if (state !== "playing") return;
   state = "paused";
+  if (runIsFirstFlight && !pendingFirstFlight && !briefingOpen) {
+    // a Skip still waiting stops there, and Restart flies First Flight again, not the patrol
+    launchRequest += 1;
+    pendingTraining = true;
+    pendingFirstFlight = true;
+  }
   audio.setThrustLevel(0);
   audio.pauseMusic();
   ui.showPause();
 }
 
+/** Shared with the app's play page. */
 function resume(): void {
   if (state !== "paused") return;
-  if (archivePaused()) launchRequest += 1; // a Restart still waiting stops there; the date and its pilot stay
+  launchRequest += 1; // a Restart still waiting stops there; a past patrol's date and pilot stay
   state = "playing";
   ui.hideAll();
   if (runIsFirstFlight) {

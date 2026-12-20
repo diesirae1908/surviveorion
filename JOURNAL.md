@@ -4,6 +4,17 @@ Newest first. Every substantive change gets a dated entry here (what changed,
 why, commit hash, follow-ups), committed together with the work. See
 `AGENTS.md` -> "Recording your work".
 
+## 2026-12-20 PT: A launch taken back spends no attempt
+
+- Why: Back during the takeoff of today's patrol from the calendar showed the lobby, then took off anyway and spent an attempt. Resume while a Restart waited for the switch rows lost the flight to that Restart and spent a second one, or went to Base after the last one. A First Flight Skip waiting the same way could launch the ranked patrol over Pause or after Resume, and Restart from that Pause flew the patrol.
+- What (`src/main.ts`, calendar): Back during any takeoff leaves through `quitToMenu()`, as it already did for a past patrol.
+- What (Resume): leaving Pause always drops a Restart still waiting, not only on a past patrol. This is shared code, so it covers the app's play page too. Nothing changed in Swift, the bridge or the exit.
+- What (First Flight): Pause drops a Skip still waiting, and Restart flies First Flight again, free. First Flight stays marked done from the Skip, so a reload does not bring it back.
+- Unchanged: Restart left alone, Skip left alone or pressed again, the end of First Flight, Main menu, the waits before the warp, the briefing, past patrols.
+- Tests: one case in `scripts/test-guest-save.ts`, both layouts: Back during the takeoff, then Resume over a waiting Restart. It failed on the code before. No earlier expectation changed. The First Flight and play page scenarios are kept outside this repo, with Sam. Fake replies and simulated pages only, not checked in a browser or on a device. Full `npm test` not run here.
+- Limits: the warp sound already started still plays to its end. Resume cannot stop a Restart whose warp has begun. A direct Restart with no attempts left still goes to Base.
+- No new copy, stored shape unchanged. Commit: `git log --grep "launch taken back"`.
+
 ## 2026-12-20 PT: A refused Restart leaves the paused past patrol to resume
 
 - Why: with a past patrol paused, another sign-in landing before Restart or during its warp sent the pilot to the lobby, and the flight was lost.
