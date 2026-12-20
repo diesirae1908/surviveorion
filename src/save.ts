@@ -587,9 +587,9 @@ export function useDailyAttempt(date = patrolDayString(), by: DailyOwner = {}): 
 /**
  * Count a ranked flight as given up, once, by its caller. `spent` is its day with its attempt in it and `by` the
  * pilot who launched it. Spends nothing, and only touches today's record while it is still that confirmed
- * account's and has not changed hands since.
+ * account's and has not changed hands since. Returns the day as saved, or nothing when nothing was written.
  */
-export function recordDailyQuit(spent: DailyAttempts, by: DailyOwner): void {
+export function recordDailyQuit(spent: DailyAttempts, by: DailyOwner): DailyAttempts | undefined {
   if (by.ownerSince === undefined || spent.ownerSince !== by.ownerSince) return;
   const state = loadDailyAttempts();
   const quits = state.quits ?? 0;
@@ -597,6 +597,7 @@ export function recordDailyQuit(spent: DailyAttempts, by: DailyOwner): void {
   state.quits = quits + 1;
   delete state.raisedTo; // it was with one quit less
   saveDailyAttempts(state);
+  return state;
 }
 
 const sameFlight = (a: DailyBestResult | null, b: DailyBestResult | null): boolean =>

@@ -4,6 +4,26 @@ Newest first. Every substantive change gets a dated entry here (what changed,
 why, commit hash, follow-ups), committed together with the work. See
 `AGENTS.md` -> "Recording your work".
 
+## 2026-12-20 PT | The shell tells native Home of a Main menu quit at once
+
+Plan by Sam (`qa-shell-quit.md`), approved by an independent review. Baseline on b123fee with a synthetic bridge (`qa-app-exits.mjs`): in the shell, Main menu from Pause and Main menu during a pending Restart each saved one spend and one quit on the page, but sent no day to Swift. A successful Restart takeoff sent none either. Native Home only saw the quit when a later session export carried the day.
+
+Correction to the entry below and the old `PreferencesStore` comment: losing the quit did not make the game refuse a ranked run Home offered. With the stripped record both Home and the reloaded game could offer an extra ranked attempt.
+
+- `recordDailyQuit` returns the day only after its existing write succeeds, nothing on any early exit. Stored data unchanged.
+- `noteQuit` passes that on. Only `quitToMenu` (Pause Main menu, also during a pending Restart) posts `dailyQuit {date, ownerSince, used, quits}` through `postShell`, and only in the shell, for the verified signed-in pilot (not a guest account) on the same sign-in as at launch, whose account matches the saved day. The local quit and the exit run first and do not depend on it. A storage or bridge error is caught. The Restart caller of `noteQuit` stays silent. Typed `ShellMessage` and the protocol comment list the message.
+- `WebPlay.swift`: `dailyQuit` is heard only on the ready shell, not while recovering or after teardown, from the main frame of the same live WebView. The session epoch is captured in the callback and the apply is queued with `Task { @MainActor in }` like `onSession`, with weak controller, view and model, all rechecked on apply. No order with other tasks is assumed. `onSession`, other messages, the protocol number, recovery and launch injection unchanged.
+- `AppModel.applyShellQuit`: requires the same epoch, a signed-in pilot with a callsign, today's `serverDaily` and a positive finite `serverDailySince`, the same date and `ownerSince` in the message, and an existing named native day for today with that `ownerSince` (a rename is fine). Strict decode via `JSONSerialization` and `JSONDecoder`: booleans, fractions, numeric strings and counts above 9_007_199_254_740_991 are refused. Both sides need `0 <= quits <= used`, missing stored quits is zero. Exactly one more quit, and `used` equal or one more. Only `used` and `quits` change, one save, one `syncAttempts`. Anything else writes nothing.
+- `PreferencesStore`: comment only.
+
+Test: one scenario in `test:archive-isolation` over the real Pause screen with a synthetic shell: Main menu posts exactly `{type, date, ownerSince, used, quits}` equal to the saved day, and a Restart that takes off posts nothing. Red before the runtime change (only the Main menu check failed, 499 passed). Earlier checks and the PM anchor unchanged.
+
+Checks: PM `qa-app-exits.mjs --quit` before edits 529 pass, only the two shell Main menu cases failing. TypeScript, `git diff --check`, `test:archive-isolation` 500, `test:native-practice` 50 (Swift run), `test:native-calendar` 120 (Swift run), `test:native-play`, `test:app-host`, `test:app-shell`, `test:day-owner`, `test:daily-history`, `test:share-card`, `test:no-em-dash` pass. The `WebPlay.swift` receiver is outside every lifted region, so no check here compiles it.
+
+Known limits (open): Swift task order against a later session, an app killed before delivery, a skipped or refused message (the old gap stays), a successful Restart takeoff, a stale native day overwriting at cold launch, the play-only teardown, guest accounts, and iPhone timing. No WebKit run, app build, phone, browser or live data.
+
+Local QA only, no promotion claim. Find this commit with `git log -1 --format=%h --grep="Tell native Home of a shell Main menu quit"`.
+
 ## 2026-12-20 PT | Native Home keeps the quits of a day it received
 
 Found by Sam (`qa-app-quits.mjs`), plan approved by an independent source review. A day record delivered to Swift lost `quits`: `PreferencesStore.DailyAttempts` had no such field, so the re-encoded record went back to the page without it, and Home counted only the server's `used`. A pilot who quit here and filed twice elsewhere saw a ranked offer for an attempt the game then refused.

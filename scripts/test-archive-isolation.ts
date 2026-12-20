@@ -1266,6 +1266,23 @@ await scenario("what the paused flight is, not what was asked since", async () =
   check("a resize in the warp keeps the paused flight's arena", pit.env.resized === 0.5, pit.env.resized);
 });
 
+// The app shell's Home hears of a Main menu quit at once, with the saved day's counts and nothing else.
+await scenario("shell: Main menu on Pause reports the saved quit", async () => {
+  const shell = (sent: any[]): Env => ({ isShellHost: () => true, postShell: (m: any) => void sent.push(m) });
+  const sent: any[] = [];
+  const p = await pausedFlight("daily", 1, shell(sent));
+  await p.press("Main menu");
+  const day = today();
+  check("shell: Main menu sends one dailyQuit with the saved day's date, ownerSince, used and quits", p.env.state === "menu" && sent.length === 1 &&
+    same(sent[0], { type: "dailyQuit", date: TODAY, ownerSince: 5, used: 1, quits: 1 }) &&
+    same([day.date, day.ownerSince, day.used, day.quits], [TODAY, 5, 1, 1]), [sent, day]);
+  const flown: any[] = [];
+  const r = await pausedFlight("daily", 1, shell(flown));
+  await r.press("Restart");
+  await r.warp();
+  check("shell: a Restart that takes off sends nothing", r.flew() && today().quits === 1 && flown.length === 0, [flown, today()]);
+});
+
 if (failures > 0) {
   console.error(`\n${failures} check(s) failed.`);
   process.exit(1);

@@ -7,7 +7,8 @@
  *
  * Swift contract (WS-N): `index.html?shell=1&appv=<ver>&sessions=<n>[&shellForce=1][&goldPatrol=1]`.
  * Web to native: shellReady, shellFallback{reason}, openSettings{section}, openManageGold,
- * openAnalytics, requestReview{reason}, chrome{playing}, signedOut (plus the 1.1 messages).
+ * openAnalytics, requestReview{reason}, chrome{playing}, signedOut,
+ * dailyQuit{date, ownerSince, used, quits} (plus the 1.1 messages).
  * Native to web: orion-native-tier{gold}, orion-native-session{signedIn}, shellSettingsClosed,
  * orion-native-pause.
  */
@@ -98,7 +99,9 @@ export type ShellMessage =
   | { type: "openManageGold" }
   | { type: "requestReview"; reason: string }
   | { type: "chrome"; playing: boolean }
-  | { type: "signedOut" };
+  | { type: "signedOut" }
+  /** Main menu on a ranked flight just saved one more quit on today's record: its counts, for native Home. */
+  | { type: "dailyQuit"; date: string; ownerSince: number; used: number; quits: number };
 
 /** Native to web: `orion-native-tier` detail. Anything but a boolean is ignored. */
 export function parseTierEvent(e: Event): boolean | null {

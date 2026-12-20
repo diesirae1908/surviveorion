@@ -391,6 +391,39 @@ final class AppModel: ObservableObject {
         }
     }
 
+    /// The web shell saved one more quit on today's record (Main menu on a ranked flight): Home counts it now.
+    /// Only for the session it was sent under, the signed-in pilot's verified account and its existing day, with
+    /// exactly one more quit and at most one more spend. Anything else, stale or malformed, writes nothing.
+    func applyShellQuit(_ body: [String: Any], epoch: Int) {
+        struct Quit: Decodable {
+            let type: String
+            let date: String
+            let ownerSince: Double
+            let used: Int
+            let quits: Int
+        }
+        // Strict types: a boolean, a fraction or a numeric string fails to decode.
+        func valid(used: Int, quits: Int) -> Bool { 0 <= quits && quits <= used && used <= 9_007_199_254_740_991 }
+        let today = PatrolDate.dateString()
+        guard epoch == sessionEpoch, isSignedIn, let name = callsign, !name.isEmpty,
+              let since = serverDailySince, since.isFinite, since > 0, serverDaily?.date == today,
+              JSONSerialization.isValidJSONObject(body),
+              let data = try? JSONSerialization.data(withJSONObject: body),
+              let quit = try? JSONDecoder().decode(Quit.self, from: data),
+              quit.type == "dailyQuit", quit.date == today, quit.ownerSince == since,
+              var day = PreferencesStore.storedAttempts(today: today), day.date == today,
+              let owner = day.owner, !owner.isEmpty, day.ownerSince == since
+        else { return }
+        let quits = day.quits ?? 0
+        guard valid(used: day.used, quits: quits), valid(used: quit.used, quits: quit.quits),
+              quit.quits == quits + 1, quit.used == day.used || quit.used == day.used + 1
+        else { return }
+        day.used = quit.used
+        day.quits = quit.quits
+        PreferencesStore.saveAttempts(day)
+        syncAttempts()
+    }
+
     func showPremiumToast() {
         premiumToast = true
         DispatchQueue.main.asyncAfter(deadline: .now() + 2.4) { [weak self] in

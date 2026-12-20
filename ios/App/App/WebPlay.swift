@@ -527,6 +527,10 @@ final class PlayWebController: UIViewController, WKScriptMessageHandler, WKNavig
 
     func userContentController(_ userContentController: WKUserContentController, didReceive message: WKScriptMessage) {
         guard let body = message.body as? [String: Any], let type = body["type"] as? String else { return }
+        if type == "dailyQuit" {
+            receiveShellQuit(body, from: message)
+            return
+        }
         if shell, handleShellMessage(type, body) { return }
         switch type {
         case "graze":
@@ -621,6 +625,21 @@ final class PlayWebController: UIViewController, WKScriptMessageHandler, WKNavig
             }
         default:
             break
+        }
+    }
+
+    /// Shell only: Main menu saved one more quit on today's record. Heard from the ready shell's live main frame,
+    /// never during a recovery or after teardown. Applied on the main actor like a session, and only if this
+    /// controller, its model, its WebView and the session it was sent under are still the same then. Nothing
+    /// assumes an order between this and other queued work.
+    private func receiveShellQuit(_ body: [String: Any], from message: WKScriptMessage) {
+        guard shell, shellReady, !recovering, let live = webView, message.webView === live,
+              message.frameInfo.isMainFrame, let model = appModel else { return }
+        let epoch = model.sessionEpoch
+        Task { @MainActor [weak self, weak live, weak model] in
+            guard let self, let live, let model, self.shell, self.shellReady, !self.recovering,
+                  self.webView === live, self.appModel === model, model.sessionEpoch == epoch else { return }
+            model.applyShellQuit(body, epoch: epoch)
         }
     }
 

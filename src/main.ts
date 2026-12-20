@@ -2864,22 +2864,37 @@ function resume(): void {
 /**
  * This page's flight is given up before its end. If it took an attempt from its confirmed pilot's day, remember
  * that: the server never hears of it, and a later profile would hide it behind a score filed elsewhere. Called
- * before the flight is left or replaced, so it counts once.
+ * before the flight is left or replaced, so it counts once. Returns the day as saved, or nothing when nothing was.
  */
-function noteQuit(): void {
+function noteQuit(): DailyAttempts | undefined {
   const flight = activeFlight;
-  if (flight.left || flight.early || flight.refunded || !flight.day) return;
+  if (flight.left || flight.early || flight.refunded || !flight.day) return undefined;
   try {
     catchUpDays(flight);
-    recordDailyQuit(flight.day, pilotOwner(knownPilot(flight.launchedBy)));
+    return recordDailyQuit(flight.day, pilotOwner(knownPilot(flight.launchedBy)));
   } catch {
     // storage refused: the pilot still leaves or restarts
+    return undefined;
   }
 }
 
 function quitToMenu(): void {
   // a restart still in its warp has not replaced the paused flight yet
-  if (state === "playing" || state === "paused" || (state === "launching" && launchCheck?.overPause)) noteQuit();
+  if (state === "playing" || state === "paused" || (state === "launching" && launchCheck?.overPause)) {
+    const launched = activeFlight.launchedBy;
+    const quit = noteQuit();
+    // The app shell's Home counts today's attempts: tell it of a quit just saved here, only for the verified pilot
+    // still on the sign-in the flight launched under. A Restart that takes off says nothing.
+    try {
+      const pilot = currentPilot();
+      if (quit && quit.ownerSince !== undefined && isShellHost() && api.signedIn && api.joinedAt !== null && !api.sessionReplaced &&
+        launched?.signIn === api.signIn && !api.signIn?.refused && pilot?.callsign && !pilot.guest && sameDailyOwner(quit, pilotOwner(pilot))) {
+        postShell({ type: "dailyQuit", date: quit.date, ownerSince: quit.ownerSince, used: quit.used, quits: quit.quits ?? 0 });
+      }
+    } catch {
+      // the bridge failed: the pilot still leaves
+    }
+  }
   activeFlight.left = true; // no restart of it takes off any more
   webArchiveDate = null;
   finishedRun = null;
