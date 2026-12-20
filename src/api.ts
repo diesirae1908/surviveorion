@@ -627,14 +627,23 @@ export class Api {
 
   /**
    * In-app account deletion (App Store 5.1.1(v)). Wipes the server row
-   * (scores, badges, friends cascade) and the local session. Guest secret
-   * stays on device so a later guest signup is a new account, not a reclaim.
+   * (scores, badges, friends cascade) and, once it answers, the session that
+   * asked: here only if still held, on the device only if still its token.
+   * A guest's key goes too, if this page owned the device when it asked and
+   * the same key is still stored. Any other key stays: it can be an earlier
+   * guest's only way back. True if this ended the page's session.
    */
-  async deleteAccount(): Promise<void> {
+  async deleteAccount(): Promise<boolean> {
+    const session = this.session;
+    const token = this.token;
+    const key = this.isGuest && this.ownsDevice ? localStorage.getItem(GUEST_SECRET_KEY) : null;
     await this.request("DELETE", "/api/me");
     this.deletions += 1;
-    this.clearLocalSession();
-    localStorage.removeItem(GUEST_SECRET_KEY);
+    const ended = this.session === session;
+    if (ended) this.clearLocalSession(false);
+    if (token && localStorage.getItem(TOKEN_KEY) === token) localStorage.removeItem(TOKEN_KEY);
+    if (key && localStorage.getItem(GUEST_SECRET_KEY) === key) localStorage.removeItem(GUEST_SECRET_KEY);
+    return ended;
   }
 
   /** Re-fetch GET /api/me (after Stripe checkout return, etc.). */

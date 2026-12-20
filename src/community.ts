@@ -511,6 +511,7 @@ export class CommunityUi {
   showProfile(): void {
     const user = this.api.user;
     if (!user) return this.showAuth(() => this.onBack());
+    const shown = this.api.session;
     const { screen, body, error } = this.screen("PILOT PROFILE");
 
     const callsign = this.input("Callsign");
@@ -607,11 +608,13 @@ export class CommunityUi {
     );
     danger.appendChild(
       this.button("Delete account", false, () => {
+        // the request goes out as the pilot signed in now: never ask under another one's profile
+        if (this.api.session !== shown) return this.showProfile();
         if (!window.confirm("Delete this pilot and every score on it? This cannot be undone.")) return;
         void this.guard(error, async () => {
-          await this.api.deleteAccount();
+          if (!(await this.api.deleteAccount())) return; // signed out or replaced meanwhile
           this.onAuthChange();
-          this.onBack();
+          if (this.root.contains(screen)) this.onBack(); // they may be flying by now
         });
       }),
     );

@@ -2208,12 +2208,223 @@ const cases: Record<string, Case> = {
       check(`${tag}: what the app is told`, told === (replaced ? 0 : 1), told);
     }
   },
+  async "session: deleting a guest takes its own sign-in and key"(s, open) {
+    current(s);
+    const p = await guest(s, open);
+    const { storage } = p.page;
+    const held = read(storage, "session");
+    const key = read(storage, "guestSecret");
+    await openProfile(p);
+    const deletion = pressDelete(p, s, () => ({ status: 500, body: { error: "simulated failure" } }));
+    await deletion.reply();
+    check("a refused deletion keeps the profile, sign-in and key", /simulated failure/.test(p.page.text()) && p.page.$("#ui input")?.value === "NovaQA" && read(storage, "session") === held && read(storage, "guestSecret") === key && !!key, p.page.text());
+    p.page.window.confirm = () => false;
+    p.page.tap(/^Delete account$/);
+    await settle();
+    check("a declined question sends nothing", s.to("/api/me").length === deletion.sent.length + deletion.before);
+    const again = pressDelete(p, s);
+    check("asked once before the reply, for the pilot shown", again.prompts() === 1 && again.sent.length === 1 && again.sent[0]!.pilot === "NovaQA", again.sent);
+    check("nothing dropped before the reply", read(storage, "session") === held && read(storage, "guestSecret") === key);
+    await again.reply();
+    check("sign-in and key gone, menu up", !read(storage, "session") && !read(storage, "guestSecret") && !!p.page.$(".launch"), p.page.text());
+    await openProfile(p);
+    check("signed out", /PILOT LOGIN/.test(p.page.text()), p.page.text());
+  },
+  async "session: deleting a password pilot lets the earlier guest return"(s, open) {
+    current(s);
+    const p = await guest(s, open);
+    const { storage } = p.page;
+    const key = read(storage, "guestSecret");
+    await openProfile(p);
+    p.page.tap(/^Sign out$/);
+    await settle();
+    await openProfile(p);
+    p.submitLogin("VegaQA", "password2");
+    await settle();
+    await openProfile(p);
+    const deletion = pressDelete(p, s);
+    check("sent for the password pilot", deletion.sent.length === 1 && deletion.sent[0]!.pilot === "VegaQA", deletion.sent);
+    await deletion.reply();
+    check("signed out, the guest's key kept", !read(storage, "session") && !!key && read(storage, "guestSecret") === key);
+    await p.fly(480);
+    await p.saveAs("NovaQA");
+    check("the guest is back and files", s.sessions.get(read(storage, "session") ?? "") === "NovaQA" && s.filed.some((f) => f.pilot === "NovaQA" && f.score === 480), p.slot);
+  },
+  async "session: a stale profile never asks or deletes"(s, open) {
+    current(s);
+    // a login given up on lands after the guest's save, under the guest's profile
+    const p = await open();
+    await p.fly(400);
+    await p.openSignIn();
+    const login = s.hold("/api/auth/login");
+    p.submitLogin("VegaQA", "password2");
+    p.back();
+    await p.page.run(300);
+    await p.saveAs("NovaQA");
+    p.base();
+    await p.page.run(300);
+    await openProfile(p);
+    await login();
+    const { storage } = p.page;
+    const held = read(storage, "session");
+    const key = read(storage, "guestSecret");
+    check("the earlier pilot is still shown", s.sessions.get(held ?? "") === "VegaQA" && p.page.$("#ui input")?.value === "NovaQA", p.page.text());
+    const stale = pressDelete(p, s);
+    check("replaced: not asked, nothing sent", !stale.prompts() && !stale.sent.length, stale.sent);
+    check("replaced: the current profile is up", p.page.$("#ui input")?.value === "VegaQA" && read(storage, "session") === held && read(storage, "guestSecret") === key && !!key, p.page.text());
+    if (stale.sent.length) return;
+    // the profile now up is the right one; leave it and open it again while the deletion is out
+    const deletion = pressDelete(p, s, undefined, false);
+    check("its own press asks and sends once", deletion.prompts() === 1 && deletion.sent.length === 1 && deletion.sent[0]!.pilot === "VegaQA", deletion.sent);
+    p.back();
+    await p.page.run(200);
+    await openProfile(p);
+    await stale.reply();
+    const ended = pressDelete(p, s);
+    check("signed out: not asked, nothing sent", !ended.prompts() && !ended.sent.length, ended.sent);
+    check("signed out: the login is up", /PILOT LOGIN/.test(p.page.text()) && !read(storage, "session"), p.page.text());
+  },
+  async "session: a deletion leaves another tab's sign-in and key alone"(s, open) {
+    current(s);
+    // a key is dropped only if this page owned the device at the press and the same key is still there
+    for (const [when, pilot, newKey, left] of [
+      ["before", "VegaQA", false, true],
+      ["before", "NovaQA", true, true],
+      ["during", "VegaQA", false, false],
+      ["during", "NovaQA", true, true],
+    ] as const) {
+      const tag = `${pilot} ${when}${newKey ? ", new key" : ""}`;
+      s.guests.delete("NovaQA");
+      const p = await guest(s, open);
+      const { storage } = p.page;
+      await openProfile(p);
+      let theirs = "";
+      const arrive = (): void => {
+        theirs = s.session(pilot);
+        storage.setItem("orion.session", theirs);
+        if (newKey) storage.setItem("orion.guestSecret", "key-other");
+      };
+      if (when === "before") arrive();
+      const deletion = pressDelete(p, s);
+      check(`${tag}: sent for the pilot shown`, deletion.prompts() === 1 && deletion.sent.length === 1 && deletion.sent[0]!.pilot === "NovaQA" && deletion.sent[0]!.token !== (theirs || null), deletion.sent);
+      if (when === "during") arrive();
+      const day = p.day;
+      await deletion.reply();
+      const key = read(storage, "guestSecret");
+      check(`${tag}: their sign-in and day are kept`, read(storage, "session") === theirs && same(p.day, day), p.day);
+      check(`${tag}: the key`, key === (left ? (newKey ? "key-other" : "key-NovaQA") : null));
+      check(`${tag}: this page goes to the menu`, !!p.page.$(".launch"), p.page.text());
+      await openProfile(p);
+      check(`${tag}: and is signed out`, /PILOT LOGIN/.test(p.page.text()), p.page.text());
+    }
+  },
+  async "session: a key that arrives during a deletion is kept"(s, open) {
+    current(s);
+    const p = await guest(s, open);
+    const { storage } = p.page;
+    storage.removeItem("orion.guestSecret");
+    await openProfile(p);
+    const deletion = pressDelete(p, s);
+    storage.setItem("orion.guestSecret", "key-arrived");
+    await deletion.reply();
+    check("signed out, the key kept", !read(storage, "session") && read(storage, "guestSecret") === "key-arrived");
+  },
+  async "session: a late deletion leaves the flight and the next pilot alone"(s, open) {
+    current(s);
+    for (const next of [null, "VegaQA", "NovaQA"]) {
+      const tag = next ?? "same pilot";
+      s.guests.delete("NovaQA");
+      s.filed = [];
+      const p = await guest(s, open);
+      const { storage } = p.page;
+      await openProfile(p);
+      const deletion = pressDelete(p, s);
+      p.back();
+      await p.page.run(200);
+      if (next) {
+        await openProfile(p);
+        p.page.tap(/^Sign out$/);
+        await settle();
+        if (next === "VegaQA") {
+          await openProfile(p);
+          p.submitLogin(next, "password2");
+          await settle();
+        } else {
+          await p.fly(450);
+          await p.saveAs(next);
+        }
+      }
+      const held = read(storage, "session");
+      check(`${tag}: signed in before the reply`, s.sessions.get(held ?? "") === (next ?? "NovaQA"));
+      await p.launch();
+      const screen = p.page.text();
+      await deletion.reply();
+      check(`${tag}: the flight goes on`, p.hook.state === "playing" && p.page.text() === screen && !p.page.$(".launch"), p.page.text());
+      check(`${tag}: the sign-in stored`, read(storage, "session") === (next ? held : null), read(storage, "session"));
+      await p.crash(520);
+      await settle();
+      const filed = s.filed.filter((f) => f.score === 520);
+      if (next) check(`${tag}: filed for the next pilot`, filed.length === 1 && filed[0]!.pilot === next, filed);
+      else check(`${tag}: the result asks for a name`, p.live && !filed.length, p.slot);
+    }
+  },
+  async "session: no late guest reply brings a key back after a deletion"(s, open) {
+    current(s);
+    const p = await open();
+    await p.fly(400);
+    const signup = s.hold("/api/auth/guest");
+    await p.saveAs("NovaQA");
+    p.base();
+    await p.page.run(300);
+    await openProfile(p);
+    p.submitLogin("VegaQA", "password2");
+    await settle();
+    await openProfile(p);
+    const deletion = pressDelete(p, s);
+    p.back();
+    await p.page.run(200);
+    await openProfile(p);
+    p.page.tap(/^Sign out$/);
+    await settle();
+    await openProfile(p);
+    p.submitLogin("OrbitQA", "password1");
+    await settle();
+    const held = read(p.page.storage, "session");
+    await deletion.reply();
+    await signup();
+    check("the pilot signed in since stays, no key stored", s.sessions.get(held ?? "") === "OrbitQA" && read(p.page.storage, "session") === held && !read(p.page.storage, "guestSecret"));
+  },
 };
 
 /** The pilot's own profile, or the login screen when nobody is signed in. */
 async function openProfile(p: Pilot): Promise<void> {
   p.page.$(".lobby-id-btn, .v3-id")!.click();
   await settle();
+}
+
+/** NovaQA, a guest just saved from a flight of 400, back at the menu. */
+async function guest(s: Server, open: Open): Promise<Pilot> {
+  const p = await open();
+  await p.fly(400);
+  await p.saveAs("NovaQA");
+  p.base();
+  await p.page.run(300);
+  const { storage } = p.page;
+  if (s.sessions.get(read(storage, "session") ?? "") !== "NovaQA" || !read(storage, "guestSecret")) throw new Error(`no guest: ${p.page.text()}`);
+  return p;
+}
+
+/**
+ * Press Delete account and say yes. The fixture answers "deleted" once `reply` is called and
+ * deletes nothing. `hold: false` uses the answer an earlier press that sent nothing left waiting.
+ */
+function pressDelete(p: Pilot, s: Server, then: Handler = () => ({ body: { ok: true } }), hold = true) {
+  let prompts = 0;
+  p.page.window.confirm = () => (prompts++, true);
+  const before = s.to("/api/me").length;
+  const reply = hold ? s.hold("/api/me", then) : settle;
+  p.page.tap(/^Delete account$/);
+  return { before, reply, prompts: () => prompts, sent: s.to("/api/me").slice(before) };
 }
 
 /** Pick the latest past patrol this pilot can fly from the calendar. */

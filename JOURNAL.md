@@ -4,6 +4,15 @@ Newest first. Every substantive change gets a dated entry here (what changed,
 why, commit hash, follow-ups), committed together with the work. See
 `AGENTS.md` -> "Recording your work".
 
+## 2026-12-20 PT: Delete account only ever deletes the pilot on screen
+
+- Why: a login that landed late could leave the earlier pilot's profile up while Delete account asked for, and deleted, the pilot signed in now. A deletion's reply also cleared whatever sign-in and guest key the device held by then, another tab's included, and put the menu over a later flight. Deleting a password pilot took an earlier guest's key, so that guest could never sign back in.
+- What (`src/community.ts`): the profile remembers the session it was built for. If it differs at the press, the current profile or the login comes up, with no question and no request. After a deletion, the account bookkeeping runs only if it ended this page's session, and the menu comes up only if the profile is still on screen.
+- What (`src/api.ts`, `deleteAccount` only): success ends the page's session only if it is still the one that asked, and drops the device's token only if it is still that one. It drops the guest key only if the pilot was a guest, this page owned the device at the press, and the same key is still stored. It returns whether it ended the page's session.
+- Tests: seven "session:" cases in `scripts/test-guest-save.ts`, in both layouts. Six failed on the code before; ordinary guest deletion passed and stays covered. No earlier expectation changed. Fake replies and simulated pages only: no account was deleted, not checked in a browser or on a device. Full `npm test` not run here.
+- Limits: a guest with no key of their own, or two guests saved in a row on one device, share one key slot, so a deletion can keep a dead key or drop the other guest's. Comparing a stored value and removing it are two steps, so another tab writing exactly between them can still lose. Someone who left the profile for the menu before the reply sees the deleted pilot there until it is drawn again.
+- No new copy, stored shape unchanged. Commit: `git log --grep "only ever deletes the pilot on screen"`.
+
 ## 2026-12-20 PT: An earlier pilot's request no longer blocks the next pilot's score
 
 - Why: a profile save still out when its pilot signed out could fail during the next pilot's flight. It marked the server offline, so that flight's score was never sent and the result stayed on "Scoring…". In the app, a 401 to an earlier sign-in's request also reported the new one as rejected.
