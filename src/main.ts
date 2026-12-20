@@ -2995,8 +2995,14 @@ function onGameOver(): void {
           day.date === spent.date && day.ownerSince !== undefined && day.ownerSince === pilot.ownerSince &&
           ((day.quits ?? 0) > 0 || (day.used === 0 && !day.handovers)) && filed + (day.quits ?? 0) > day.used
         ) {
-          syncDailyAttemptsFromServer(server, pilot.owner, pilot.ownerSince, false);
-          catchUpDays();
+          // The refund above is already saved. This record is larger and may not fit: a full storage
+          // must not stop the result screen, so only that refusal is ignored here.
+          try {
+            syncDailyAttemptsFromServer(server, pilot.owner, pilot.ownerSince, false);
+            catchUpDays();
+          } catch (e) {
+            if (!(e instanceof DOMException && e.name === "QuotaExceededError")) throw e;
+          }
         }
       }
     } else if (activeFlight.early) {

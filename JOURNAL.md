@@ -4,6 +4,26 @@ Newest first. Every substantive change gets a dated entry here (what changed,
 why, commit hash, follow-ups), committed together with the work. See
 `AGENTS.md` -> "Recording your work".
 
+## 2026-12-20 PT | A full storage no longer stops the result after a free death
+
+Found by Sam (`--refundquota`), `scores.safeRetry` off, simulated. In the entry below, the profile reapplied after the refund can need a larger saved day than the refund itself (156 characters grows to 169 when `raisedTo` is added in this fixture). When storage permits the replacement but refuses the growth, the write threw a `QuotaExceededError` inside `onGameOver`, which can stop the game from reaching the result.
+
+- In `onGameOver`, only the two calls added below (`syncDailyAttemptsFromServer` and `catchUpDays`) are wrapped together. A `DOMException` named `QuotaExceededError` is ignored there. Every other error is thrown again.
+- The refund and the two local decrements before it are already saved and are unchanged, as are the conditions, the early branch and the rest of the game-over work. No general storage fallback.
+
+`src/main.ts` only. No test, `save.ts`, server, storage shape or wording change.
+
+Checks: `--refundquota` was 0/2 on the entry below (both layouts: the 156 write succeeds, the 169 write throws) and is 2/2 on this commit. TypeScript, `test:result-board` 698/698, `test:archive-isolation` 498, `test:challenge-pilots` 14, the other assigned suites and `sim-test` pass. No test expectation changed.
+
+Known limits:
+- After the refused write the page can still show the right count from its profile, while the stored day stays one too low. Another page reading that stored day can see the low count until a successful refresh.
+- Not covered: a failure of the original refund write, a general storage loss.
+- Simulated quota and a test-managed loopback score lab. Not looked at in a browser, in the app or on a phone.
+
+Correction to the entry below: `--quitrefund` is 2/8 with only "after remote" passing. The misses are alone, after refresh and after local quit, not "after remote".
+
+Local QA only, not for promotion. Find this commit with `git log -1 --format=%h --grep="Keep the result when the larger saved day does not fit"`.
+
 ## 2026-12-20 PT | A free death no longer drops the day below this page's own profile
 
 Found by Sam (`--refundfloor`, `--refundhistory`), narrowed by the independent review, `scores.safeRetry` off, simulated. A pilot quits here, launches again, another device files 310, this page reads its profile (filed 1), then the flight dies free. The refund left the day at one, under the quit plus the filing, and a second page on the same account that never saw the filing was offered two more ranked launches, so a fourth was really flown.
