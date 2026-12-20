@@ -13,6 +13,7 @@ import { createServer } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
+import { dailyNumber } from "../src/share";
 import { FakeStorage, Page, settle, type FakeElement } from "./lib/fake-page";
 
 const only = process.argv[2];
@@ -30,6 +31,9 @@ function check(label: string, ok: unknown, detail: unknown = ""): void {
 
 const DAY = "2026-12-19";
 const NOON = Date.parse(`${DAY}T20:00:00Z`); // noon Pacific
+const NEXT = "2026-12-20";
+const LATE = Date.parse(`${NEXT}T07:59:20Z`); // 40 s before midnight Pacific
+const number = (day: string): number => dailyNumber(new Date(`${day}T12:00:00Z`));
 const TAKEN = "that callsign is taken, pick another name";
 
 type Reply = { status?: number; body?: unknown; lost?: boolean; cut?: boolean };
@@ -46,6 +50,8 @@ class Server {
   /** Next replies for a path, used up in order before the normal rules apply. */
   private next = new Map<string, Handler[]>();
   fairness = false;
+  /** Challenge links on, with RivalQA's live run of 600 behind ?c=1234567. */
+  rival = false;
   constructor(private layout: "current" | "original") {}
 
   on(path: string, ...h: Handler[]): void {
@@ -114,10 +120,13 @@ class Server {
                 "ui.hud": flag({ paceChip: true }), // reads the board in flight
                 "ui.funnel": flag({ skipIntroGate: true, skipControlModalAfterFirst: true, skippableFirstFlight: true }),
                 ...(this.fairness ? { "daily.fairness": flag({ rankedAttempts: 3, unrankedAfterCap: true, enforceForGold: true }) } : {}),
+                ...(this.rival ? { "ui.challenge": flag({ mint: true, lobbyBanner: true, paceTarget: true, resultLine: true, challengeBack: true, ogMeta: true }) } : {}),
               },
             },
           },
         };
+      case "/api/challenge/1234567":
+        return { body: { active: true, status: "live", callsign: "RivalQA", score: 600, patrolDate: DAY, patrolNumber: number(DAY) } };
       case "/api/auth/guest": {
         const name = String(body.callsign);
         if (this.pilots.has(name)) return { status: 409, body: { error: "that callsign belongs to a registered pilot" } };
@@ -179,6 +188,19 @@ class Pilot {
   }
   get slot(): string {
     return this.page.text("#rank-line");
+  }
+  /** What the challenge button says, "" when there is none to see. */
+  get challenge(): string {
+    const b = this.page.$("#challenge-back-btn");
+    return b && !b.hidden ? b.textContent : "";
+  }
+  /** Press Share on the result and return the text it copied. */
+  async share(): Promise<string> {
+    let text = "";
+    this.page.window.navigator.clipboard = { writeText: async (t: string) => void (text = t) };
+    this.page.$(".gameover-actions .share-btn")!.click();
+    await settle();
+    return text;
   }
   get flights(): number {
     return this.server.to("/api/run-token").length;
@@ -741,6 +763,169 @@ const cases: Record<string, Case> = {
     await settle();
     check("retry files it once", s.filed.length === 1 && /OrbitQA/i.test(p.slot), p.slot);
     check("never logged as a guest", !s.to("/api/runs").length);
+  },
+
+  // --- 7. midnight Pacific ---
+  async "signed-in retry after midnight"(s, open) {
+    const storage = new FakeStorage();
+    storage.setItem("orion.session", s.session("OrbitQA"));
+    const p = await open(storage, LATE);
+    s.on("/api/scores", () => ({ status: 500, body: {} }));
+    await p.fly(1000);
+    check("first send failed on the launch day", p.day.date === DAY && !!p.page.button(/^Retry$/, "#rank-line"), p.slot);
+    p.page.now += 60_000;
+    p.page.tap(/^Retry$/, "#rank-line");
+    await settle();
+    check("request unchanged, still undated", s.filed.length === 1 && !("dailyDate" in s.to("/api/scores")[1]!.body));
+    check("ranked as today's", /#7/.test(p.slot) && !/Dec 19/.test(p.slot), p.slot);
+    check("on the new day's record", p.day.date === NEXT && p.day.best?.score === 1000 && p.day.best?.rank === 7, p.day);
+    const text = await p.share();
+    check("shared as the new patrol, with its rank", text.includes(`Patrol #${number(NEXT)}\n`) && text.includes("#7 today"), text);
+  },
+  async "reply after midnight to an earlier send"(s, open) {
+    s.rival = true;
+    const storage = new FakeStorage();
+    storage.setItem("orion.session", s.session("OrbitQA"));
+    const p = await open(storage, LATE, { search: "?c=1234567" });
+    const score = s.hold("/api/scores");
+    await p.fly(1000);
+    check("send-back offered", /Challenge RivalQA back/.test(p.challenge), p.challenge);
+    p.page.now += 60_000;
+    await score();
+    check("ranked on the day it was sent", /Dec 19 board/.test(p.slot), p.slot);
+    check("new day's record untouched", p.day.date !== NEXT || !p.day.best, p.day);
+    check("no send-back for a closed patrol", !p.challenge, p.challenge);
+    const text = await p.share();
+    check("shared as the patrol it is on, without a rank for today", text.includes(`Patrol #${number(DAY)}\n`) && !/today/.test(text), text);
+  },
+  async "guest flight that ends after its patrol"(s, open) {
+    const p = await open(undefined, LATE);
+    await p.launch();
+    p.page.now += 60_000;
+    await p.crash(3000);
+    check("reported closed", /Dec 19 patrol has closed/.test(p.slot) && !p.name, p.slot);
+    check("not on the new day's record", p.day.date !== NEXT || !p.day.best, p.day);
+    const text = await p.share();
+    check("shared as the patrol it flew", text.includes(`Patrol #${number(DAY)}\n`) && text.includes("attempt 1/"), text);
+    await p.fly(1000);
+    await p.saveAs("NovaTest");
+    check("the next flight gets its own record and rank", p.day.best?.score === 1000 && p.day.best?.rank === 7 && s.to("/api/scores")[0]?.body.dailyDate === NEXT, p.day);
+  },
+
+  // --- 8. the challenge button ---
+  async "challenge button follows the form"(s, open) {
+    s.rival = true;
+    s.guests.set("Nova", "someone-else");
+    const p = await open(undefined, NOON, { search: "?c=1234567" });
+    await p.fly(1000);
+    const ask = (): FakeElement => p.page.button(/Name your callsign/, ".gameover-actions")!;
+    ask().click();
+    check("opens the name field", p.page.document.activeElement === p.name);
+    const signup = s.hold("/api/auth/guest");
+    await p.saveAs("Nova");
+    check("held while the name is out", ask().disabled);
+    await signup();
+    check("offered again with the form", p.live && !ask().disabled, p.challenge);
+    const score = s.hold("/api/scores");
+    await p.saveAs("NovaTwo");
+    check("held while the score is out", ask().disabled);
+    await score();
+    await p.page.run(100);
+    check("send-back once saved", /Challenge RivalQA back/.test(p.challenge) && !p.page.$("#challenge-back-btn")!.disabled, p.challenge);
+  },
+  async "no name asked without a form"(s, open) {
+    s.rival = true;
+    const p = await open(undefined, NOON, { search: "?c=1234567" });
+    await p.fly(1000);
+    await p.openSignIn();
+    const login = s.hold("/api/auth/login");
+    p.submitLogin("OrbitQA", "password1");
+    p.back();
+    await p.page.run(300);
+    check("back with the form: offered", /Name your callsign/.test(p.challenge), p.challenge);
+    const button = p.page.$("#challenge-back-btn")!;
+    button.focus();
+    await login();
+    check("asking to save as a pilot: hidden", /Save this score as OrbitQA\?/.test(p.slot) && !p.challenge, p.challenge);
+    const flights = p.flights;
+    p.page.key("Space");
+    await p.page.run(1500);
+    p.page.key("Space");
+    await p.page.run(1500);
+    check("keys that were on it do not fly over the unsaved score", p.onResult && p.flights === flights, p.hook.state);
+    s.on("/api/scores", () => ({ status: 429, body: { error: "too many submissions" } }));
+    p.page.tap(/Save score/, "#rank-line");
+    await settle();
+    check("not saved yet: hidden", /not saved yet/.test(p.slot) && !p.challenge, p.challenge);
+    p.page.tap(/^Retry$/, "#rank-line");
+    await settle();
+    await p.page.run(100);
+    check("send-back once saved", s.filed.length === 1 && /Challenge RivalQA back/.test(p.challenge), p.challenge);
+  },
+
+  // --- 9. flying again from the keyboard ---
+  async "space flies from a settled rank, nothing sooner"(s, open) {
+    const p = await open();
+    await p.fly(1000);
+    const flights = p.flights;
+    s.on("/api/scores", () => ({ status: 429, body: { error: "too many submissions" } }));
+    await p.saveAs("NovaTest");
+    await p.page.run(1500);
+    check("focus is on the rank slot, Retry is up", p.page.document.activeElement.id === "rank-line" && !!p.page.button(/^Retry$/));
+    p.page.key("Space");
+    await p.page.run(1500);
+    check("Space does not leave a score that can still be saved", p.onResult && p.flights === flights, p.hook.state);
+    p.page.button(/^Retry$/, "#rank-line")!.focus();
+    p.page.key("Enter");
+    await settle();
+    p.page.key("Space");
+    p.page.keydown("Space", true);
+    await p.page.run(1500);
+    p.page.keydown("Space", true);
+    p.page.key("Enter");
+    await p.page.run(1500);
+    check("nor a key right behind the rank, a held one, or Enter", s.filed.length === 1 && p.onResult && p.flights === flights, p.hook.state);
+    check("focus still on the rank", p.page.document.activeElement.id === "rank-line");
+    p.page.key("Space");
+    await p.airborne();
+    check("a new Space flies, once", p.flights === flights + 1 && p.day.used === 2, p.day);
+  },
+  async "direct login shows the save, and its keys do not fly"(s, open) {
+    s.rival = true;
+    const p = await open(undefined, NOON, { search: "?c=1234567" });
+    await p.fly(1000);
+    const flights = p.flights;
+    await p.openSignIn();
+    const score = s.hold("/api/scores");
+    p.submitLogin("OrbitQA", "password1");
+    await settle();
+    check("scoring, nothing to press", p.slot === "Scoring…" && !p.page.$("#rank-line button"), p.slot);
+    check("send-back waits", p.page.$("#challenge-back-btn")!.disabled);
+    p.page.key("Enter");
+    p.page.key("Space");
+    await p.page.run(1500);
+    check("a second Enter from the login stays on the result", p.onResult && p.flights === flights, p.hook.state);
+    await score();
+    await p.page.run(100);
+    check("ranked, sent once", s.to("/api/scores").length === 1 && /OrbitQA/i.test(p.slot), p.slot);
+    check("send-back ready", /Challenge RivalQA back/.test(p.challenge) && !p.page.$("#challenge-back-btn")!.disabled, p.challenge);
+  },
+
+  // --- 10. an older guest without a key ---
+  async "first key of an older guest"(s, open) {
+    for (const held of [null, "other-key"]) {
+      const storage = new FakeStorage();
+      storage.setItem("orion.session", s.session("PriorQA"));
+      const repair = s.hold("/api/auth/guest", () => ({
+        body: { existing: true, user: { callsign: "PriorQA", country: "CA" }, token: s.session("PriorQA"), guestSecret: "first-key" },
+      }));
+      await open(storage);
+      storage.setItem("orion.session", "other-tab");
+      if (held) storage.setItem("orion.guestSecret", held);
+      await repair();
+      check(`${held ?? "empty slot"}: newer session kept`, read(storage, "session") === "other-tab");
+      check(`${held ?? "empty slot"}: key only into an empty slot`, read(storage, "guestSecret") === (held ?? "first-key"), read(storage, "guestSecret"));
+    }
   },
 };
 

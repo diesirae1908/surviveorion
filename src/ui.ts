@@ -592,19 +592,29 @@ export class Ui {
     }
   }
 
-  /** Disable the send-back button (label kept) while the link mints. No-op if absent. */
+  /** Disable the challenge button (label kept) while a save is out or the link mints. No-op if absent. */
   holdChallengeBack(): void {
     const old = document.getElementById("challenge-back-btn") as HTMLButtonElement | null;
-    if (old) old.disabled = true;
+    if (!old) return;
+    if (document.activeElement === old) this.focusRankSlot();
+    old.disabled = true;
   }
 
-  /** Swap in the real send-back button once the mint settled (also after a guest names itself). No-op if absent. */
+  /**
+   * Swap the challenge button for the one that works now. Null leaves a hidden marker in its
+   * place, so a name form that comes back can offer it again. No-op if the result never had one.
+   */
   replaceChallengeBack(m: ChallengeResultModel | null): void {
     const old = document.getElementById("challenge-back-btn");
     if (!old) return;
-    const next = this.challengeBackButton(m);
-    if (next) old.replaceWith(next);
-    else old.remove();
+    let next = this.challengeBackButton(m);
+    if (!next) {
+      next = this.el("span", "", "");
+      next.id = "challenge-back-btn";
+      next.hidden = true;
+    }
+    if (document.activeElement === old) this.focusRankSlot();
+    old.replaceWith(next);
   }
 
   private lobbyWeekServer = new Map<string, ServerDayEntry>();
@@ -4497,7 +4507,8 @@ export class Ui {
   /**
    * Replace what the rank slot shows. If the keyboard was in there (the name field, Save,
    * Retry) focus moves to the slot itself: never to the page, where the next Enter or Space
-   * is "fly again", and never to a button a repeated key would press.
+   * is "fly again", and never to a button a repeated key would press. main.ts decides when a
+   * key pressed there may fly again.
    */
   private fillRankSlot(build: (line: HTMLElement) => void): void {
     const line = document.getElementById("rank-line");
@@ -4505,9 +4516,21 @@ export class Ui {
     const hadFocus = line.contains(document.activeElement);
     line.innerHTML = "";
     build(line);
-    if (!hadFocus) return;
+    if (hadFocus) this.focusRankSlot();
+  }
+
+  private focusRankSlot(): void {
+    const line = document.getElementById("rank-line");
+    if (!line) return;
     line.tabIndex = -1;
     line.focus({ preventScroll: true });
+    this.noteKeysMoved();
+  }
+
+  /** When what the keyboard acts on last changed under the pilot (performance.now ms). */
+  keysMovedAt = -Infinity;
+  noteKeysMoved(): void {
+    this.keysMovedAt = performance.now();
   }
 
   private paintGameOverRank(line: HTMLElement, data: GameOverRankResult): void {

@@ -966,7 +966,10 @@ interface FinishedRun {
   /** Exactly what is filed for it. */
   run: Parameters<Api["submitScore"]>[0];
   score: number;
-  /** Patrol date it launched on. */
+  /**
+   * Patrol date of the board it is filed on: the launch date, except for a flight that files
+   * itself undated, which takes the date of its latest send (see dateSend).
+   */
   day: string;
   daily: boolean;
   refunded: boolean;
@@ -1148,10 +1151,15 @@ function shareCurrent(format: ShareFormat): Promise<ShareOutcome> {
         : undefined;
   // ui.challenge: {} unless the switch is on and the pilot's own link is already cached
   const extras = challengeShareExtras(state === "gameover" && lastRunShare ? lastRunShare.score : null);
+  // a result left up past midnight still shares the patrol it is ranked on
+  const own =
+    state === "gameover" && finishedRun?.run.daily && !finishedRun.archive && !PREVIEW_ACTIVE ? finishedRun : null;
   return sharePatrol(
     {
-      dayNumber: dailyNumber(),
+      dayNumber: own ? dailyNumber(new Date(`${own.day}T12:00:00Z`)) : dailyNumber(),
       ...source,
+      // the card reads "#N today"
+      rank: own && patrolClosed(own) ? null : source.rank,
       maxAttempts: rankedDailyCap(),
       mutatorNames: sourceMutatorNames ?? todaysMutatorNames,
       medal,
@@ -2616,9 +2624,12 @@ function showGameOverUi(): void {
   }
   const finished = freezeRun();
   finishedRun = finished;
+  if (flownByCurrentPilot()) dateSend(finished);
+  // a guest's flight that ended after its patrol did: it keeps that patrol, out of today's record
+  const closed = !PREVIEW_ACTIVE && patrolClosed(finished);
   const cappedDaily = DAILY_ONLY && runIsDaily;
-  const mutatorsToday = cappedDaily ? todaysMutators() : [];
-  const runPatrolDate = currentPatrolDateStr();
+  const mutatorsToday = !cappedDaily ? [] : closed ? getActiveMutators() : todaysMutators();
+  const runPatrolDate = closed ? finished.day : currentPatrolDateStr();
   // a refunded, preview, or unranked practice run never updates today's
   // best-of-day entry, medal record, or daily board submission.
   let dailyMedal: { tier: import("./medals").MedalTier | null; hint: string | null } | undefined;
@@ -2627,7 +2638,7 @@ function showGameOverUi(): void {
   // best-of-day before this run lands, for the review prompt's "first medal / upgrade" test
   const dayBestBefore = cappedDaily && !PREVIEW_ACTIVE && !runIsUnranked ? dailyBestScoreToday() : 0;
   if (cappedDaily && !runRefunded && !runIsUnranked) {
-    if (!PREVIEW_ACTIVE) {
+    if (!PREVIEW_ACTIVE && !closed) {
       // remember the run for the share card (rank arrives with the submit)
       recordDailyResult({
         score: Math.floor(world.score),
@@ -2642,13 +2653,13 @@ function showGameOverUi(): void {
       const thresholds = medalThresholdsFor(mutatorsToday, runPatrolDate, PREVIEW_FLAGS);
       resultThresholds = thresholds;
       const scoreNow = Math.floor(world.score);
-      const bestScoreToday = PREVIEW_ACTIVE ? scoreNow : dailyBestScoreToday();
+      const bestScoreToday = PREVIEW_ACTIVE || closed ? scoreNow : dailyBestScoreToday();
       const medalTier = medalForScore(bestScoreToday, thresholds);
       dailyMedal = {
         tier: medalTier,
         hint: goalLine(scoreNow, thresholds, cachedCombinedDaily ?? [], bestScoreToday),
       };
-      if (!medalTier) {
+      if (!medalTier && !closed) {
         void loadCombinedDailyBoard().then((board) => {
           if (finishedRun !== finished) return;
           ui.setGameOverGoalLine(goalLine(scoreNow, thresholds, board ?? [], bestScoreToday));
@@ -2660,7 +2671,12 @@ function showGameOverUi(): void {
       time: world.time,
       maxMultiplier: world.maxMultiplier,
       rank: null,
-      attempt: PREVIEW_ACTIVE ? 1 : loadDailyAttempts().used,
+      // past midnight the day's count starts over, or sits in the history for a closed patrol
+      attempt: PREVIEW_ACTIVE
+        ? 1
+        : Math.max(1, closed
+          ? (loadDailyHistory().find((d) => d.date === finished.day)?.attemptsUsed ?? 1)
+          : loadDailyAttempts().used),
       mutatorNames: mutatorsToday.length > 0 ? mutatorsToday.map((m) => m.name) : undefined,
       medal: dailyMedal?.tier,
       preview: PREVIEW_ACTIVE,
@@ -2764,6 +2780,25 @@ function isCurrentPilot(pilot: UserInfo | null): boolean {
   return !!pilot && api.signedIn && api.user?.callsign.toLowerCase() === pilot.callsign.toLowerCase();
 }
 
+/**
+ * The flight began signed in and that pilot still is, so it files itself. A launch can precede
+ * the boot /api/me, so a held session with no name yet counts as signed in.
+ */
+function flownByCurrentPilot(): boolean {
+  if (!api.signedIn || !runPilot.held) return false;
+  return !runPilot.callsign || isCurrentPilot({ callsign: runPilot.callsign, country: "" });
+}
+
+/**
+ * Date a score at the moment it is sent. An explicit date is the board's. Without one the server
+ * uses its own day and its reply does not say which, so this device's patrol date at the send
+ * stands in for it. Limit: a wrong device clock, or a request still on its way as midnight
+ * passes, can name the day on the other side.
+ */
+function dateSend(f: FinishedRun): void {
+  if (f.run.daily && !f.run.dailyDate) f.day = patrolDateStr();
+}
+
 /** A live patrol whose day ended: its board takes no more scores. */
 function patrolClosed(f: FinishedRun): boolean {
   return f.run.daily === true && !f.archive && f.day !== patrolDateStr();
@@ -2796,6 +2831,7 @@ function renderRankResult(r: SubmitResult, f: FinishedRun): void {
   const closed = patrolClosed(f);
   const shows = resultShows(f);
   const current = isCurrentPilot(f.pilot);
+  let minting = false;
   // daily-only site: the submit response carries the rank for the share card
   if (DAILY_ONLY && f.daily && r.dailyRank) {
     // the share line reads "#N today", so a closed patrol leaves it out
@@ -2805,6 +2841,7 @@ function renderRankResult(r: SubmitResult, f: FinishedRun): void {
     // The send-back button is held disabled until the mint settles (capped at 3 s, then the
     // plain share), so a tap cannot go out without the link. The share never awaits in its handler.
     if (shows && current && !closed && challengeAllowed()) {
+      minting = true;
       const holdGuestShare =
         api.isGuest && clientFlagsSnapshot(PREVIEW_FLAGS).funnel?.guestChallengeMint === true;
       ui.holdChallengeBack();
@@ -2818,6 +2855,7 @@ function renderRankResult(r: SubmitResult, f: FinishedRun): void {
     }
   }
   if (!shows) return;
+  if (!minting) ui.replaceChallengeBack(current && !closed ? challengeResultFor(f.score, false) : null);
   ui.setGameOverRank(
     // deriveGameOverRank sanitizes opts.callsign internally (it's the
     // account's raw callsign, and `me` renders into a screenshot-prone
@@ -2853,9 +2891,7 @@ function submitRun(f: FinishedRun): void {
     for (const other of unfiledToday) if (other.day !== f.day) unfiledToday.delete(other);
     unfiledToday.add(f);
   }
-  // Flown signed in and still that pilot: file it right away. A launch can precede the boot
-  // /api/me, so a held session with no name yet counts as signed in.
-  if (api.signedIn && runPilot.held && (!runPilot.callsign || isCurrentPilot({ callsign: runPilot.callsign, country: "" }))) {
+  if (flownByCurrentPilot()) {
     f.pilot = { ...api.user! };
     f.dayOwner = loadDailyAttempts().owner;
     if (api.online) fileSignedInRun(f);
@@ -2865,6 +2901,7 @@ function submitRun(f: FinishedRun): void {
   if (api.online) void api.logRun(f.run).catch(() => {}); // analytics only, fire-and-forget
   if (f.run.timeSurvived < MIN_FILED_SECONDS) {
     ui.clearGameOverRankSlot(); // the server refuses it whoever asks: no name to give
+    ui.replaceChallengeBack(null);
     return;
   }
   // filed on the patrol it was flown on, however long the name takes
@@ -2886,6 +2923,7 @@ function fileSignedInRun(f: FinishedRun): void {
     return;
   }
   f.save = "sending";
+  dateSend(f);
   // retry bypasses the api.online gate: a transient failure marks us offline
   api.submitScore(f.run).then(
     (r) => {
@@ -2911,9 +2949,28 @@ function showProvisionalRank(f: FinishedRun, board: { callsign: string; score: n
   if (f.provisional && f.form?.live) f.form.setProvisional(f.provisional);
 }
 
-/** Draw where a guest-flown result stands. A live form is updated in place, never rebuilt. */
+/** Draw where a guest-flown result stands, and the challenge action that goes with it. */
 function paintSave(f: FinishedRun, error = ""): void {
   if (!resultShows(f)) return;
+  paintSaveSlot(f, error);
+  syncChallengeBack(f);
+}
+
+/**
+ * An unsaved result's challenge button asks for a name, so it is offered only while there is a
+ * form to type one in, and held while a save is out. renderRankResult makes it the send-back.
+ */
+function syncChallengeBack(f: FinishedRun): void {
+  if (!resultShows(f) || f.save === "saved" || f.save === "none") return;
+  if (f.save === "claiming" || f.save === "sending" || (f.save === "open" && guestClaim)) {
+    ui.holdChallengeBack();
+    return;
+  }
+  ui.replaceChallengeBack(f.save === "open" && f.form?.live ? challengeResultFor(f.score, true) : null);
+}
+
+/** A live form is updated in place, never rebuilt. A save on its way leaves the slot as it is. */
+function paintSaveSlot(f: FinishedRun, error: string): void {
   switch (f.save) {
     case "open": {
       if (api.signedIn && !guestClaim) {
@@ -2978,16 +3035,18 @@ function reopenResult(f: FinishedRun): void {
     if (f.share) f.share.medal = view.dailyMedal.tier;
   }
   ui.showGameOver(view);
+  ui.noteKeysMoved();
   paintSave(f);
 }
 
 /** Signed in without leaving the sign-in this result opened: that is the choice to save, once. */
 function signedInFromResult(f: FinishedRun): void {
   if (!resultShows(f)) return;
+  if (f.save === "open" && !guestClaim && api.signedIn) {
+    f.pilot = { ...api.user! };
+    void fileGuestRun(f); // sent before the repaint: the result comes back scoring, not asking again
+  }
   reopenResult(f);
-  if (f.save !== "open" || guestClaim || !api.signedIn) return;
-  f.pilot = { ...api.user! };
-  void fileGuestRun(f);
 }
 
 /** Create (or reopen) the guest pilot, then file this flight for them. */
@@ -3001,6 +3060,7 @@ async function saveAsGuest(f: FinishedRun, name: string): Promise<void> {
   const claim = { name, wanted: true };
   guestClaim = claim;
   f.save = "claiming";
+  syncChallengeBack(f);
   let existing = false;
   let refusal = "";
   try {
@@ -3039,6 +3099,7 @@ async function fileGuestRun(f: FinishedRun): Promise<void> {
     return paintSave(f);
   }
   f.save = "sending";
+  syncChallengeBack(f);
   let r: SubmitResult;
   try {
     r = await api.fileScore(f.run);
@@ -3615,6 +3676,18 @@ if (!IS_NATIVE_PLAY) {
     ui.showIntroGate(enterFromGate);
   }
 }
+/**
+ * Whether Space or Enter on a result asks for another flight. Not in the beat after the result
+ * changed under the keyboard (a form replaced by its rank, the way back from sign-in): that key
+ * was meant for what was there before. With focus left on the rank slot only Space flies, as the
+ * hint says, and only once nothing is left to save there. Enter is the name form's own key.
+ */
+function resultTakesKey(e: KeyboardEvent): boolean {
+  if (performance.now() - ui.keysMovedAt < INTRO_SKIP_AFTER * 1000) return false;
+  if (!(e.target instanceof HTMLElement) || !e.target.closest(".rank-line")) return true;
+  const save = finishedRun?.save;
+  return e.code === "Space" && save !== "open" && save !== "claiming" && save !== "sending" && save !== "retry";
+}
 // keyboard players can enter with any key; any input after a short beat skips
 window.addEventListener("keydown", (e) => {
   if (e.repeat) return;
@@ -3626,10 +3699,10 @@ window.addEventListener("keydown", (e) => {
   } else if (state === "intro" && fx && fx.t * INTRO_SECONDS > INTRO_SKIP_AFTER) {
     endIntro();
   } else if (state === "gameover" && gameOverUiShown && (e.code === "Space" || e.code === "Enter")) {
-    // a focused button or link is being pressed, the sign-in screen is up, or the rank slot
-    // took focus from the name form: none of those asks for another flight
-    if (isControlTarget(e.target) || (e.target instanceof HTMLElement && e.target.closest(".rank-line"))) return;
+    // a focused button or link is being pressed, or the sign-in screen is up
+    if (isControlTarget(e.target)) return;
     if (community.isOpen || ui.hasPatrolComplete()) return;
+    if (!resultTakesKey(e)) return;
     doLaunch(true); // instant retry without reaching for the mouse
   } else {
     skipDeathCinematic();

@@ -682,6 +682,8 @@ export class Page {
       Image: class extends FakeElement {
         constructor() {
           super(document, "img");
+          // no files here: every picture fails to load, as it would offline
+          setImmediate(() => this.dispatchEvent(new FakeEvent("error")));
         }
       },
       Audio: class extends FakeElement {

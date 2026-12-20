@@ -4,6 +4,18 @@ Newest first. Every substantive change gets a dated entry here (what changed,
 why, commit hash, follow-ups), committed together with the work. See
 `AGENTS.md` -> "Recording your work".
 
+## 2026-12-19 PT: A result stays on its own patrol, and its actions work when shown
+
+- Why: review of the first guest save found five gaps. A signed-in flight filed after midnight was labelled with the day before and left out of the new day's record. Space did nothing on a saved rank despite the hint. The challenge button asked for a name with no field left. An older guest's first key was dropped when the session changed during startup repair. A direct login showed the save question again while the score was already out.
+- What (patrol date, `src/main.ts`): the signed-in web request is unchanged and still undated, so the server files it on its own day. The result now takes the patrol date of each send, Retry included, and uses that one date for the rank, the local record, the share and the challenge link. A late reply keeps the date of its send. A guest flight that ends after its patrol keeps that patrol's mutators, medal and share number, and no longer enters the new day's record, where it could take a later flight's rank. A closed patrol is shared without "#N today".
+- What (keys, `src/main.ts`, `src/ui.ts`): a new Space on a settled rank flies again. Ignored: any key within half a second of the form being replaced or of coming back from sign-in (the existing intro skip beat), held keys, Enter on the rank slot, and Space there while a score can still be saved or retried.
+- What (challenge button): it offers the name only while there is a form to type it in, is held while a save is out, is hidden when neither applies, comes back with the form, and becomes the send-back after a save.
+- What (login, `src/main.ts`): after a direct login the result comes back on "Scoring…". A login that lands after Back still asks first.
+- What (`src/api.ts`): a first key that arrives after the session changed is kept for an older guest too, only in an empty slot and never after an account was deleted on this page.
+- Tests: eight new cases in `scripts/test-guest-save.ts`, in both layouts. 38 of its 342 checks fail on the 8bcf904 client. No earlier check changed. Pictures on the fake page now fail to load instead of never answering, so the share can be read. Not checked in a browser.
+- Limits: the reply does not name the day it was filed on, so a wrong device clock, or a request on its way as midnight passes, can still show the other day. A signed-in Retry after a lost reply can still file twice. One device holds one guest key, so the first key stored wins. Attempt counts across midnight are unchanged.
+- Commit: `git log --grep "Result lifecycle"`.
+
 ## 2026-12-19 PT: First guest save keeps its flight, pilot and keys straight
 
 - Why: a guest's first save could send twice, launch a flight from Enter or Space, file or rank the wrong flight, adopt a pilot after leaving, store a cut signup reply, or claim a save that was not confirmed. The Save button also squeezed the name field in the current result layout.

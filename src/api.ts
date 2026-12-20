@@ -519,9 +519,9 @@ export class Api {
       keyNow !== deviceKey ||
       !stillWanted()
     ) {
-      // keep the only key to a name this request just created, never over another key
-      // and never after an account was deleted here
-      if (key && !existing && deviceKey === null && keyNow === null && this.deletions === deletions) {
+      // the server hands a key out once, to a new guest or to an older one that had none:
+      // keep it, never over another key and never after an account was deleted here
+      if (key && deviceKey === null && keyNow === null && this.deletions === deletions) {
         localStorage.setItem(GUEST_SECRET_KEY, key);
       }
       throw new ApiError("couldn't save, try again", 0, SUPERSEDED);
