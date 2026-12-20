@@ -608,8 +608,10 @@ const sameFlight = (a: DailyBestResult | null, b: DailyBestResult | null): boole
  * Both can have the same quits, so the higher count of those too, for one confirmed account.
  * `filed`: the server's count in the reply to that account's own save. With the quits it is the least the day
  * can be. Only when that is more than both views had is the day known to be exactly those.
+ * `flying`: a later flight of that account is still on, so it is in neither. With quits, the least is one more,
+ * and the day is then not made of filed scores and quits alone.
  */
-export function withKnownDay(day: DailyAttempts, known: DailyAttempts, was?: number, filed?: number): DailyAttempts {
+export function withKnownDay(day: DailyAttempts, known: DailyAttempts, was?: number, filed?: number, flying = false): DailyAttempts {
   let best = known.best && known.best.score > (day.best?.score ?? 0) ? known.best : day.best;
   if (best && known.best && best.attempt === was && best.attempt !== known.best.attempt && sameFlight(best, known.best)) {
     best = { ...best, attempt: known.best.attempt };
@@ -621,7 +623,10 @@ export function withKnownDay(day: DailyAttempts, known: DailyAttempts, was?: num
   if (next.used !== day.used || next.quits !== day.quits) delete next.raisedTo; // it was the filed part of the old counts
   // The higher of the two, never the sum: a flight in `known.used` that was not sent can be one of the quits.
   const least = oneAccount ? filedAndQuits(next, filed) : 0;
-  if (least > next.used) {
+  if (flying && next.quits && least > 0 && least + 1 > next.used) {
+    next.used = least + 1;
+    delete next.raisedTo;
+  } else if (least > next.used) {
     next.used = least;
     next.raisedTo = filed;
   }
@@ -643,11 +648,11 @@ export function restoreDailyDay(known: DailyAttempts): DailyAttempts {
   return loadDailyDay(known.date);
 }
 
-/** Raise a pilot's stored day to what is certain. Never lowers a count and never touches another pilot's. `was` and `filed`: see `withKnownDay`. */
-export function raiseDailyDay(known: DailyAttempts, was?: number, filed?: number): void {
+/** Raise a pilot's stored day to what is certain. Never lowers a count and never touches another pilot's. `was`, `filed` and `flying`: see `withKnownDay`. */
+export function raiseDailyDay(known: DailyAttempts, was?: number, filed?: number, flying = false): void {
   const state = loadDailyDay(known.date);
   if (!known.owner || !state.owner || !sameDailyOwner(state, known)) return;
-  const next = withKnownDay(state, known, was, filed);
+  const next = withKnownDay(state, known, was, filed, flying);
   // a nameless attempt put back this way can still be handed back by its flight
   const adopted = Math.min(known.adopted ?? 0, next.used - state.used);
   if (adopted > 0) next.adopted = (state.adopted ?? 0) + adopted;

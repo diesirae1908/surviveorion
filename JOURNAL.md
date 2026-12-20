@@ -4,6 +4,33 @@ Newest first. Every substantive change gets a dated entry here (what changed,
 why, commit hash, follow-ups), committed together with the work. See
 `AGENTS.md` -> "Recording your work".
 
+## 2026-12-20 PT | A score's reply also counts the flight that is on when it lands
+
+Found by the independent review of the entry below and reproduced by Sam (`--refundreply`), `scores.safeRetry` off, simulated. A pilot quits here, another device files 310, a 500 is flown and filed here, and its reply is still out when Fly Again takes off. The reply lands in play. Four attempts are out at that moment, but the day said three. A free death then handed one back, the day said two, and a fourth ranked launch was really flown.
+
+The known limit in the entry below was incomplete. It said the count can be one short "until that flight is sent or a profile is read". The later flight can also die free and never be sent, and the count then stayed short with nothing to correct it until a profile was read.
+
+- When the reply lands while a later flight of the same confirmed account and day is on (in play, on Pause, or on Pause with a Restart in its warp), the day is raised to at least the filed scores plus the quits plus that one flight. It was not sent, left or refunded, so it is in neither of the other two.
+- Only with at least one quit, only that flight, and only when it is more than the count already there. Other later flights are never added to the quits: one of them can be one.
+- A day raised this way is not marked as made of filed scores and quits (`raisedTo` is removed), because it is not.
+- The free death still hands back one, as before. The profile, the refund, what is sent, the best, the rank, the share and the server's totals do not change.
+
+`src/main.ts` and `src/save.ts` only. No server, app, request, switch, storage or wording change.
+
+Checks: one new case in `test:result-board`, both layouts, receipts off: the order above, then a press for a fourth launch. It is red on the old code in both layouts, and nothing else is. No expectation changed.
+
+Open, blocks promotion:
+- Fly Again pressed before the reply lands is not protected: that launch was allowed on the old count and can be the fourth.
+- Two pages (`--refundjoin`, both orders): a waiting page joins during play and the legitimate third launch is refused after a free death, or a third page with an older profile launches one too many.
+- A free death after the profile (`--quitproof` profile then refund), and `--quitrefund`, as before.
+- The app: Swift can drop `quits` when it writes its copy of the day again.
+
+Known limits:
+- The overcounts with two pages remain (`--tabshare` quit after sync, `--tabfollow` continued), and so do the `--profileedge` reload and rollover misses.
+- Simulated screens. Not looked at in a browser, in the app or on a phone.
+
+Local QA only, not for promotion. Find this commit with `git log -1 --format=%h --grep="Count the flight that is on when a score's reply lands"`.
+
 ## 2026-12-20 PT | A score's reply adds the quits the server never heard of
 
 Found by Sam (`--quitreply`), `scores.safeRetry` off, simulated. A pilot quits here, another device files 310, then a 500 is flown and filed here with no new profile in between. Three attempts are spent, but the reply's two filed scores left this device at two, and a fourth ranked launch was offered.

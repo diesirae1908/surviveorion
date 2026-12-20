@@ -3528,9 +3528,13 @@ function renderRankResult(r: SubmitResult, run: FinishedRun, flight: typeof acti
     if (!profileCountsIt) {
       // the server never hears of a quit: its count adds up with those of the very account that flew this, and no other
       const filed = flownBy && flownBy.joinedAt !== null && flownBy.joinedAt === ownerSince ? r.filed : undefined;
-      raiseDailyDay(known, was, filed);
+      // a later flight of theirs still on, never sent or given up: neither a filed score nor a quit
+      const flying = since.includes(activeFlight) && !activeFlight.pilot && !activeFlight.left && !activeFlight.refunded &&
+        activeFlight.day?.ownerSince === ownerSince &&
+        (state === "playing" || state === "paused" || (state === "launching" && !!launchCheck?.overPause));
+      raiseDailyDay(known, was, filed, flying);
       if (ownRun && !pageDay && owner) pageDay = { signIn: api.signIn, day: known };
-      else if (owner) keepPageDay(known, (day) => withKnownDay(day, known, was, filed));
+      else if (owner) keepPageDay(known, (day) => withKnownDay(day, known, was, filed, flying));
     }
   }
   // daily-only site: the submit response carries the rank for the share card. An

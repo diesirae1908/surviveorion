@@ -4273,6 +4273,56 @@ async function flightOwners(): Promise<void> {
       t.mine(3, 500);
     });
 
+    await test(`number, ${tag}: that reply lands while the next flight is on, which is then a free death: the three stay spent`, async () => {
+      assert.equal(safeRetryOn(), false, "an ordinary save, no receipts");
+      const t = await budget(v2, []);
+      const { env } = t;
+      await t.open("answers");
+      t.press();
+      await serve();
+      assert.equal(env.state, "playing");
+      t.call.quitToMenu();
+      await serve();
+      t.mine(1, 0);
+      await t.elsewhere(310);
+      const profiles = accounts().length;
+      t.press();
+      await serve();
+      assert.equal(env.state, "playing");
+      await t.finish(500);
+      let save = scores().at(-1)!;
+      served.add(save);
+      if (save.body.filedBefore !== 1) {
+        assert.equal((await relay(server, save)).body.code, "DAILY_COUNT_CHANGED");
+        save = scores().at(-1)!;
+        served.add(save);
+      }
+      assert.equal(save.body.filedBefore, 1);
+      const saved = await server.call(save.method, save.url, save.body, save.headers.Authorization.slice(7));
+      assert.deepEqual([saved.status, saved.body.filed], [200, 2], "filed, and its reply is still out");
+      env.ui.cb.onRestart = () => t.call.doLaunch(true);
+      next()!.on.click[0]({});
+      await serve();
+      assert.equal(env.state, "playing");
+      const flying = env.activeFlight;
+      save.ok(saved.body, saved.status);
+      await serve();
+      assert.ok(env.state === "playing" && env.activeFlight === flying, "it lands in play");
+      await tick(3000);
+      t.die(3, 10);
+      assert.ok(flying.refunded, "a free death");
+      assert.equal(accounts().length, profiles, "no profile read in between");
+      assert.deepEqual(filedScores(t), [310, 500], "the server never saw the quit");
+      t.mine(3, 500);
+      const [, left] = await t.lobby();
+      assert.equal(left, 0);
+      const flights = env.flights;
+      t.press();
+      await serve();
+      assert.equal(env.flights, flights, "never a fourth ranked launch");
+      t.mine(3, 500);
+    });
+
     // last: it leaves the server's clock on the next day
     await test(`number, ${tag}: a reply that lands after midnight corrects the day it was flown, and offers the new one`, async () => {
       const t = await returning([260, 420]);
