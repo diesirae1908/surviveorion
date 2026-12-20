@@ -3630,6 +3630,94 @@ const cases: Record<string, Case> = {
     await again.p.launch();
     check("the next flight has nothing left to compare", again.p.flights === 2 && again.p.day.used === 2, now(again.p));
   },
+  async "session: the patrol after a crew preview is the live one"(s, open) {
+    current(s);
+    const rules = s.rules.bind(s);
+    const me = s.me.bind(s);
+    const day = "2026-12-29"; // THE PASSAGE replaces TITANFALL while its switch is on
+    const at = Date.parse(`${day}T20:00:00Z`);
+    const overlay = (on: boolean) => ({ entries: { "twin-orbs": { on } } });
+    const NAMES = { off: "TITANFALL", on: "THE PASSAGE" };
+    const IDS = { off: "titanfall", on: "twin-orbs" };
+    for (const live of ["off", "on"] as const) {
+      const crew = live === "off" ? "on" : "off"; // OrbitQA's preview turns the day's switch the other way
+      for (const path of ["expired", "expired, no briefing", "expired, Fly again", "signed out", "signed out, expired", "deleted", "shell, signed out", "shell, signed out in the warp"]) {
+        const tag = `${NAMES[live]} live, ${path}`;
+        const shell = path.startsWith("shell");
+        const guest = !path.startsWith("expired");
+        const briefing = !path.endsWith("no briefing");
+        s.shell = shell;
+        s.calls = [];
+        s.filed = [];
+        s.me = (pilot) => {
+          const armed = pilot === "OrbitQA";
+          return { ...me(pilot), clipInbox: armed, creatorPreview: armed ? { expiresAt: at + 60_000, flags: { "mutators.overlay": { enabled: true, params: overlay(crew === "on") } } } : null };
+        };
+        s.rules = (c) => {
+          const reply = rules(c);
+          if (c.path !== "/api/config") return reply;
+          const { features } = reply.body as any;
+          features.today = day;
+          const row = { id: 1, from: "2026-01-01", hash: "t", enabled: true };
+          features.flags["ui.lobby"] = { kind: "client", versions: [{ ...row, params: { tabBar: s.layout === "current", briefing, pilotTab: false } }] };
+          if (shell) features.flags["app.shell"] = { kind: "client", versions: [{ ...row, params: { briefing, pilotTab: false, stories: true, minShell: 1 } }] };
+          features.flags["mutators.overlay"] = { kind: "gameplay", versions: [{ ...row, params: overlay(live === "on") }] };
+          return reply;
+        };
+        const storage = new FakeStorage();
+        storage.setItem("orion.session", s.session("OrbitQA"));
+        const p = await open(storage, at, shell ? { search: "?shell=1&appv=1.2&sessions=1", native: () => {} } : {});
+        const { page } = p;
+        storage.removeItem("orion.briefing.v1");
+        const now = () => [p.hook.state, page.text(".briefing-name"), p.flights, p.day.used, page.text().slice(0, 120)];
+        const offersPreview = () => /PREVIEW/.test(page.text());
+        const unspent = () => !p.flights && !p.day.used && !s.to("/api/scores").length;
+        /** One press, through the briefing when there is one. */
+        const launch = async (shows: string): Promise<void> => {
+          page.$(".launch")!.click();
+          if (!briefing) return;
+          await page.run(4500);
+          check(`${tag}: one press briefs ${shows}`, page.text(".briefing-name") === shows, now());
+          page.$(".briefing-launch")?.click();
+        };
+        check(`${tag}: the preview is offered`, offersPreview(), now());
+        if (path === "expired, Fly again") {
+          await launch(NAMES[crew]);
+          await p.airborne();
+          await p.crash(520);
+          await page.run(900);
+          check(`${tag}: a preview still on is free`, unspent() && offersPreview(), now());
+        }
+        if (path === "shell, signed out in the warp") {
+          await launch(NAMES[crew]);
+          await page.run(200);
+          check(`${tag}: confirmed, not flown yet`, p.hook.state === "launching" && unspent(), now());
+        }
+        if (shell) {
+          storage.removeItem("orion.session");
+          await p.tell("orion-native-session", { signedIn: false });
+        } else if (guest) {
+          await openProfile(p);
+          if (path === "deleted") await pressDelete(p, s).reply();
+          else page.tap(/^Sign out$/);
+          await settle();
+        }
+        if (path.includes("expired")) page.now += 61_000;
+        if (path === "expired, Fly again") page.tap(/^Fly again/i, ".gameover-actions");
+        else if (!guest) page.$(".launch")!.click(); // it still says preview: this press only brings the live lobby
+        await page.run(3000);
+        check(`${tag}: at the live lobby, nothing spent`, p.hook.state === "menu" && !!page.$(".launch") && !offersPreview() && !page.$(".briefing") && unspent(), now());
+        if (guest) check(`${tag}: nobody is signed in`, !read(storage, "session") && !/OrbitQA/i.test(page.text(LOBBY)), now());
+        await launch(NAMES[live]);
+        await p.airborne();
+        check(`${tag}: flown once, ranked`, p.flights === 1 && p.day.used === 1, now());
+        await p.crash(520);
+        await settle();
+        const sent = guest ? s.to("/api/runs").at(-1) : s.to("/api/scores")[0];
+        check(`${tag}: filed under the live patrol`, sent?.body.mutator === IDS[live] && s.to("/api/scores").length === (guest ? 0 : 1) && !page.errors.length, [sent?.body.mutator, ...now()]);
+      }
+    }
+  },
   async "session: a checkout reply stays with its own paywall and pilot"(s, open) {
     current(s);
     const checkout = "/api/billing/checkout";

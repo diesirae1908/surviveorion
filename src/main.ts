@@ -770,13 +770,17 @@ function previewOnNow(): boolean {
   );
 }
 
-/** Recompute PREVIEW_ACTIVE only (no URL re-parse), so a time-expired creator preview drops out. */
+/**
+ * Recompute PREVIEW_ACTIVE only (no URL re-parse), so a time-expired creator preview drops out. What
+ * it put in the overlay cache goes with it: an expiry sends no flags event to do that.
+ */
 function refreshPreviewActive(): void {
+  const was = PREVIEW_ACTIVE;
   PREVIEW_ACTIVE = previewOnNow();
+  if (was && !PREVIEW_ACTIVE) invalidateOverlayCache();
 }
 
 syncPreview();
-onFlagsChange(syncPreview);
 
 // Overlay Daily Mutators (THE PASSAGE): the `mutators.overlay` switch decides,
 // per patrol date, whether an overlay entry replaces the legacy pick. Off with
@@ -784,7 +788,8 @@ onFlagsChange(syncPreview);
 // bundles fly). When rows change the day, the lobby repaints once.
 setOverlayGate((date, id) => overlayEntryOn(date, id, PREVIEW_FLAGS));
 onFlagsChange(() => {
-  const before = getMutatorsForDateStr(patrolDateStr());
+  const before = getMutatorsForDateStr(patrolDateStr()); // first: a preview that ends drops the old pick
+  syncPreview();
   invalidateOverlayCache();
   const after = getMutatorsForDateStr(patrolDateStr());
   dropOutdatedBriefing();

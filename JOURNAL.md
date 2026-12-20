@@ -4,6 +4,16 @@ Newest first. Every substantive change gets a dated entry here (what changed,
 why, commit hash, follow-ups), committed together with the work. See
 `AGENTS.md` -> "Recording your work".
 
+## 2026-12-20 PT: The patrol after a crew preview is the live one
+
+- Why: a crew preview can swap the day's mutator. When it ran out by the clock nothing dropped that pick, and the next ranked patrol was briefed, flown and filed as THE PASSAGE instead of TITANFALL, or the reverse. Signing out left the preview on: the guest who stayed on the page was offered the crew's free preview. This closes the limit listed under "Seen, not changed" in the entry "A briefed launch flies only the patrol it showed" below.
+- What (`src/main.ts`): `refreshPreviewActive()` drops the overlay cache when a preview goes from on to off. The two listeners for switch and preview changes are now one, which reads the old pick before the preview is refreshed. The other way round, a reply that ends a preview would compare the new pick with itself, and the lobby would keep the old one.
+- What (`src/api.ts`): `clearLocalSession()` ends the creator preview, last, once the token and profile are gone. A repaint that fails there does not stop the sign-out. A deletion now clears the stored token and guest key before that call, not after: same conditions, same result.
+- Unchanged: the press on an offer that ended still only brings the live lobby, a flight in progress, a preview that runs out under its own briefing or warp still flies that one free, how a preview's result files, sign-in, who gets a preview.
+- Tests: one new case in `scripts/test-guest-save.ts`, both layouts and both directions: expiry with and without a briefing and after Fly again, then sign-out, deletion and the shell's sign-out, also in the warp. It failed on the code before. No earlier expectation changed. Fake replies and simulated pages only, not checked in a browser or on a device. Full `npm test` not run here.
+- Limits: if the preview had swapped the day's mutator, the sign-out itself repaints the lobby, then the usual follow-up paints it again. A deletion answered while that pilot is on another menu screen brings them to the lobby. Crew accounts only.
+- No new copy, stored shape unchanged. Commit: `git log --grep "after a crew preview is the live one"`.
+
 ## 2026-12-20 PT: A briefed launch flies only the patrol it showed
 
 - Why: the day's conditions can change after the briefing showed them, when newer switch rows land or a crew preview starts or ends. TITANFALL on the briefing then flew THE PASSAGE, or the reverse, with an attempt spent, also when the change came during the warp. This closes the limit listed in the entry "The open briefing stays in charge of its launch" below.

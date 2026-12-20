@@ -678,6 +678,12 @@ export class Api {
     this.dailyToday = null;
     this.setMeOrders(null);
     if (stored) localStorage.removeItem(TOKEN_KEY);
+    // Last: the page repaints on it, and must find nobody signed in.
+    try {
+      setCreatorPreview(null);
+    } catch {
+      // a failed repaint never breaks a sign-out
+    }
   }
 
   /**
@@ -706,9 +712,9 @@ export class Api {
     this.deletedSessions.add(asked);
     const { session, token, key } = deletion;
     const ended = this.session === session;
-    if (ended) this.clearLocalSession(false);
     if (token && localStorage.getItem(TOKEN_KEY) === token) localStorage.removeItem(TOKEN_KEY);
     if (key && localStorage.getItem(GUEST_SECRET_KEY) === key) localStorage.removeItem(GUEST_SECRET_KEY);
+    if (ended) this.clearLocalSession(false);
     return ended;
   }
 
