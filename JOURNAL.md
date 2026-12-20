@@ -4,6 +4,14 @@ Newest first. Every substantive change gets a dated entry here (what changed,
 why, commit hash, follow-ups), committed together with the work. See
 `AGENTS.md` -> "Recording your work".
 
+## 2026-12-20 PT: An earlier pilot's request no longer blocks the next pilot's score
+
+- Why: a profile save still out when its pilot signed out could fail during the next pilot's flight. It marked the server offline, so that flight's score was never sent and the result stayed on "Scoring…". In the app, a 401 to an earlier sign-in's request also reported the new one as rejected.
+- What (`src/api.ts`, `request` only): a lost request marks the server offline, and a 401 is reported, only while the sign-in that sent it is still the one held. The 401 check runs after the body is read. Any reply still marks the server online, whoever sent the request: after a lost connection, the sign-out's own reply can be the only one that opens the Daily again.
+- Tests: two "session:" cases in `scripts/test-guest-save.ts`, in both layouts; they failed on the code before. No earlier expectation changed. Simulated pages only: not checked in a browser or on a device. Full `npm test` not run here.
+- Limits: a lost connection first noticed by an earlier sign-in's request now shows only at the current pilot's next request. Clip uploads keep their own rule. Account deletion, and a late reply that moves the same pilot off their screen, are separate work.
+- No new copy, stored shape unchanged. Commit: `git log --grep "no longer blocks the next pilot"`.
+
 ## 2026-12-20 PT: A session that ends takes only itself along
 
 - Why: Sign out waited for the server, then cleared whatever sign-in the page and the device held by then. A pilot who signed in meanwhile, on the page or in another tab, was signed out, and the late menu could cover another screen or a flight. A sign-in refused at startup removed another tab's newer one. A profile save that answered late put the old pilot back on the page, and the password step before Gold went on to checkout as the next pilot.

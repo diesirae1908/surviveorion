@@ -2167,6 +2167,47 @@ const cases: Record<string, Case> = {
       check(`${tag}: still the next pilot`, read(storage, "session") === held && p.page.$("#ui input")?.value === "VegaQA", p.page.text());
     }
   },
+  async "session: an earlier pilot's lost edit never blocks the next score"(s, open) {
+    current(s);
+    const p = await filer(s, open, "flown");
+    await openProfile(p);
+    const edit = s.hold("/api/me", () => ({ lost: true }));
+    p.page.tap(/^Save$/);
+    await settle();
+    check("edit sent by the earlier pilot", s.to("/api/me").at(-1)?.pilot === "OrbitQA", s.to("/api/me").at(-1));
+    p.back();
+    await p.page.run(200);
+    await openProfile(p);
+    p.page.tap(/^Sign out$/);
+    await settle();
+    await openProfile(p);
+    p.submitLogin("VegaQA", "password2");
+    await settle();
+    await p.launch();
+    await edit();
+    check("the flight goes on", p.hook.state === "playing", p.hook.state);
+    await p.crash(520);
+    await settle();
+    check("filed once, for the next pilot", s.to("/api/scores").length === 1 && s.filed.length === 1 && s.filed[0]!.pilot === "VegaQA" && s.filed[0]!.score === 520, s.filed);
+    check("its rank is up", p.slot.includes("#7") && !/Scoring/.test(p.slot), p.slot);
+  },
+  async "session: only the sign-in held now is reported as rejected"(s, open) {
+    current(s);
+    s.shell = true;
+    for (const replaced of [false, true]) {
+      const tag = replaced ? "replaced" : "same pilot";
+      const p = await app(s, open);
+      const score = s.hold("/api/scores", () => ({ status: 401, body: { error: "not signed in" } }));
+      await p.fly(600);
+      if (replaced) {
+        p.page.storage.setItem("orion.session", s.session("VegaQA"));
+        await p.tell("orion-native-session", { signedIn: true });
+      }
+      await score();
+      const told = p.posted.filter((m) => m.type === "signedOut").length;
+      check(`${tag}: what the app is told`, told === (replaced ? 0 : 1), told);
+    }
+  },
 };
 
 /** The pilot's own profile, or the login screen when nobody is signed in. */

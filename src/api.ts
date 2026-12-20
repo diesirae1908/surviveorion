@@ -318,12 +318,16 @@ export class Api {
     return this.premiumActive || this.tier === "premium" || this.tier === "admin";
   }
 
-  /** `optional`: a background read. Its failure must not mark the server offline, which gates score filing. */
+  /**
+   * `optional`: a background read. Its failure must not mark the server offline, which gates score
+   * filing. Nor may the failure of a request from an earlier sign-in. Any reply proves it reachable.
+   */
   private async request<T>(method: string, path: string, body?: unknown, optional = false): Promise<T> {
     const headers: Record<string, string> = {};
     if (body !== undefined) headers["Content-Type"] = "application/json";
     if (this.token) headers.Authorization = `Bearer ${this.token}`;
 
+    const session = this.session;
     let res: Response;
     try {
       res = await fetch(`${apiBase()}${path}`, {
@@ -333,12 +337,12 @@ export class Api {
       });
       this.online = true;
     } catch {
-      if (!optional) this.online = false;
+      if (!optional && this.session === session) this.online = false;
       throw new ApiError("can't reach the community server", 0);
     }
 
     const data = await res.json().catch(() => ({}));
-    if (res.status === 401 && this.token) this.onSessionRejected?.();
+    if (res.status === 401 && this.token && this.session === session) this.onSessionRejected?.();
     if (!res.ok) {
       throw new ApiError(
         data.error ?? `request failed (${res.status})`,
