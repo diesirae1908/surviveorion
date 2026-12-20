@@ -40,13 +40,15 @@ const CAPPED = "daily attempt limit reached, next patrol at midnight Pacific";
 const bare = (score: number) => ({ score, time: 0, maxMultiplier: 1, rank: null, attempt: 0 });
 
 type Reply = { status?: number; body?: unknown; lost?: boolean; cut?: boolean };
-type Call = { path: string; body: any; pilot: string | null; limit: string | null };
+type Call = { path: string; body: any; pilot: string | null; token: string | null; limit: string | null };
 type Handler = (call: Call) => Reply | Promise<Reply>;
 
 /** The server's rules that matter to a save, in memory. */
 class Server {
   calls: Call[] = [];
   sessions = new Map<string, string>();
+  /** Tokens handed out: a sign-out takes one off the map, and no token comes twice. */
+  private minted = 0;
   guests = new Map<string, string>();
   pilots = new Map<string, string>([["OrbitQA", "password1"], ["VegaQA", "password2"]]);
   filed: { pilot: string; score: number; token: unknown; day?: string }[] = [];
@@ -92,7 +94,7 @@ class Server {
     return this.calls.filter((c) => c.path === path);
   }
   session(pilot: string): string {
-    const t = `t-${pilot}-${this.sessions.size}`;
+    const t = `t-${pilot}-${this.minted++}`;
     this.sessions.set(t, pilot);
     return t;
   }
@@ -103,6 +105,7 @@ class Server {
       path: u.pathname,
       body: init.body ? JSON.parse(init.body) : {},
       pilot: token ? (this.sessions.get(token) ?? null) : null,
+      token: token ?? null,
       limit: u.searchParams.get("limit"),
     };
     this.calls.push(call);
@@ -151,7 +154,7 @@ class Server {
       dailyToday: { ...day, filed: day.used },
     };
   }
-  rules({ path, body, pilot }: Call): Reply {
+  rules({ path, body, pilot, token }: Call): Reply {
     const flag = (params: object) => ({ kind: "client", versions: [{ id: 1, from: "2026-01-01", hash: "t", enabled: true, params }] });
     switch (path) {
       case "/api/config":
@@ -195,6 +198,9 @@ class Server {
       case "/api/auth/google":
         this.pilots.set("GoogleQA", "");
         return { body: { token: this.session("GoogleQA"), user: { callsign: "GoogleQA", country: "CA" }, isNew: body.idToken === "new" } };
+      case "/api/auth/logout":
+        if (token) this.sessions.delete(token);
+        return { body: { ok: true } };
       case "/api/me":
         return pilot ? { body: this.me(pilot) } : { status: 401, body: { error: "not signed in" } };
       case "/api/leaderboard/daily":
@@ -2053,7 +2059,121 @@ const cases: Record<string, Case> = {
       check(`${label}: an attempt only for today`, /attempt 2\/3/.test(text) === (date === DAY) && !/#\d+ today/.test(text), text);
     }
   },
+
+  // --- 13. a session that ends takes only itself along ---
+  async "session: sign out leaves another tab's sign-in and this screen alone"(s, open) {
+    current(s);
+    for (const pilot of ["VegaQA", "OrbitQA"]) {
+      for (const when of ["before", "during"]) {
+        for (const lost of [false, true]) {
+          const tag = `${pilot} ${when}${lost ? ", no reply" : ""}`;
+          s.calls = [];
+          const p = await filer(s, open, "flown");
+          const { storage } = p.page;
+          const mine = read(storage, "session");
+          await openProfile(p);
+          let theirs = "";
+          const day = { date: DAY, used: 1, best: { ...bare(77), attempt: 1 }, owner: pilot.toLowerCase() };
+          const arrive = (): void => {
+            theirs = s.session(pilot);
+            storage.setItem("orion.session", theirs);
+            storage.setItem("orion.dailyAttempts", JSON.stringify(day));
+          };
+          if (when === "before") arrive();
+          const reply = s.hold("/api/auth/logout", lost ? () => ({ lost: true }) : undefined);
+          p.page.tap(/^Sign out$/);
+          await settle();
+          const sent = s.to("/api/auth/logout");
+          check(`${tag}: only the earlier session is ended`, sent.length === 1 && sent[0]!.token === mine, sent);
+          check(`${tag}: menu before the reply`, !!p.page.$(".launch"), p.page.text());
+          if (when === "during") {
+            check(`${tag}: this device is signed out before the reply`, !read(storage, "session"));
+            arrive();
+          }
+          await p.launch();
+          const screen = p.page.text();
+          await reply();
+          check(`${tag}: the reply leaves the flight alone`, p.hook.state === "playing" && p.page.text() === screen, p.page.text());
+          check(`${tag}: their sign-in and day are kept`, read(storage, "session") === theirs && same(p.day, day), p.day);
+          const next = await open(storage);
+          await openProfile(next);
+          check(`${tag}: they are signed in on a reload`, next.page.$("#ui input")?.value === pilot, next.page.text());
+        }
+      }
+    }
+  },
+  async "session: a rejected sign-in at startup leaves a newer one alone"(s, open) {
+    current(s);
+    for (const pilot of [null, "VegaQA", "OrbitQA"]) {
+      const tag = pilot ?? "nobody else";
+      const storage = new FakeStorage();
+      storage.setItem("orion.session", "expired");
+      const me = s.hold("/api/me");
+      const p = await open(storage);
+      const theirs = pilot && s.session(pilot);
+      if (theirs) storage.setItem("orion.session", theirs);
+      await me();
+      check(`${tag}: what the device holds`, read(storage, "session") === theirs, read(storage, "session"));
+      await openProfile(p);
+      check(`${tag}: this page is signed out, not adopted`, /PILOT LOGIN/.test(p.page.text()), p.page.text());
+      if (!pilot) continue;
+      const next = await open(storage);
+      await openProfile(next);
+      check(`${tag}: signed in on a reload`, next.page.$("#ui input")?.value === pilot, next.page.text());
+    }
+  },
+  async "session: a late password upgrade never sells to the next pilot"(s, open) {
+    current(s);
+    const checkout = "/api/billing/checkout";
+    for (const stays of [true, false]) {
+      const tag = stays ? "same pilot" : "replaced";
+      s.calls = [];
+      // the fixture answers for the shop, and refuses: no page here ever gets a link to follow
+      s.on(checkout, () => ({ status: 403, body: { error: "simulated stop" } }));
+      const storage = new FakeStorage();
+      storage.setItem("orion.session", s.session("NovaQA"));
+      storage.setItem("orion.guestSecret", "key-NovaQA");
+      const p = await open(storage);
+      await p.tell("orion-open-gold-patrol-paywall", { source: "wingmates" });
+      p.page.$(".paywall-plan")!.click();
+      await settle();
+      p.page.type(p.page.$("#ui input")!, "fixture-only");
+      const save = s.hold("/api/me", () => ({ body: { user: { callsign: "NovaQA", country: "CA" } } }));
+      p.page.tap(/^Save password & continue$/);
+      await settle();
+      check(`${tag}: password sent by the guest, nothing bought yet`, s.to("/api/me").at(-1)?.body.password === "fixture-only" && s.to("/api/me").at(-1)?.pilot === "NovaQA" && !s.to(checkout).length);
+      if (stays) {
+        await save();
+        check(`${tag}: goes on to checkout`, s.to(checkout).length === 1 && s.to(checkout)[0]!.pilot === "NovaQA", s.to(checkout));
+        continue;
+      }
+      p.back(); // to the paywall
+      await p.page.run(200);
+      p.back(); // to the menu
+      await p.page.run(200);
+      await openProfile(p);
+      p.page.tap(/^Sign out$/);
+      await settle();
+      await openProfile(p);
+      p.submitLogin("VegaQA", "password2");
+      await settle();
+      const held = read(storage, "session");
+      check(`${tag}: next pilot signed in`, s.sessions.get(held ?? "") === "VegaQA");
+      const screen = p.page.text();
+      await save();
+      check(`${tag}: no checkout`, !s.to(checkout).length, s.to(checkout));
+      check(`${tag}: no paywall, same screen`, !p.page.$(".gold-patrol-paywall") && p.page.text() === screen, p.page.text());
+      await openProfile(p);
+      check(`${tag}: still the next pilot`, read(storage, "session") === held && p.page.$("#ui input")?.value === "VegaQA", p.page.text());
+    }
+  },
 };
+
+/** The pilot's own profile, or the login screen when nobody is signed in. */
+async function openProfile(p: Pilot): Promise<void> {
+  p.page.$(".lobby-id-btn, .v3-id")!.click();
+  await settle();
+}
 
 /** Pick the latest past patrol this pilot can fly from the calendar. */
 async function pickPast(p: Pilot): Promise<void> {

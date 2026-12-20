@@ -4,6 +4,15 @@ Newest first. Every substantive change gets a dated entry here (what changed,
 why, commit hash, follow-ups), committed together with the work. See
 `AGENTS.md` -> "Recording your work".
 
+## 2026-12-20 PT: A session that ends takes only itself along
+
+- Why: Sign out waited for the server, then cleared whatever sign-in the page and the device held by then. A pilot who signed in meanwhile, on the page or in another tab, was signed out, and the late menu could cover another screen or a flight. A sign-in refused at startup removed another tab's newer one. A profile save that answered late put the old pilot back on the page, and the password step before Gold went on to checkout as the next pilot.
+- What (`src/api.ts`): `logout` sends its request with the old token, clears the page at once and ignores the reply. It and the startup refusal drop the device's token only while it is still this page's. `updateProfile` writes nothing if the session changed while it was out. A lost sign-out request no longer marks the server offline.
+- What (`src/community.ts`): the web Sign out button goes to the menu at once. The password step, the country step and the profile's Save stop when the session changed. Same-session flows, Skip and the app's native account route are as before.
+- Tests: three "session:" cases in `scripts/test-guest-save.ts`, in both layouts; they failed on the code before. The fixture now handles sign-out and never repeats a token. No earlier expectation changed. Simulated pages only: not checked in a browser or on a device. Full `npm test` not run here.
+- Limits: if the sign-out request is lost, the old token stays valid on the server. Comparing the device's token and removing it are two steps, so a sign-in from another tab exactly between them can still be lost. A tab never adopts another tab's pilot: it shows signed out until it is reloaded. Deleting an account still removes whatever token the device holds.
+- No new copy, stored shape unchanged. Commit: `git log --grep "takes only itself along"`.
+
 ## 2026-12-20 PT: The daily board test no longer depends on the time of day
 
 - Why: `test:slice4-funnel` needed at least one bot on the live daily board. Bots join through the day, so the board is rightly empty early in a patrol. On December 20 the first arrives at 3:27:45 AM Vancouver time, and the test failed before that. The game is right.

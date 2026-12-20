@@ -418,7 +418,9 @@ export class CommunityUi {
     body.appendChild(
       this.button("Save password & continue", true, () => {
         void this.guard(error, async () => {
+          const session = this.api.session;
           await this.api.updateProfile({ password: password.value });
+          if (this.api.session !== session) return; // never go on to checkout for another pilot
           this.onAuthChange();
           onDone();
         });
@@ -490,7 +492,9 @@ export class CommunityUi {
     body.appendChild(
       this.button("Confirm", true, () => {
         void this.guard(error, async () => {
+          const session = this.api.session;
           await this.api.updateProfile({ country: select.value });
+          if (this.api.session !== session) return;
           this.onAuthChange();
           // Skip may have moved on while this was saving
           if (onLate && !this.root.contains(screen)) onLate();
@@ -516,7 +520,9 @@ export class CommunityUi {
     body.appendChild(
       this.button("Save", true, () => {
         void this.guard(error, async () => {
+          const session = this.api.session;
           await this.api.updateProfile({ callsign: callsign.value, country: select.value });
+          if (this.api.session !== session) return;
           this.onAuthChange();
           this.onBack();
         });
@@ -580,10 +586,9 @@ export class CommunityUi {
     } else {
       body.appendChild(
         this.button("Sign out", false, () => {
-          void this.api.logout().then(() => {
-            this.onAuthChange();
-            this.onBack();
-          });
+          void this.api.logout(); // signed out here already: the reply must not navigate later
+          this.onAuthChange();
+          this.onBack();
         }),
       );
     }

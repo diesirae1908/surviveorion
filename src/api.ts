@@ -482,9 +482,10 @@ export class Api {
         }
       } catch (e) {
         if (e instanceof ApiError && e.status === 401 && this.session === session) {
+          const stored = this.ownsDevice; // another tab may have signed in meanwhile: its token stays
           this.sessions += 1;
           this.token = null;
-          localStorage.removeItem(TOKEN_KEY);
+          if (stored) localStorage.removeItem(TOKEN_KEY);
         }
       }
     }
@@ -587,16 +588,22 @@ export class Api {
     return r.isNew;
   }
 
+  /**
+   * Signed out here at once, whatever the server answers: the reply has no follow-up, so it
+   * cannot end a sign-in made while it was out. Another tab's newer sign-in stays stored.
+   */
   async logout(): Promise<void> {
+    const sent = this.request("POST", "/api/auth/logout", undefined, true); // leaves with this token
+    this.clearLocalSession(this.ownsDevice);
     try {
-      await this.request("POST", "/api/auth/logout");
+      await sent;
     } catch {
-      // best effort — clear locally regardless
+      // best effort: the server may keep the old session
     }
-    this.clearLocalSession();
   }
 
-  private clearLocalSession(): void {
+  /** `stored`: also drop the device's token, which can be another tab's. */
+  private clearLocalSession(stored = true): void {
     this.sessions += 1;
     this.token = null;
     this.user = null;
@@ -611,7 +618,7 @@ export class Api {
     this.pendingFriends = 0;
     this.dailyToday = null;
     this.setMeOrders(null);
-    localStorage.removeItem(TOKEN_KEY);
+    if (stored) localStorage.removeItem(TOKEN_KEY);
   }
 
   /**
@@ -753,6 +760,7 @@ export class Api {
     if (!res.ok) throw new ApiError(data.error ?? `request failed (${res.status})`, res.status);
   }
 
+  /** Resolves without writing here if the session changed meanwhile: callers with a next step check it too. */
   async updateProfile(patch: {
     callsign?: string;
     country?: string;
@@ -761,7 +769,9 @@ export class Api {
     /** Equip a ladder-unlocked trail (`trail: null` = default). */
     cosmetics?: { trail: string | null };
   }): Promise<void> {
+    const session = this.session;
     const r = await this.request<{ user: UserInfo; cosmetics?: { trail?: string | null } }>("PATCH", "/api/me", patch);
+    if (this.session !== session) return; // signed out or replaced meanwhile: not their profile
     this.user = r.user;
     if (r.cosmetics && this.me) this.me = { ...this.me, cosmetics: r.cosmetics };
     if (patch.password !== undefined) {
