@@ -362,14 +362,16 @@ function trackPaywall(step: PaywallStep, source: PaywallSource = paywallSource):
   api.logPaywallEvent(source, step);
 }
 
-async function startStripeCheckout(plan: "monthly" | "yearly"): Promise<void> {
+/** `wanted`: false once the asker is gone. Its reply then goes nowhere and counts as no outcome. */
+async function startStripeCheckout(plan: "monthly" | "yearly", wanted = (): boolean => true): Promise<void> {
   if (isAppBinary()) throw new ApiError("Not available in the app", 403);
   try {
     const url = await api.startStripeCheckout(plan);
+    if (!wanted()) return;
     trackPaywall("checkout_redirect");
     location.assign(url);
   } catch (e) {
-    trackPaywall("checkout_error");
+    if (wanted()) trackPaywall("checkout_error");
     throw e;
   }
 }
@@ -395,6 +397,16 @@ function openWebGoldPatrolPaywall(source: PaywallSource = paywallSource): void {
   const runCheckout = (plan: "monthly" | "yearly"): void => {
     if (checkoutInFlight) return;
     trackPaywall(plan === "monthly" ? "plan_monthly" : "plan_yearly");
+    // a request below leaves in this same step: its reply is for this paywall and this sign-in only
+    const screen = ui.paywallScreen;
+    const session = api.session;
+    // a launch keeps the paywall attached while it fades
+    const inFront = (): boolean => !!screen && ui.paywallScreen === screen && state !== "launching";
+    const wanted = (): boolean => inFront() && api.session === session;
+    const dropReply = (): void => {
+      checkoutInFlight = false;
+      if (inFront()) showMenu(); // still waiting here under another sign-in: name that pilot
+    };
     void (async () => {
       try {
         if (!api.signedIn) {
@@ -415,8 +427,10 @@ function openWebGoldPatrolPaywall(source: PaywallSource = paywallSource): void {
         }
         checkoutInFlight = true;
         ui.setPaywallState({ loadingPlan: plan, error: null });
-        await startStripeCheckout(plan);
+        await startStripeCheckout(plan, wanted);
+        if (!wanted()) dropReply();
       } catch (e) {
+        if (!wanted()) return dropReply();
         checkoutInFlight = false;
         if (e instanceof ApiError && e.code === "RECOVERABLE_ACCOUNT_REQUIRED") {
           api.isGuest = true;

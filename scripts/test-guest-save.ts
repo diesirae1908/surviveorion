@@ -2789,6 +2789,104 @@ const cases: Record<string, Case> = {
       check("refused: form and reason stay", /PILOT LOGIN/.test(p.page.text()) && /wrong callsign or password/.test(p.page.text()), p.page.text());
     }
   },
+  async "session: a checkout reply stays with its own paywall and pilot"(s, open) {
+    current(s);
+    const checkout = "/api/billing/checkout";
+    const answers: Record<string, Reply> = {
+      url: { body: { url: "about:blank#first" } },
+      refusal: { status: 503, body: { error: "fixture refusal" } },
+      password: { status: 403, body: { error: "fixture upgrade", code: "RECOVERABLE_ACCOUNT_REQUIRED" } },
+    };
+    const steps = (pattern: RegExp): string => s.to("/api/paywall").map((c) => c.body.step).filter((step) => pattern.test(step)).join();
+    for (const [answer, reply] of Object.entries(answers)) {
+      for (const then of ["waiting", "flight", "reopened", "replaced", "launching", "replaced, launching"]) {
+        const tag = `${answer}, ${then}`;
+        const replaced = then.startsWith("replaced");
+        const launching = then.endsWith("launching");
+        const left = then === "flight" || then === "reopened";
+        s.calls = [];
+        s.filed = [];
+        const storage = new FakeStorage();
+        if (!replaced) storage.setItem("orion.session", s.session("OrbitQA"));
+        const p = await open(storage);
+        const went: string[] = []; // a checkout address goes here and nowhere else
+        p.page.window.location.assign = (url: string) => void went.push(url);
+        const paywall = () => p.page.$(".gold-patrol-paywall");
+        const buy = async (plan: string): Promise<void> => {
+          await p.tell("orion-open-gold-patrol-paywall", { source: "wingmates" });
+          p.page.$(plan === "yearly" ? ".paywall-plan.featured" : ".paywall-plan")!.click();
+          await settle();
+        };
+        // an earlier login, given up on, that lands under OrbitQA's paywall
+        let replace = async (): Promise<void> => {};
+        if (replaced) {
+          await openProfile(p);
+          replace = s.hold("/api/auth/login");
+          p.submitLogin("VegaQA", "password2");
+          p.back();
+          await p.page.run(300);
+          await openProfile(p);
+          p.submitLogin("OrbitQA", "password1");
+          await settle();
+        }
+        if (launching) {
+          await p.fly(400);
+          await p.page.run(800);
+        }
+        const first = s.hold(checkout, () => reply);
+        await buy("monthly");
+        const old = paywall();
+        check(`${tag}: one request, by OrbitQA`, !!old && s.to(checkout).length === 1 && s.to(checkout)[0]!.pilot === "OrbitQA");
+        let second = async (): Promise<void> => {};
+        if (left) {
+          p.back();
+          await p.page.run(300);
+        }
+        if (then === "flight") await p.launch();
+        if (then === "reopened") {
+          second = s.hold(checkout, () => ({ body: { url: "about:blank#second" } }));
+          await buy("yearly");
+        }
+        if (launching) {
+          p.page.document.activeElement.blur();
+          p.page.key("Space");
+          await p.page.run(100);
+        }
+        await replace();
+        if (launching) check(`${tag}: the old paywall is still fading`, p.hook.state === "launching" && paywall() === old);
+        const front = paywall();
+        await first();
+        if (then === "waiting") {
+          check(`${tag}: one outcome`, steps(/^checkout_/) === (answer === "url" ? "checkout_redirect" : "checkout_error"), steps(/./));
+          check(`${tag}: redirect`, went.join() === (answer === "url" ? "about:blank#first" : ""), went);
+          if (answer === "refusal") {
+            check(`${tag}: reason shown`, p.page.text("#paywall-error") === "fixture refusal", p.page.text());
+            p.page.$(".paywall-plan")!.click();
+            await settle();
+            check(`${tag}: and another try`, s.to(checkout).length === 2);
+          }
+          if (answer === "password") check(`${tag}: password step`, /SECURE YOUR ACCOUNT/.test(p.page.text()), p.page.text());
+          continue;
+        }
+        check(`${tag}: no redirect or outcome`, !went.length && !steps(/^checkout_/), [went, steps(/./)]);
+        check(`${tag}: dismissed only by Back`, steps(/^dismiss$/) === (left ? "dismiss" : ""), steps(/./));
+        check(`${tag}: no password step`, !/SECURE YOUR ACCOUNT/.test(p.page.text()), p.page.text());
+        if (then === "flight") check(`${tag}: goes on`, p.hook.state === "playing" && !p.page.$(".launch") && !paywall(), p.page.text());
+        if (then === "reopened") {
+          check(`${tag}: the new one stays busy`, !!front && front !== old && paywall() === front && !!p.page.$(".paywall-plan.featured")!.disabled && !p.page.text("#paywall-error"), p.page.text());
+          await second();
+          check(`${tag}: and redirects alone`, went.join() === "about:blank#second", went);
+        }
+        if (then === "replaced") check(`${tag}: the menu names VegaQA`, !paywall() && !!p.page.$(".launch") && p.page.text(".lobby-id-btn, .v3-id").includes("VegaQA"), p.page.text());
+        if (launching) {
+          check(`${tag}: no menu over the launch`, p.hook.state === "launching" && !p.page.$(".launch"), p.page.text());
+          await p.page.run(600);
+          check(`${tag}: takes off`, p.hook.state === "playing" && !p.page.$(".launch") && !paywall(), p.page.text());
+        }
+        check(`${tag}: nothing sent again`, s.to(checkout).length === (then === "reopened" ? 2 : 1));
+      }
+    }
+  },
   async "session: a late save leaves the next screen and flight alone"(s, open) {
     current(s);
     /** OrbitQA, one flight filed, with a new name on its way from the profile. */

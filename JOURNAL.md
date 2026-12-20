@@ -4,6 +4,15 @@ Newest first. Every substantive change gets a dated entry here (what changed,
 why, commit hash, follow-ups), committed together with the work. See
 `AGENTS.md` -> "Recording your work".
 
+## 2026-12-20 PT: A checkout reply stays with its own paywall and pilot
+
+- Why: a checkout asked for before leaving the paywall still acted when its reply came. The address took the pilot away from a flight or a newer paywall, or opened the previous pilot's checkout under another sign-in. A refusal put its error on a reopened paywall and freed its buttons, or opened the password step over a flight, marking the pilot then signed in as a guest.
+- What (`src/main.ts`, `src/ui.ts`): a checkout remembers the paywall element and the sign-in it was sent from. Its reply counts only while that same paywall is in front, under that same sign-in, and no launch has begun (a launch keeps the old paywall attached while it fades). Otherwise there is no redirect, no `checkout_redirect` or `checkout_error` event, no error and no password step. If that paywall is still in front under another sign-in, the menu opens with the current pilot, and no dismissal is counted.
+- Unchanged: a pilot who waits gets the redirect, the error with another try, or the password step. The app guards, the manage portal, the billing sync, the server and the unused `onGoldPatrolWebCheckout` callback behave as before.
+- Tests: one case in `scripts/test-guest-save.ts`, both layouts: each answer while waiting, over a flight, on a reopened paywall, after a replaced sign-in and during a launch. It failed on the code before. No earlier expectation changed. Fake replies and simulated pages only: no real sign-in or checkout, not checked in a browser or on a device. Full `npm test` not run here.
+- Limits: ignoring a reply does not cancel a request the server already handled. A redraw that removes the paywall also drops its redirect, so the pilot chooses again. Space can still start a replay from behind a paywall. A page change already started, and coming Back from the checkout page, are separate.
+- No new copy, stored shape unchanged. Commit: `git log --grep "checkout reply stays with"`.
+
 ## 2026-12-20 PT: A late sign-in keeps off the next screen, and the lobby shows the right pilot
 
 - Why: a login left with Back still opened its next screen when its reply came: the menu, the country step, Wingmates or the paywall with a checkout, even over a flight or another form. That late menu was also what showed the new pilot, so dropping it alone would leave the lobby on the old name, week and rank.

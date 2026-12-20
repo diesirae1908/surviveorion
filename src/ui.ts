@@ -905,9 +905,14 @@ export class Ui {
     this.root.appendChild(screen);
   }
 
+  /** The web Gold Patrol paywall on the page, if any. Every opening is a new element. */
+  get paywallScreen(): Element | null {
+    return this.root.querySelector(".gold-patrol-paywall");
+  }
+
   /** Update web Gold Patrol paywall plan loading state and inline error banner (replaces window.alert). */
   setPaywallState(opts: { loadingPlan?: "monthly" | "yearly" | null; error?: string | null }): void {
-    const screen = this.root.querySelector(".gold-patrol-paywall");
+    const screen = this.paywallScreen;
     if (!screen) return;
     if (opts.loadingPlan !== undefined) {
       const btns = screen.querySelectorAll<HTMLButtonElement>("button.paywall-plan");
