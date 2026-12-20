@@ -681,11 +681,14 @@ export class Api {
     return r.isNew;
   }
 
-  /** Signed out here at once. The request goes out first, with the old token, and its reply changes nothing. */
+  /**
+   * Signed out here at once. The request goes out first, with the old token, and its reply changes nothing.
+   * A session another tab has stored since is not this page's to end.
+   */
   async logout(): Promise<void> {
     this.choice = {};
     const told = this.request("POST", "/api/auth/logout");
-    this.clearLocalSession();
+    this.clearLocalSession(!this.sessionReplaced);
     await told.catch(() => {}); // best effort
   }
 

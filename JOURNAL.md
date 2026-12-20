@@ -4,6 +4,25 @@ Newest first. Every substantive change gets a dated entry here (what changed,
 why, commit hash, follow-ups), committed together with the work. See
 `AGENTS.md` -> "Recording your work".
 
+## 2026-12-20 PT | Sign out leaves another tab's newer session on the device
+
+Sam's session probe: another tab signs in, then the earlier tab presses Sign out. The server ended only the earlier session, but the page also wiped the newer one from device storage, so a reload was signed out. Same for a new session of the same pilot. Simulated; nothing says how often it happens.
+
+Cause: `Api.logout` always removed the stored session, without asking whose it was. Account deletion and a refused session already asked.
+
+- `logout` removes the stored session only if it is still this page's (`sessionReplaced`, read before this page forgets its token).
+- Unchanged: this page is signed out at once, the request carries its own token, and the reply, a refusal or no connection changes nothing. It does not take over the other tab's pilot; a reload does.
+
+No server, app, screen, request, storage format, switch, scoring or copy change. `scores.safeRetry` stays off.
+
+Checks: the sign-out case in `test:result-board` has the other tab signing in before the press, as another pilot and as the same one, with the reply ok, refused and offline. It fails on the old code. Expectations that changed: none.
+
+Known limits:
+- Simulated tabs. Not tried in a browser.
+- Until a reload the earlier tab is a guest beside the other tab's session, as it already was when that sign-in came just after the press.
+
+Local QA only. Find this commit with `git log -1 --format=%h --grep="Keep another tab's newer session when this one signs out"`.
+
 ## 2026-12-20 PT | A paused flight stays playable until its Restart really starts
 
 Sam's pause probe: Restart on the last ranked attempt threw the paused flight away and flew nothing (in the app it left the game). After a change of pilot or of patrol it flew on the next pilot's or the new day's attempts. Simulated; nothing says how often it happens.

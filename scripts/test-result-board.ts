@@ -4399,6 +4399,19 @@ await test("sign out: at once, with the old token, and never of the pilot who si
     await out;
     assert.deepEqual([t.held(), t.api.joinedAt, t.api.online], [["Bravo", "Bravo"], 2, true], end);
   }
+  // another tab signed in before the press, as somebody else or as the same pilot again: the device keeps that session
+  for (const newer of ["Bravo", "Alpha again"]) for (const end of ["ok", "refused", "offline"]) {
+    const t = await signedInApi("Alpha");
+    store.set(HELD, newer);
+    const out = t.api.logout();
+    const sent = reqs.at(-1)!;
+    const page = () => [t.api.user, t.api.holdsSession, store.get(HELD)];
+    assert.deepEqual([sent.url.endsWith("/logout"), bearer(sent), page()], [true, "Alpha", [null, false, newer]], `${newer}, ${end}: at once`);
+    if (end === "offline") sent.fail();
+    else sent.ok({}, end === "ok" ? 200 : 401);
+    await out;
+    assert.deepEqual(page(), [null, false, newer], `${newer}, ${end}: after the reply`);
+  }
   const t = await signedInApi("Alpha");
   const bravo = await t.enter("Bravo");
   const out = t.api.logout();
