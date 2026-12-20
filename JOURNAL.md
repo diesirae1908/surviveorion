@@ -4,6 +4,29 @@ Newest first. Every substantive change gets a dated entry here (what changed,
 why, commit hash, follow-ups), committed together with the work. See
 `AGENTS.md` -> "Recording your work".
 
+## 2026-12-20 PT | The best keeps its attempt number when both flights end before the profile
+
+Found in review, reproduced by Sam on 9a0c708 and 58ae3fb with `scores.safeRetry` off, as players have it. Simulated. Unlimited Gold with a slow startup profile flies 500: the server files it first, its reply is slow. Another device files 310. Fly Again ends at 300 and that save is answered. The profile arrives, then the first reply. The day's best and the app's copy called the 500 attempt 2. It was the first. The same when the first reply is lost. Attempts used (3) and the second flight's share (3) were right.
+
+This narrows the entry below: its "every confirmed save" did not cover a best whose own reply had not landed when the profile came.
+
+Cause: a flight's place was noted only when its reply landed. The profile came first, so the best was numbered from the day's total, and the late reply did not correct it.
+
+- The place is now noted when the save is sent: the count it is sent with, plus one. A corrected count sends it again and replaces the place. An unknown count notes nothing.
+- It is not proof that the score was filed. It only numbers the flight, also when the answer is lost. Nothing reads it as a save.
+- As before, nothing is noted once the pilot's day is known, and a launch or quit counted here still wins if higher.
+
+`src/main.ts`, and two comments in `src/save.ts`. No server, app, storage format, request, launch rule, switch, scoring or wording change.
+
+Checks: one new case in `test:result-board`, both layouts, receipts off: the order above through the real launch and save handlers. The stored best and the simulated app export say 1, the second flight's share says 3, three are used, and the rows are 500, 310, 300. Fails on the old code (2 instead of 1). The lost reply and the other orders are covered by Sam's diagnostic (`--twoearly`), not by a test in this repo. Expectations that changed: none.
+
+Known limits:
+- A score the server never stored keeps the number its last known count gave it.
+- Not fixed here: a guest types an existing name on the result and the profile read that follows fails. A later refresh can then count the local launch twice.
+- Simulated screens. Not looked at in a browser, in the app or on a phone.
+
+Local QA only. Find this commit with `git log -1 --format=%h --grep="Note an early flight's place when its save is sent"`.
+
 ## 2026-12-20 PT | An ordinary save keeps the attempt number of a flight launched before the pilot was known
 
 The three known limits of the entry below, reproduced by Sam on 5a43947 and 2236a67 with `scores.safeRetry` off, as players have it. Simulated. Attempts used were right in all three; the number on the day's best was not, nor on the app's copy:

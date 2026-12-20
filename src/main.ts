@@ -3472,7 +3472,6 @@ function renderRankResult(r: SubmitResult, run: FinishedRun, flight: typeof acti
     // how many came before it, so `joined` goes first for every confirmed save.
     const { early, earlyIndex = 0 } = flight;
     const joined = early?.day && sameDailyOwner(early.day, { owner, ownerSince }) ? (early.start ?? 0) + earlyIndex : undefined;
-    if (early && !early.day) (early.places ??= new Map()).set(earlyIndex, filedAt);
     const here = joined ?? (r.filed! > place ? (flight.dayBest?.own?.attempt ?? was) : was);
     run.attempt = Math.max(here, filedAt); // launches and quits counted here stay counted
     // without a name yet, the share finds its number with the flight's day (shareCurrent)
@@ -3694,7 +3693,12 @@ function submitRun(finished: FinishedRun): void {
     flight.pilot ??= pilot;
     if (conditional) {
       flight.filedBefore ??= api.filedOn(finished.day);
-      if (flight.early && flight.filedBefore !== COUNT_UNKNOWN) flight.early.from ??= flight.filedBefore;
+      if (flight.early && flight.filedBefore !== COUNT_UNKNOWN) {
+        flight.early.from ??= flight.filedBefore;
+        // Its place if this count holds, noted now: the profile can come before the reply, or the reply never.
+        // Not proof that it was filed. A corrected count sends it again and replaces this.
+        if (!flight.early.day && flight.earlyIndex) (flight.early.places ??= new Map()).set(flight.earlyIndex, flight.filedBefore + 1);
+      }
       if (safeRetryOn()) flight.id ??= run.runToken ? { runToken: run.runToken } : { runToken: undefined, retryKey: crypto.randomUUID() };
     }
     try {

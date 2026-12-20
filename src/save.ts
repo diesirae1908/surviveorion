@@ -436,7 +436,10 @@ export interface EarlyFlights {
   best: DailyBestResult | null;
   /** The server's count of saved scores just before the first of these was sent. */
   from?: number;
-  /** The place the server filed each in, by launch here from 1. Only those confirmed before `day` was known. */
+  /**
+   * The place each has if the count it was last sent with holds, by launch here from 1. Not proof that it
+   * was filed. Only those sent with a known count before `day` was known.
+   */
   places?: Map<number, number>;
   /** The attempts their pilot's day had before them. Final once `day` is set. */
   start?: number;
@@ -444,7 +447,7 @@ export interface EarlyFlights {
   day?: DailyAttempts;
 }
 
-/** The number of an early flight confirmed before its day was known: every launch here counts, and so does what was filed before it. */
+/** The number of an early flight sent before its day was known: every launch here counts, and so does what was filed before it. */
 export function earlyAttempt(early: EarlyFlights, index = 0): number | undefined {
   const place = early.places?.get(index);
   return place && Math.max((early.start ?? 0) + index, place);

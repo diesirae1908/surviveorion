@@ -3964,6 +3964,45 @@ async function flightOwners(): Promise<void> {
       assert.deepEqual(exports.at(-1), record(), "the app gets the day as stored, and nothing else");
     });
 
+    await test(`number, ${tag}: two flights end before the profile and the first reply lands last: the best is still the first attempt`, async () => {
+      assert.equal(safeRetryOn(), false, "ordinary saves, no receipts");
+      const t = await budget(v2, []);
+      const { env } = t;
+      const exports: any[] = [];
+      Object.assign(env, {
+        safeRetryOn, unlimitedDailyRuns: () => true, isGoldPatrol: () => true, todayFairness: () => null,
+        isShellHost: () => true, exportNativeSession: () => exports.push(record()),
+      });
+      env.ui.cb.onRestart = () => t.call.doLaunch(true); // as main.ts
+      await t.open("waits");
+      t.press();
+      await serve(profile);
+      assert.ok(env.state === "playing" && env.activeFlight.early, "launched under no name");
+      await t.finish(500);
+      await serve((r) => profile(r) || sentCount(r) === 0); // the count is asked for first
+      const first = scores().at(-1)!;
+      assert.equal(sentCount(first), 0);
+      const reply = await hold(first);
+      await t.elsewhere(310);
+      next()!.on.click[0]({});
+      await serve(profile);
+      assert.ok(env.state === "playing" && env.activeFlight.early, "and so is the second");
+      await t.finish(300);
+      await serve(profile);
+      assert.equal(sentCount(scores().at(-1)!), 2);
+      assert.deepEqual(filedScores(t), [500, 310, 300]);
+      assert.ok(env.api.accountPending, "both ended before the profile");
+      await serve();
+      assert.equal(env.api.user?.callsign, t.first.name);
+      t.mine(3, 500);
+      assert.equal(record().best.attempt, 1, "once the profile is in");
+      exports.length = 0;
+      await reply();
+      t.mine(3, 500);
+      assert.deepEqual([record().best.attempt, exports.at(-1).best.attempt, (await t.share()).attempt], [1, 1, 3]);
+      assert.deepEqual(exports.at(-1), record(), "the app gets the day as stored, and nothing else");
+    });
+
     // last: it leaves the server's clock on the next day
     await test(`number, ${tag}: a reply that lands after midnight corrects the day it was flown, and offers the new one`, async () => {
       const t = await returning([260, 420]);
