@@ -4,6 +4,15 @@ Newest first. Every substantive change gets a dated entry here (what changed,
 why, commit hash, follow-ups), committed together with the work. See
 `AGENTS.md` -> "Recording your work".
 
+## 2026-12-20 PT: A lobby read lost in flight no longer holds back a signed-in score
+
+- Why: the lobby's board and Daily history reads can still be out at launch. If one was lost during the flight, the app counted as offline and a signed-in pilot's score was never sent: the result stayed on "Scoring…" with no Retry.
+- What (`src/main.ts`, `submitRun`): a flight flown by the signed-in pilot always makes its first send, whatever the last request did. If that send fails, the existing message and Retry appear. Nothing is sent again without a press.
+- Unchanged: the launch gate, the pilot check, guest and practice flights, refusals, attempts and Retry itself.
+- Tests: one case in `scripts/test-guest-save.ts`, both layouts, each read lost in flight, with the first send answered or lost. It failed on the code before. No earlier expectation changed. Fake replies and simulated pages only, not checked in a browser or on a device. Full `npm test` not run here.
+- Limits: a pilot who really is offline at the end of a flight now sees the error and Retry instead of "Scoring…". The score still lives only on that result: leaving it or reloading loses the Retry, as before.
+- No new copy, stored shape unchanged. Commit: `git log --grep "lobby read lost in flight"`.
+
 ## 2026-12-20 PT: A startup repair never creates a pilot
 
 - Why: an older guest with no key asks for a first one at startup, with the same request as a signup. If the account was deleted or renamed before the server handled it, the server created a new empty account under the old name. And if another tab signed in or out while the profile loaded, the repair put the earlier guest's sign-in back over that choice.

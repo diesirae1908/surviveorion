@@ -2969,7 +2969,7 @@ function submitRun(f: FinishedRun): void {
   if (flownByCurrentPilot()) {
     f.pilot = { ...api.user! };
     f.dayOwner = loadDailyAttempts().owner;
-    if (api.online) fileSignedInRun(f);
+    fileSignedInRun(f); // whatever `online` says: a lobby read lost in flight must not hold the score back
     return;
   }
   // A guest's flight. A failed background read must not hide the form, so `online` only gates the log.
@@ -3001,7 +3001,7 @@ function fileSignedInRun(f: FinishedRun): void {
   syncSpaceHint(f);
   dateSend(f);
   const notStored = noteSend(f);
-  // retry bypasses the api.online gate: a transient failure marks us offline
+  // never gated on api.online: an earlier request's failure may have passed, and this one's offers Retry
   api.submitScore(f.run).then(
     (r) => {
       f.save = "saved";

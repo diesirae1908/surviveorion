@@ -881,6 +881,39 @@ const cases: Record<string, Case> = {
     check("retry files it once", s.filed.length === 1 && /OrbitQA/i.test(p.slot), p.slot);
     check("never logged as a guest", !s.to("/api/runs").length);
   },
+  async "a lobby read lost in flight does not stop automatic filing"(s, open) {
+    current(s);
+    for (const path of ["/api/leaderboard/daily", "/api/me/daily-history"]) {
+      for (const reached of [true, false]) {
+        const tag = `${path}, first send ${reached ? "answered" : "lost"}`;
+        s.calls = [];
+        s.filed = [];
+        const lose = s.hold(path, () => ({ lost: true }));
+        const p = await filer(s, open, "flown");
+        check(`${tag}: the lobby's read is out, signed in`, s.to(path).length === 1 && s.to(path)[0]!.pilot === "OrbitQA", s.to(path).length);
+        await p.launch();
+        await lose();
+        check(`${tag}: lost in flight, nothing sent yet`, p.hook.state === "playing" && !s.to("/api/scores").length, p.hook.state);
+        if (!reached) s.on("/api/scores", () => ({ lost: true }));
+        await p.crash(520);
+        await settle();
+        const sent = s.to("/api/scores");
+        check(`${tag}: sent once by itself`, sent.length === 1 && sent[0]!.pilot === "OrbitQA" && sent[0]!.body.score === 520, [sent.length, p.slot]);
+        if (!reached) {
+          check(`${tag}: says so and offers Retry`, /Couldn't reach the leaderboard/.test(p.slot) && !!p.retry && !s.filed.length, p.slot);
+          await p.page.run(5000);
+          check(`${tag}: not sent again without a press`, s.to("/api/scores").length === 1 && !!p.retry, s.to("/api/scores").length);
+          p.retry?.click();
+          await settle();
+          check(`${tag}: the press sends it once more`, s.to("/api/scores").length === 2, s.to("/api/scores").length);
+        }
+        check(`${tag}: one score, the pilot's who flew it`, s.filed.length === 1 && s.filed[0]!.pilot === "OrbitQA" && s.filed[0]!.score === 520, s.filed);
+        check(`${tag}: ranked`, /OrbitQA/i.test(p.slot) && /7/.test(p.slot) && !p.retry, p.slot);
+        check(`${tag}: one attempt`, p.day.used === 1 && same(p.day.best, { score: 520, time: 42, maxMultiplier: 1, rank: 7, attempt: 1 }), p.day);
+        check(`${tag}: never logged as a guest`, !s.to("/api/runs").length);
+      }
+    }
+  },
 
   async "signed-in refusal is final, a passing failure is not"(s, open) {
     const no = (status: number, error?: string): Handler => () => ({ status, body: error ? { error } : {} });
