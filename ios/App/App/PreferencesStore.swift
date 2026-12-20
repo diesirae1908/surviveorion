@@ -51,14 +51,17 @@ enum PreferencesStore {
         }
     }
 
-    static func loadAttempts(today: String = PatrolDate.dateString()) -> DailyAttempts {
+    /// The app's own record for `today`, or nil when it has none (missing, unreadable or another day).
+    static func storedAttempts(today: String = PatrolDate.dateString()) -> DailyAttempts? {
         guard let data = defaults.data(forKey: attemptsKey),
               let parsed = try? JSONDecoder().decode(DailyAttempts.self, from: data),
               parsed.date == today
-        else {
-            return DailyAttempts(date: today, used: 0, best: nil)
-        }
+        else { return nil }
         return parsed
+    }
+
+    static func loadAttempts(today: String = PatrolDate.dateString()) -> DailyAttempts {
+        storedAttempts(today: today) ?? DailyAttempts(date: today, used: 0, best: nil)
     }
 
     static func saveAttempts(_ state: DailyAttempts) {

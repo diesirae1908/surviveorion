@@ -641,6 +641,22 @@ protocol PlayWebControllerDelegate: AnyObject {}
         shell.start()
         check("a cold launch without a native session leaves the page's own", shell.page.account == "guest")
 
+        // The first launch after midnight: the page still has to archive the day it holds
+        let ended = "{\"date\":\"2026-12-01\",\"used\":2,\"adopted\":1}"
+        UserDefaults.standard.register(defaults: ["orion.dailyAttempts": Data("{\"date\":\"2026-12-01\",\"used\":1}".utf8)])
+        shell = Shell.launch()
+        shell.page["orion.dailyAttempts"] = ended
+        shell.start()
+        check("a cold launch with only an old native day leaves the page's day alone", shell.page["orion.dailyAttempts"] == ended)
+        let budget = PreferencesStore.loadAttempts()
+        check("the app itself still starts the new day empty", budget.date == PatrolDate.dateString() && budget.used == 0 && budget.best == nil)
+        native(attempts: 0)
+        shell = Shell.launch()
+        shell.page["orion.dailyAttempts"] = attempts(2)
+        shell.start()
+        check("a native zero for today still replaces the page's count", used(shell.page) == 0)
+        native(attempts: 1)
+
         // Recovery: the four values the launch script used to put back
         shell = Shell.launch(secret: "s1")
         shell.start()

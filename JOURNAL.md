@@ -4,6 +4,27 @@ Newest first. Every substantive change gets a dated entry here (what changed,
 why, commit hash, follow-ups), committed together with the work. See
 `AGENTS.md` -> "Recording your work".
 
+## 2026-12-20 PT | The iPhone app no longer empties the page's patrol day when it has none of its own
+
+Found and reproduced by Sam on 4aac6ba. Simulated. When the app had no record for today (none, unreadable, or yesterday's), its launch script wrote an empty day over the page's:
+- First launch after midnight: yesterday was gone before the page could archive it. A signed-out player lost the day and the streak.
+- Same day, with the app's copy missing or old: the page lost the attempts it had counted.
+
+- `PreferencesStore.storedAttempts` returns the app's record for the day, or nil. `loadAttempts` uses it and still gives the app an empty day.
+- The launch script writes the day only when there is such a record. A real one still wins, including a zero after a refund.
+
+`PreferencesStore.swift` and `WebPlay.swift` only. No web, server, storage format, attempt rule, session or recovery change.
+
+Checks: three new lines in the cold-launch part of `test:native-calendar`. An old native day leaves the page's day exactly as it was (fails on the old code), the app's own new day is still empty, and a native zero for today still replaces the page's count. Sam's diagnostic runs the real Swift readers and script against the page's real archive code: 6/10 and 2/8 before. Expectations that changed: none.
+
+Known limits:
+- A day already overwritten on a phone cannot be brought back here.
+- If the app has a valid record for today and the page still holds yesterday's, the app's record replaces it as before and yesterday is not archived on this device.
+- The app's own count still starts at zero when its record is missing, while the page can now hold a higher one. Home can then offer a ranked flight the page counts as spent. From reading the code, not run: the page refuses it, goes back to Home and reports its day to the app.
+- Simulated page and storage. Not built with Xcode, not run in the app or on a phone. Players need an app update to get it.
+
+Local QA only. Find this commit with `git log -1 --format=%h --grep="Leave the page's patrol day alone when the app has no record for today"`.
+
 ## 2026-12-20 PT | An early flight's score and rank go only to the pilot who flew it
 
 Follows the entry below. Reproduced by Sam on 4938f86 with `scores.safeRetry` off, as players have it. Simulated. An early flight is one launched before its pilot was known. Three faults, all older than 4938f86:

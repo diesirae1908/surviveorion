@@ -491,9 +491,10 @@ final class PlayWebController: UIViewController, WKScriptMessageHandler, WKNavig
 
     private var sessionInjection: String {
         func jsString(_ s: String?) -> String { Self.jsLiteral(s) }
-        let attempts = PreferencesStore.loadAttempts()
+        // Only a real record: an empty day here would replace the one the page still has to archive.
         let attemptsJSON: String
-        if let data = try? JSONEncoder().encode(attempts), let s = String(data: data, encoding: .utf8) {
+        if let attempts = PreferencesStore.storedAttempts(),
+           let data = try? JSONEncoder().encode(attempts), let s = String(data: data, encoding: .utf8) {
             attemptsJSON = jsString(s)
         } else {
             attemptsJSON = "null"
