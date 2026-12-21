@@ -82,7 +82,8 @@ export class Demo {
         }
       }
     }
-    this.run.step(w.phase === "playing" ? autopilot(this.run, DEMO_CRUISE) : autopilot(this.run, 0));
+    // the demo pilot shaves drones between charger attacks: two shaves open FOCUS on the menu too
+    this.run.step(w.phase === "playing" ? autopilot(this.run, DEMO_CRUISE, { skim: true }) : autopilot(this.run, 0));
   }
 
   private spawnAtEdge(): void {

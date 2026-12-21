@@ -143,6 +143,11 @@ export class LabUi {
     this.bannerTimer = seconds;
   }
 
+  /** A toast is still on screen (lesser tips wait their turn). */
+  get toastBusy(): boolean {
+    return this.toastTimer > 0;
+  }
+
   toast(text: string, seconds = 5): void {
     this.toastEl.textContent = text;
     this.toastEl.classList.add("on");

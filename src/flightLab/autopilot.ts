@@ -32,7 +32,15 @@ export interface PilotView {
   chargers: readonly Charger[];
 }
 
-export function autopilot(l: PilotView, cruise = 8): InputState {
+export interface PilotStyle {
+  /**
+   * Between charger attacks, shave past nearby drones on purpose (inside the
+   * graze band, outside contact) so FOCUS shows up: the start-screen demo.
+   */
+  skim?: boolean;
+}
+
+export function autopilot(l: PilotView, cruise = 8, style: PilotStyle = {}): InputState {
   const w = l.world;
   const s = w.ship;
   const hw = w.viewW / 2 - 0.9;
@@ -56,8 +64,27 @@ export function autopilot(l: PilotView, cruise = 8): InputState {
           for (const d of w.drones) if (d.alive && Math.hypot(d.x - sx, d.y - sy) < 1.6) n++;
           return n;
         };
-        const plus = room(s.x + px * 2, s.y + py * 2) - crowd(s.x + px * 1.5, s.y + py * 1.5) * 0.6;
-        const minus = room(s.x - px * 2, s.y - py * 2) - crowd(s.x - px * 1.5, s.y - py * 1.5) * 0.6;
+        // a second committed (or nearly committed) line: never sidestep onto it
+        const otherLines = (sx: number, sy: number): number => {
+          let n = 0;
+          for (const o of l.chargers) {
+            if (o === c) continue;
+            const committed = o.phase === "locked" || o.phase === "dash";
+            if (!committed && !(o.phase === "windup" && o.t > 0.4)) continue;
+            const ex = committed ? o.pathX1 : o.x + o.aimX * 30;
+            const ey = committed ? o.pathY1 : o.y + o.aimY * 30;
+            const x0 = committed ? o.pathX0 : o.x;
+            const y0 = committed ? o.pathY0 : o.y;
+            if (segDist2(sx, sy, x0, y0, ex, ey) < 1.3 * 1.3) n++;
+          }
+          return n;
+        };
+        const score = (dir: number): number =>
+          room(s.x + px * dir * 2, s.y + py * dir * 2) -
+          crowd(s.x + px * dir * 1.5, s.y + py * dir * 1.5) * 0.6 -
+          otherLines(s.x + px * dir * 1.6, s.y + py * dir * 1.6) * 4;
+        const plus = score(1);
+        const minus = score(-1);
         side = { dir: plus >= minus ? 1 : -1, lockAt: c.pathX0 + c.pathY0 };
         dodgeSide.set(c, side);
       }
@@ -68,7 +95,8 @@ export function autopilot(l: PilotView, cruise = 8): InputState {
 
   // 2) a charger arriving or winding up: put the nearest swarm between it and us
   let goal: { x: number; y: number } | null = null;
-  const winding = l.chargers.find((c) => c.phase === "windup" || c.phase === "enter");
+  const winding =
+    l.chargers.find((c) => c.phase === "windup") ?? l.chargers.find((c) => c.phase === "enter" || c.phase === "hold");
   if (winding) {
     const live = w.drones.filter((d) => d.alive);
     if (live.length >= 3) {
@@ -82,6 +110,41 @@ export function autopilot(l: PilotView, cruise = 8): InputState {
       const uy = cy - winding.y;
       const ul = Math.hypot(ux, uy) || 1;
       goal = { x: clampX(cx + (ux / ul) * 3.2), y: clampY(cy + (uy / ul) * 3.2) };
+    }
+  }
+
+  // 2b) demo style: shave a drone that can still pay a graze, passing it at
+  //     ~0.7 units (inside the graze band, clear of contact)
+  let skimming = false;
+  if (!goal && style.skim && !l.chargers.some((c) => c.phase === "windup" || c.phase === "locked" || c.phase === "dash")) {
+    let pick: { x: number; y: number } | null = null;
+    let pickD = 3.5;
+    for (const d of w.drones) {
+      if (!d.alive || d.allied || (d.grazeTimer ?? 0) > 0) continue;
+      const dist = Math.hypot(d.x - s.x, d.y - s.y);
+      if (dist < pickD && dist > 0.9) {
+        pickD = dist;
+        pick = d;
+      }
+    }
+    if (pick) {
+      const vx = (pick.x - s.x) / pickD;
+      const vy = (pick.y - s.y) / pickD;
+      const pass = { x: clampX(pick.x - vy * 0.72 + vx * 1.2), y: clampY(pick.y + vx * 0.72 + vy * 1.2) };
+      // only an isolated drone: nothing else near the pass or on the way there
+      const target = pick;
+      const crowded = w.drones.some(
+        (d) =>
+          d.alive &&
+          d !== target &&
+          (Math.hypot(d.x - pass.x, d.y - pass.y) < 1.8 ||
+            segDist2(d.x, d.y, s.x, s.y, pass.x, pass.y) < 1.1 * 1.1 ||
+            Math.hypot(d.x - target.x, d.y - target.y) < 1.5),
+      );
+      if (!crowded) {
+        goal = pass;
+        skimming = true;
+      }
     }
   }
 
@@ -125,7 +188,8 @@ export function autopilot(l: PilotView, cruise = 8): InputState {
     }
   }
 
-  const r = repel(w);
+  // a skim keeps only a tight personal ring, so it can pass inside the graze band
+  const r = repel(w, skimming ? 0.18 : 0.9);
   const gx = (goal?.x ?? 0) - s.x;
   const gy = (goal?.y ?? 0) - s.y;
   const gl = Math.hypot(gx, gy);
@@ -134,7 +198,7 @@ export function autopilot(l: PilotView, cruise = 8): InputState {
 }
 
 /** Push away from drones inside a small danger ring (strongest when closest). */
-function repel(w: World): { x: number; y: number } {
+function repel(w: World, margin = 0.9): { x: number; y: number } {
   const s = w.ship;
   let rx = 0;
   let ry = 0;
@@ -143,7 +207,7 @@ function repel(w: World): { x: number; y: number } {
     const dx = s.x - d.x;
     const dy = s.y - d.y;
     const dist = Math.hypot(dx, dy);
-    const danger = SHIP.radius + droneRadius(d) + 0.9;
+    const danger = SHIP.radius + droneRadius(d) + margin;
     if (dist < danger && dist > 1e-6) {
       const push = (danger - dist) * 7;
       rx += (dx / dist) * push;

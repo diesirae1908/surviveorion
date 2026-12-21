@@ -1,9 +1,9 @@
 import { PALETTE, SHIP } from "../config";
 import { fieldLayout } from "../playView";
 import type { Ship } from "../types";
-import type { Charger } from "./charger";
+import { segDist2, type Charger } from "./charger";
 import type { FocusState } from "./focus";
-import { focusLeft, streakCount } from "./focus";
+import { focusDepth, focusLeft, streakCount, streakLeft } from "./focus";
 import { fmtTime } from "./rivalry";
 import { CHARGER, FOCUS } from "./tuning";
 
@@ -12,6 +12,12 @@ import { CHARGER, FOCUS } from "./tuning";
  * the charger and its telegraph, the FOCUS streak and slow, the gold wake,
  * bounded shockwave distortion, and the rivalry chips under the timer.
  * Presentation only: nothing here reads or writes the sim beyond drawing.
+ *
+ * FOCUS reads without sound: two pips over the hull with a draining window
+ * arc, a blue shockwave ring from the pilot at onset, a blue edge vignette
+ * and a timer ring while it lasts, a FOCUS chip with a draining bar under
+ * the clock, and a contracting ring at release. None of it covers the ship,
+ * a charger line or the drones near the pilot (strokes and edges only).
  */
 export interface ViewFrame {
   cssW: number;
@@ -24,6 +30,8 @@ export interface ViewFrame {
   alpha: number;
   reduced: boolean;
   safeTop: number;
+  /** Current flight time (for the streak window arc). */
+  simTime: number;
 }
 
 interface Ripple {
@@ -35,10 +43,22 @@ interface Ripple {
   strength: number;
 }
 
+/** A world-space ring centred where the pilot was (onset expands, release contracts). */
+interface Wave {
+  x: number;
+  y: number;
+  t: number; // seconds alive
+  life: number;
+  kind: "on" | "off";
+}
+
 const RIPPLE_CAP = 3;
+const WAVE_CAP = 2;
+const FOCUS_BLUE = "140, 210, 255";
 
 export class LabView {
   private ripples: Ripple[] = [];
+  private waves: Wave[] = [];
   private wake: { x: number; y: number; t: number }[] = [];
   private wakeHeat = 0;
   /** Split chip: text, color, seconds left. */
@@ -46,6 +66,7 @@ export class LabView {
 
   clear(): void {
     this.ripples.length = 0;
+    this.waves.length = 0;
     this.wake.length = 0;
     this.wakeHeat = 0;
     this.chip = null;
@@ -65,6 +86,19 @@ export class LabView {
     this.ripples.push({ x: p.x, y: p.y, t: 0, life: 0.5, maxR: worldR * p.scale, strength });
   }
 
+  /** FOCUS onset: the blue shockwave from the pilot (plus a lens ring in full motion). */
+  focusWave(f: ViewFrame, x: number, y: number): void {
+    if (this.waves.length >= WAVE_CAP) this.waves.shift();
+    this.waves.push({ x, y, t: 0, life: f.reduced ? 0.6 : FOCUS.waveTime, kind: "on" });
+    this.ripple(f, x, y, FOCUS.waveRadius * 0.8, 1.6);
+  }
+
+  /** FOCUS release: a ring that closes back onto the pilot. */
+  focusRelease(f: ViewFrame, x: number, y: number): void {
+    if (this.waves.length >= WAVE_CAP) this.waves.shift();
+    this.waves.push({ x, y, t: 0, life: f.reduced ? 0.4 : 0.45, kind: "off" });
+  }
+
   /** A graze lights the wake for a moment. */
   grazeWake(): void {
     this.wakeHeat = 0.55;
@@ -77,6 +111,8 @@ export class LabView {
   update(dt: number, ship: Ship, alive: boolean): void {
     for (const r of this.ripples) r.t += dt / r.life;
     this.ripples = this.ripples.filter((r) => r.t < 1);
+    for (const w of this.waves) w.t += dt;
+    this.waves = this.waves.filter((w) => w.t < w.life);
     this.wakeHeat = Math.max(0, this.wakeHeat - dt);
     if (alive && this.wakeHeat > 0) this.wake.push({ x: ship.x, y: ship.y, t: 0 });
     for (const p of this.wake) p.t += dt;
@@ -103,14 +139,47 @@ export class LabView {
     ctx.beginPath();
     ctx.rect(-f.viewW / 2, -f.viewH / 2, f.viewW, f.viewH);
     ctx.clip();
-    for (const c of chargers) this.drawTelegraph(ctx, c, f);
+    for (const w of this.waves) this.drawWave(ctx, w, f);
+    for (const c of chargers) this.drawTelegraph(ctx, c, f, ship, shipAlive);
     this.drawWake(ctx);
     for (const c of chargers) this.drawCharger(ctx, c, f);
     if (focus && shipAlive) this.drawFocusShip(ctx, focus, ship, f);
     ctx.restore();
   }
 
-  private drawTelegraph(ctx: CanvasRenderingContext2D, c: Charger, f: ViewFrame): void {
+  private drawWave(ctx: CanvasRenderingContext2D, w: Wave, f: ViewFrame): void {
+    const k = Math.min(1, w.t / w.life);
+    const fade = 1 - k;
+    ctx.save();
+    ctx.lineCap = "round";
+    if (w.kind === "on") {
+      // reduced motion: a still ring that fades; full: a fast expanding front
+      const r = f.reduced ? 1.6 : 0.4 + (FOCUS.waveRadius - 0.4) * (1 - (1 - k) * (1 - k));
+      ctx.strokeStyle = `rgba(${FOCUS_BLUE}, ${(0.85 * fade).toFixed(3)})`;
+      ctx.lineWidth = 0.08 + 0.22 * fade;
+      ctx.beginPath();
+      ctx.arc(w.x, w.y, r, 0, Math.PI * 2);
+      ctx.stroke();
+      if (!f.reduced) {
+        ctx.strokeStyle = `rgba(255, 255, 255, ${(0.5 * fade).toFixed(3)})`;
+        ctx.lineWidth = 0.04;
+        ctx.beginPath();
+        ctx.arc(w.x, w.y, Math.max(0.2, r - 0.35), 0, Math.PI * 2);
+        ctx.stroke();
+      }
+    } else {
+      const r = f.reduced ? 1.3 : 3.2 - 2.2 * k;
+      ctx.setLineDash([0.22, 0.16]);
+      ctx.strokeStyle = `rgba(${FOCUS_BLUE}, ${(0.6 * fade).toFixed(3)})`;
+      ctx.lineWidth = 0.06;
+      ctx.beginPath();
+      ctx.arc(w.x, w.y, r, 0, Math.PI * 2);
+      ctx.stroke();
+    }
+    ctx.restore();
+  }
+
+  private drawTelegraph(ctx: CanvasRenderingContext2D, c: Charger, f: ViewFrame, ship: Ship, shipAlive: boolean): void {
     const t = f.uiTime;
     if (c.phase === "warn") {
       // edge marker where it will cross the wall
@@ -145,7 +214,7 @@ export class LabView {
     }
     ctx.save();
     if (locked) {
-      const k = Math.min(1, c.t / CHARGER.lockTime);
+      const k = Math.min(1, c.t / Math.max(0.01, c.lockTime));
       const halfW = CHARGER.hitRadius + SHIP.radius;
       // corridor band (the real hit width)
       ctx.strokeStyle = `rgba(255, 68, 85, ${(0.18 + 0.12 * k).toFixed(3)})`;
@@ -183,6 +252,9 @@ export class LabView {
         ctx.fill();
         ctx.restore();
       }
+      // the flight's first lock: point both ways off the line, right where
+      // the pilot is (only while the pilot is actually on or near it)
+      if (c.cue && shipAlive && segDist2(ship.x, ship.y, x0, y0, x1, y1) < 2.2 * 2.2) this.drawSidestep(ctx, ship, ux, uy, t);
     } else {
       const k = Math.min(1, c.t / CHARGER.windupTime);
       ctx.setLineDash([0.28, 0.22]);
@@ -197,6 +269,30 @@ export class LabView {
     ctx.restore();
   }
 
+  /** Two white chevrons either side of the ship, perpendicular to the locked line. */
+  private drawSidestep(ctx: CanvasRenderingContext2D, ship: Ship, ux: number, uy: number, t: number): void {
+    const px = -uy;
+    const py = ux;
+    const bob = 0.08 * Math.sin(t * 12);
+    ctx.save();
+    ctx.fillStyle = "rgba(255, 246, 235, 0.92)";
+    for (const side of [1, -1]) {
+      const d = 0.85 + bob;
+      ctx.save();
+      ctx.translate(ship.x + px * side * d, ship.y + py * side * d);
+      ctx.rotate(Math.atan2(py * side, px * side));
+      ctx.beginPath();
+      ctx.moveTo(0.22, 0);
+      ctx.lineTo(-0.08, 0.17);
+      ctx.lineTo(0.0, 0);
+      ctx.lineTo(-0.08, -0.17);
+      ctx.closePath();
+      ctx.fill();
+      ctx.restore();
+    }
+    ctx.restore();
+  }
+
   private drawCharger(ctx: CanvasRenderingContext2D, c: Charger, f: ViewFrame): void {
     if (c.phase === "warn") return;
     const t = f.uiTime;
@@ -207,8 +303,9 @@ export class LabView {
     let alpha = 1;
     let charge = 0;
     let stretch = 1;
+    if (c.phase === "hold") charge = 0.12 + 0.08 * Math.sin(t * 5);
     if (c.phase === "windup") charge = Math.min(1, c.t / CHARGER.windupTime) * 0.7;
-    if (c.phase === "locked") charge = 0.7 + 0.3 * Math.min(1, c.t / CHARGER.lockTime);
+    if (c.phase === "locked") charge = 0.7 + 0.3 * Math.min(1, c.t / Math.max(0.01, c.lockTime));
     if (c.phase === "dash") {
       charge = 1;
       stretch = 1.5;
@@ -232,8 +329,8 @@ export class LabView {
       ctx.stroke();
     }
     ctx.translate(x, y);
-    // charge ring contracting onto the core
-    if (c.phase === "windup" || c.phase === "locked") {
+    // charge ring contracting onto the core (a slow breathing ring while it holds)
+    if (c.phase === "windup" || c.phase === "locked" || c.phase === "hold") {
       const r = R * (2.4 - 1.3 * charge);
       ctx.strokeStyle = `rgba(255, 90, 100, ${(0.35 + 0.5 * charge).toFixed(3)})`;
       ctx.lineWidth = 0.05;
@@ -315,35 +412,46 @@ export class LabView {
     ctx.save();
     ctx.translate(x, y);
     if (focus.phase === "active") {
+      // timer ring: drains clockwise as the slow runs out
       const left = focusLeft(focus) / FOCUS.duration;
-      ctx.strokeStyle = "rgba(140, 220, 255, 0.75)";
-      ctx.lineWidth = 0.05;
+      ctx.strokeStyle = `rgba(${FOCUS_BLUE}, 0.85)`;
+      ctx.lineWidth = 0.06;
       ctx.beginPath();
       ctx.arc(0, 0, 0.95, Math.PI / 2, Math.PI / 2 + Math.PI * 2 * left);
       ctx.stroke();
       ctx.strokeStyle = "rgba(255, 215, 0, 0.35)";
       ctx.lineWidth = 0.02;
       ctx.beginPath();
-      ctx.arc(0, 0, 1.08 + 0.04 * Math.sin(t * 6), 0, Math.PI * 2);
+      ctx.arc(0, 0, 1.08 + (f.reduced ? 0 : 0.04 * Math.sin(t * 6)), 0, Math.PI * 2);
       ctx.stroke();
     } else {
-      // three streak pips above the hull
+      // one pip per graze needed, above the hull; the first lit graze shows
+      // its window draining so the second shave reads as "now"
       const n = focus.phase === "idle" ? streakCount(focus) : 0;
       if (n > 0 || focus.phase === "cooldown") {
+        const gap = 0.32;
         for (let i = 0; i < FOCUS.needed; i++) {
-          const px = (i - 1) * 0.26;
+          const px = (i - (FOCUS.needed - 1) / 2) * gap;
           const on = i < n;
-          ctx.fillStyle = on ? PALETTE.gold : focus.phase === "cooldown" ? "rgba(170, 136, 68, 0.25)" : "rgba(170, 136, 68, 0.6)";
+          ctx.fillStyle = on ? PALETTE.gold : focus.phase === "cooldown" ? "rgba(170, 136, 68, 0.25)" : "rgba(170, 136, 68, 0.7)";
           ctx.beginPath();
-          ctx.arc(px, 0.75, on ? 0.08 : 0.055, 0, Math.PI * 2);
+          ctx.arc(px, 0.78, on ? 0.1 : 0.07, 0, Math.PI * 2);
           ctx.fill();
+        }
+        if (n > 0) {
+          const k = streakLeft(focus, f.simTime) / FOCUS.window;
+          ctx.strokeStyle = "rgba(255, 215, 0, 0.75)";
+          ctx.lineWidth = 0.035;
+          ctx.beginPath();
+          ctx.arc(0, 0, 0.62, Math.PI / 2, Math.PI / 2 + Math.PI * 2 * k);
+          ctx.stroke();
         }
       }
     }
     ctx.restore();
   }
 
-  /** Screen-space layer: FOCUS tint, distortion rings, rivalry chips. */
+  /** Screen-space layer: FOCUS tint, distortion rings, chips. */
   drawScreen(
     ctx: CanvasRenderingContext2D,
     canvas: HTMLCanvasElement,
@@ -354,16 +462,16 @@ export class LabView {
     ctx.save();
     ctx.setTransform(f.dpr, 0, 0, f.dpr, 0, 0);
     if (focus && focus.phase === "active") {
-      const left = focusLeft(focus);
-      const k = Math.min(1, focus.elapsed / 0.2, left / 0.4);
-      const g = ctx.createRadialGradient(f.cssW / 2, f.cssH / 2, Math.min(f.cssW, f.cssH) * 0.35, f.cssW / 2, f.cssH / 2, Math.hypot(f.cssW, f.cssH) / 2);
+      // blue edges only: the centre (the pilot and what is near) stays clear
+      const k = focusDepth(focus);
+      const g = ctx.createRadialGradient(f.cssW / 2, f.cssH / 2, Math.min(f.cssW, f.cssH) * 0.38, f.cssW / 2, f.cssH / 2, Math.hypot(f.cssW, f.cssH) / 2);
       g.addColorStop(0, "rgba(40, 90, 140, 0)");
-      g.addColorStop(1, `rgba(60, 140, 200, ${(0.22 * k).toFixed(3)})`);
+      g.addColorStop(1, `rgba(60, 150, 220, ${(0.3 * k).toFixed(3)})`);
       ctx.fillStyle = g;
       ctx.fillRect(0, 0, f.cssW, f.cssH);
     }
     for (const r of this.ripples) this.drawRipple(ctx, canvas, f, r);
-    this.drawChips(ctx, f, marker);
+    this.drawChips(ctx, f, focus, marker);
     ctx.restore();
   }
 
@@ -393,11 +501,29 @@ export class LabView {
     ctx.restore();
   }
 
-  private drawChips(ctx: CanvasRenderingContext2D, f: ViewFrame, marker: { label: string; at: number; now: number; lead: number } | null): void {
+  private drawChips(
+    ctx: CanvasRenderingContext2D,
+    f: ViewFrame,
+    focus: FocusState | null,
+    marker: { label: string; at: number; now: number; lead: number } | null,
+  ): void {
     const cx = f.cssW / 2;
     let y = f.safeTop + 50;
     ctx.textAlign = "center";
     ctx.textBaseline = "top";
+    if (focus && focus.phase === "active") {
+      // the word and a draining bar: readable with the sound off
+      const left = focusLeft(focus);
+      ctx.font = '700 15px "Rajdhani", system-ui, sans-serif';
+      ctx.fillStyle = `rgb(${FOCUS_BLUE})`;
+      ctx.fillText(`FOCUS ${left.toFixed(1)}`, cx, y);
+      const w = 72;
+      ctx.fillStyle = `rgba(${FOCUS_BLUE}, 0.25)`;
+      ctx.fillRect(cx - w / 2, y + 19, w, 2);
+      ctx.fillStyle = `rgb(${FOCUS_BLUE})`;
+      ctx.fillRect(cx - w / 2, y + 19, w * (left / FOCUS.duration), 2);
+      y += 26;
+    }
     if (this.chip) {
       const a = Math.min(1, this.chip.left / 0.5);
       ctx.globalAlpha = a;

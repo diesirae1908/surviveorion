@@ -100,6 +100,9 @@ export class LabRun {
       }
     }
     const anchorsBefore = w.assemblies.map((a) => ({ a, x: a.x, y: a.y }));
+    // the engine sweeps dead drones inside tick: keep this step's roster so a
+    // drone grazed and then killed in the same step is still matched
+    const rosterBefore = w.drones.slice();
 
     this.director?.before(dt);
     tick(w, input, dt);
@@ -111,7 +114,8 @@ export class LabRun {
     const now = w.time;
     for (const e of w.events) {
       if (e.type !== "graze") continue;
-      const d = w.drones.find((dr) => dr.alive && dr.x === e.x && dr.y === e.y);
+      const at = (dr: Drone): boolean => dr.x === e.x && dr.y === e.y;
+      const d = w.drones.find(at) ?? rosterBefore.find(at);
       if (d) focusOnGraze(this.focus, d, now, this.events);
     }
 

@@ -4,10 +4,12 @@ import { FOCUS } from "./tuning";
 
 /**
  * FOCUS: near misses as a deliberate skill. Every engine graze (already
- * cooled down per drone in gameState.ts) is matched to its drone; three
- * DISTINCT drones inside a short window open a brief slow of every hostile.
+ * cooled down per drone in gameState.ts) is matched to its drone; TWO
+ * DISTINCT drones inside a short window open a deep slow of every hostile.
  * The same drone can never count twice in one streak, so orbiting one
- * contact never farms it.
+ * contact never farms it. A real graze stays credited for the whole window
+ * even if that drone dies a moment later (a charger dash or a blast), so a
+ * kill never steals the pilot's progress.
  */
 export interface FocusState {
   phase: "idle" | "active" | "cooldown";
@@ -29,15 +31,24 @@ export function streakCount(f: FocusState): number {
   return f.streak.length;
 }
 
-/** Hostile movement scale this step (1 = normal). */
-export function hostileScale(f: FocusState): number {
-  if (f.phase !== "active") return 1;
-  const k = FOCUS.hostileScale;
+/** Seconds before the oldest counted graze leaves the window (0 when none). */
+export function streakLeft(f: FocusState, now: number): number {
+  if (f.phase !== "idle" || f.streak.length === 0) return 0;
+  return Math.max(0, FOCUS.window - (now - f.streak[0].t));
+}
+
+/** Depth of the slow this step, 0..1 (sharp onset, eased release). */
+export function focusDepth(f: FocusState): number {
+  if (f.phase !== "active") return 0;
   const inT = Math.min(1, f.elapsed / FOCUS.easeIn);
   const left = FOCUS.duration - f.elapsed;
   const outT = Math.min(1, Math.max(0, left) / FOCUS.easeOut);
-  const depth = Math.min(inT, outT);
-  return 1 - (1 - k) * depth;
+  return Math.min(inT, outT);
+}
+
+/** Hostile movement scale this step (1 = normal). */
+export function hostileScale(f: FocusState): number {
+  return 1 - (1 - FOCUS.hostileScale) * focusDepth(f);
 }
 
 /** Seconds of FOCUS left (0 when inactive). */
@@ -63,8 +74,9 @@ export function focusOnGraze(f: FocusState, drone: Drone, now: number, events: L
   }
 }
 
+/** Only the window expires a graze; a drone dying after its graze does not. */
 function pruneStreak(f: FocusState, now: number): void {
-  f.streak = f.streak.filter((s) => now - s.t <= FOCUS.window && s.drone.alive);
+  f.streak = f.streak.filter((s) => now - s.t <= FOCUS.window);
 }
 
 /** Advance the state machine by `dt` of sim time (wall clock never drives it). */

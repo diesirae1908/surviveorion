@@ -2,17 +2,30 @@
  * Flight Lab sim tests: the real engine World + the lab layer, headless.
  *   npx tsx scripts/test-flight-lab.ts
  * No DOM, no storage, no network. Prints a pass/fail line per check.
+ *
+ * The engine gives each drone a cosmetic wobble seed from Math.random, so
+ * long flights would differ run to run. Every scenario below seeds
+ * Math.random first (test harness only), so each number here reproduces.
  */
 import fs from "node:fs";
 import path from "node:path";
-import { FIXED_DT, SHIP } from "../src/config";
-import { spawnDroneDirect } from "../src/enemies";
+import { DIRECT_CRUISE, FIXED_DT, SHIP } from "../src/config";
+import { killDrone, spawnDroneDirect } from "../src/enemies";
 import type { InputState } from "../src/input";
 import type { Drone } from "../src/types";
 import { autopilot, moveInput } from "../src/flightLab/autopilot";
-import { chargerPostAt, spawnCharger, updateChargers, createChargerStats, type Charger } from "../src/flightLab/charger";
-import { arrivalsSuppressed, planForDay, rhythmPhaseAt } from "../src/flightLab/director";
+import {
+  chargerPostAt,
+  createChargerStats,
+  isAttacking,
+  lockTimeAt,
+  spawnCharger,
+  updateChargers,
+  type Charger,
+} from "../src/flightLab/charger";
+import { Director, arrivalsSuppressed, labRng, planForDay, rhythmPhaseAt } from "../src/flightLab/director";
 import type { LabEvent, RhythmPhase } from "../src/flightLab/events";
+import { createFocus, focusDepth, focusOnGraze } from "../src/flightLab/focus";
 import { LabRun } from "../src/flightLab/labSim";
 import {
   LabStore,
@@ -26,7 +39,7 @@ import {
   type KeyValue,
   type RecapStats,
 } from "../src/flightLab/rivalry";
-import { BURST, CHARGER, FOCUS, LAB_STORAGE_KEY, RHYTHM } from "../src/flightLab/tuning";
+import { BURST, CHARGER, FOCUS, LAB_STORAGE_KEY, LAB_V1_STORAGE_KEY, LAB_VERSION, RHYTHM } from "../src/flightLab/tuning";
 
 const ROOT = path.resolve(new URL(".", import.meta.url).pathname, "..");
 let failures = 0;
@@ -37,13 +50,24 @@ function check(name: string, ok: boolean, detail = ""): void {
   console.log(`${ok ? "PASS" : "FAIL"}  ${name}${detail ? `  (${detail})` : ""}`);
 }
 
+/** Test harness only: reproducible drone wobble (see the header). */
+function seedRandom(n: number): void {
+  Math.random = labRng(0x5eed0000 + n);
+}
+
 const DATE = "2026-12-21";
 const emptyDay = (date = DATE): DayRecords => ({ date, flights: [], taught: false });
 const move = (x: number, y: number): InputState => moveInput(x, y, 8);
 const STILL = move(0, 0);
+const degBetween = (a: number, b: number): number => {
+  let d = Math.abs(a - b) % (2 * Math.PI);
+  if (d > Math.PI) d = 2 * Math.PI - d;
+  return (d * 180) / Math.PI;
+};
 
-function sandbox(): LabRun {
-  return new LabRun({ viewW: 16, viewH: 10, date: DATE, records: emptyDay(), sandbox: true });
+function sandbox(viewW = 16, viewH = 10): LabRun {
+  seedRandom(1);
+  return new LabRun({ viewW, viewH, date: DATE, records: emptyDay(), sandbox: true });
 }
 
 /** Step and collect lab events (engine events are cleared like the presentation drain). */
@@ -64,55 +88,81 @@ function parked(lab: LabRun, x: number, y: number, speed = 0.01): Drone {
 const CONTACT = SHIP.radius + 0.28 * 0.9;
 
 // ---------------------------------------------------------------- FOCUS
+check("version cue reads FLIGHT LAB 02", LAB_VERSION === "FLIGHT LAB 02");
+check("FOCUS needs two distinct grazes inside 2.6 s and lasts 4 s", FOCUS.needed === 2 && FOCUS.window === 2.6 && FOCUS.duration === 4);
 {
   const lab = sandbox();
   const w = lab.world;
   w.ship.x = -6;
   for (const x of [-3, 0, 3]) parked(lab, x, CONTACT + 0.3);
-  const ev = run(lab, 1.4, move(1, 0));
+  const ev: LabEvent[] = [];
+  let onAt = -1;
+  let offAt = -1;
+  let depthAfterEaseIn = -1;
+  for (let i = 0; i < Math.round(1.4 / FIXED_DT); i++) {
+    run(lab, FIXED_DT, move(1, 0), ev);
+    if (onAt < 0 && ev.some((e) => e.type === "focusOn")) onAt = w.time;
+  }
   const streaks = ev.filter((e) => e.type === "streak").map((e) => (e.type === "streak" ? e.n : 0));
-  check("graze streak counts 1, 2, 3 distinct drones", streaks.join(",") === "1,2,3", streaks.join(","));
-  check("third distinct graze opens FOCUS", ev.some((e) => e.type === "focusOn") && lab.focus.phase === "active");
+  check("graze streak counts 1, 2 distinct drones", streaks.join(",") === "1,2", streaks.join(","));
+  check("second distinct graze opens FOCUS", ev.some((e) => e.type === "focusOn") && lab.focus.phase === "active");
   check("ship survived the grazes", w.phase === "playing");
 
-  // hostile slow: a free mover travels ~hostileScale as far per step
+  // hostile slow: a free mover travels ~hostileScale as far per step at full depth
   const mover = spawnDroneDirect(w, 6, -3, 0.9, 1.2);
   run(lab, 0.4, STILL);
+  depthAfterEaseIn = focusDepth(lab.focus);
   const x0 = mover.x;
   const y0 = mover.y;
   run(lab, 0.5, STILL);
   const slowStep = Math.hypot(mover.x - x0, mover.y - y0) / 0.5;
   const inFocus = lab.focus.phase === "active";
-  run(lab, FOCUS.duration, STILL); // let it expire
+  for (let i = 0; i < Math.round((FOCUS.duration + 0.2) / FIXED_DT) && offAt < 0; i++) {
+    const e = run(lab, FIXED_DT, STILL);
+    if (e.some((x) => x.type === "focusOff")) offAt = w.time;
+  }
   const x1 = mover.x;
   const y1 = mover.y;
   run(lab, 0.5, STILL);
   const fullStep = Math.hypot(mover.x - x1, mover.y - y1) / 0.5;
   const ratio = slowStep / fullStep;
   check(
-    "FOCUS slows hostile travel (ratio near hostileScale)",
-    inFocus && ratio > FOCUS.hostileScale - 0.08 && ratio < FOCUS.hostileScale + 0.1,
+    "FOCUS slows hostile travel hard (ratio near hostileScale 0.25)",
+    inFocus && ratio > FOCUS.hostileScale - 0.06 && ratio < FOCUS.hostileScale + 0.08,
     ratio.toFixed(3),
   );
+  check("FOCUS onset is sharp (full depth inside the ease-in)", depthAfterEaseIn === 1, depthAfterEaseIn.toFixed(2));
+  check("FOCUS lasts 4 s of sim time", onAt > 0 && Math.abs(offAt - onAt - FOCUS.duration) <= FIXED_DT * 1.5, `${(offAt - onAt).toFixed(3)} s`);
   check("FOCUS expires into cooldown", lab.focus.phase === "cooldown", lab.focus.phase);
   const ev2 = run(lab, FOCUS.cooldown + 0.1, STILL);
   check("cooldown resets to idle with a ready cue", lab.focus.phase === "idle" && ev2.some((e) => e.type === "focusReady"));
 }
 {
-  // ship steering is never slowed or taken over: the same stick moves the
-  // ship exactly like a twin flight with no FOCUS
-  const fly = (withDrones: boolean): { x: number; y: number; focus: string } => {
+  // the release eases out: half way through the ease-out the slow is half gone
+  const f = createFocus();
+  f.phase = "active";
+  f.elapsed = FOCUS.duration - FOCUS.easeOut / 2;
+  const mid = focusDepth(f);
+  f.elapsed = FOCUS.duration - 0.01;
+  check("FOCUS release eases out (no snap back)", Math.abs(mid - 0.5) < 0.01 && focusDepth(f) < 0.05, mid.toFixed(2));
+}
+{
+  // ship steering and speed are never slowed or taken over: the same stick
+  // moves the ship exactly like a twin flight with no FOCUS
+  const fly = (withDrones: boolean): { x: number; y: number; focus: string; speed: number } => {
     const l = sandbox();
     if (withDrones) for (const x of [-3, 0, 3]) parked(l, x, CONTACT + 0.3);
     l.world.ship.x = -7;
     run(l, 1.3, move(1, 0));
     const focus = l.focus.phase;
-    run(l, 0.6, move(0, -1));
-    return { x: l.world.ship.x, y: l.world.ship.y, focus };
+    run(l, 0.6, moveInput(0, -1, DIRECT_CRUISE.med));
+    const s = l.world.ship;
+    return { x: s.x, y: s.y, focus, speed: Math.hypot(s.vx, s.vy) };
   };
   const a = fly(true);
   const b = fly(false);
   check("ship steering identical with and without FOCUS", a.focus === "active" && b.focus === "idle" && a.x === b.x && a.y === b.y, `${a.x.toFixed(3)},${a.y.toFixed(3)}`);
+  check("ship keeps full cruise speed in FOCUS", Math.abs(a.speed - DIRECT_CRUISE.med) < 0.05 && a.speed === b.speed, a.speed.toFixed(3));
 }
 {
   // farming one drone never opens FOCUS
@@ -128,10 +178,70 @@ const CONTACT = SHIP.radius + 0.28 * 0.9;
   const maxN = Math.max(0, ...ev.filter((e) => e.type === "streak").map((e) => (e.type === "streak" ? e.n : 0)));
   check("one drone grazed repeatedly never opens FOCUS", !ev.some((e) => e.type === "focusOn") && maxN <= 1, `grazes=${lab.world.grazes} maxStreak=${maxN}`);
 }
+{
+  // a real graze stays credited when that drone dies inside the window
+  const lab = sandbox();
+  const w = lab.world;
+  w.ship.x = -6;
+  const a = parked(lab, -3, CONTACT + 0.3);
+  parked(lab, 0, CONTACT + 0.3);
+  const ev: LabEvent[] = [];
+  let killed = false;
+  for (let i = 0; i < Math.round(1.4 / FIXED_DT); i++) {
+    run(lab, FIXED_DT, move(1, 0), ev);
+    if (!killed && ev.some((e) => e.type === "streak")) {
+      killDrone(w, a); // a charger or a blast takes it right after the shave
+      killed = true;
+    }
+  }
+  check("graze on a drone killed afterwards still counts toward FOCUS", killed && !a.alive && ev.some((e) => e.type === "focusOn"));
+}
+{
+  // the same through a charger dash: the bait kill never steals the streak
+  const lab = sandbox();
+  const w = lab.world;
+  w.ship.x = -6;
+  const a = parked(lab, -3, CONTACT + 0.3);
+  parked(lab, 0, CONTACT + 0.3);
+  const ev: LabEvent[] = [];
+  let swept = false;
+  for (let i = 0; i < Math.round(1.4 / FIXED_DT); i++) {
+    run(lab, FIXED_DT, move(1, 0), ev);
+    if (!swept && ev.some((e) => e.type === "streak")) {
+      const c = spawnCharger(lab.chargers, w, { angle: 0, dashes: 1, warn: 0 });
+      c.phase = "dash";
+      c.x = c.prevX = c.pathX0 = a.x + 2;
+      c.y = c.prevY = c.pathY0 = a.y;
+      c.aimX = -1;
+      c.aimY = 0;
+      c.pathX1 = a.x - 0.5;
+      c.pathY1 = a.y;
+      swept = true;
+    }
+  }
+  check("graze on a drone the charger then sweeps still counts", swept && !a.alive && lab.chargerStats.baitKills >= 1 && ev.some((e) => e.type === "focusOn"));
+}
+{
+  // the window: an old graze expires, a second graze inside it fires
+  const d1 = { alive: true } as Drone;
+  const d2 = { alive: true } as Drone;
+  const late = createFocus();
+  const ev: LabEvent[] = [];
+  focusOnGraze(late, d1, 10, ev);
+  focusOnGraze(late, d2, 10 + FOCUS.window + 0.05, ev);
+  check("a graze older than the window no longer counts", late.phase === "idle" && late.streak.length === 1);
+  const inTime = createFocus();
+  focusOnGraze(inTime, d1, 10, ev);
+  d1.alive = false;
+  focusOnGraze(inTime, d1, 10.5, ev);
+  check("same drone never counts twice, dead or alive", inTime.phase === "idle" && inTime.streak.length === 1);
+  focusOnGraze(inTime, d2, 10 + FOCUS.window - 0.05, ev);
+  check("second distinct graze inside the window opens FOCUS", inTime.phase === "active" && inTime.activations === 1);
+}
 
 // ---------------------------------------------------------------- CHARGER
 function chargerAt(lab: LabRun, angle = 0, dashes = 1): Charger {
-  return spawnCharger(lab.chargers, lab.world, { angle, dashes, warn: 0 });
+  return spawnCharger(lab.chargers, lab.world, { angle, dashes, warn: 0 }, lab.chargerStats);
 }
 function stepUntil(lab: LabRun, c: Charger, phase: Charger["phase"], input: InputState, sink: LabEvent[]): void {
   for (let i = 0; i < 600 && c.alive && c.phase !== phase; i++) run(lab, FIXED_DT, input, sink);
@@ -155,7 +265,36 @@ function stepUntil(lab: LabRun, c: Charger, phase: Charger["phase"], input: Inpu
   check("sidestep after lock survives", lab.world.phase === "playing", `ship y=${lab.world.ship.y.toFixed(2)}`);
   check("dash reaches the wall (impact event)", ev.some((e) => e.type === "chargerImpact"));
   check("dash path stays inside the arena", Math.abs(pathEnd.x1) <= lab.world.viewW / 2 && Math.abs(pathEnd.y1) <= lab.world.viewH / 2);
-  check("telegraph gives at least 1.3 s from windup to dash", CHARGER.windupTime + CHARGER.lockTime >= 1.3);
+}
+{
+  // lock lengths: the flight's first lock holds a full second (measured in
+  // steps, lock event to dash event); later locks ramp back to 0.55 s
+  const measure = (time: number, priorLocks: number): number => {
+    const lab = sandbox();
+    lab.world.time = time;
+    lab.chargerStats.locks = priorLocks;
+    const c = chargerAt(lab, 0);
+    let lockAt = -1;
+    let dashAt = -1;
+    for (let i = 0; i < 400 && dashAt < 0; i++) {
+      lab.step(STILL);
+      for (const e of lab.events) {
+        if (e.type === "chargerLock" && e.id === c.id) lockAt = lab.world.time;
+        if (e.type === "chargerDash" && e.id === c.id) dashAt = lab.world.time;
+      }
+      lab.events.length = 0;
+      lab.world.events.length = 0;
+    }
+    return dashAt - lockAt;
+  };
+  const first = measure(12, 0);
+  const second = measure(15, 1);
+  const late = measure(50, 7);
+  check("first lock of a flight holds at least a full second", first >= 1.0 && lockTimeAt(12, true) >= 1.0, `${first.toFixed(3)} s`);
+  check("later locks ramp down from the first", second < first && second >= CHARGER.lockTime, `${second.toFixed(3)} s`);
+  check("late locks are back to the original 0.55 s", Math.abs(late - CHARGER.lockTime) <= FIXED_DT * 1.5 && lockTimeAt(CHARGER.lockRampEnd, false) === CHARGER.lockTime, `${late.toFixed(3)} s`);
+  const ramp = [14, 18, 22, 26, 30, 34, 40].map((t) => lockTimeAt(t, false));
+  check("lock ramp never lengthens with time", ramp.every((v, i) => i === 0 || v <= ramp[i - 1]), ramp.map((v) => v.toFixed(2)).join(" "));
 }
 {
   const lab = sandbox();
@@ -212,6 +351,46 @@ function stepUntil(lab: LabRun, c: Charger, phase: Charger["phase"], input: Inpu
   run(lab, 1, STILL, ev);
   check("shield i-frames pass through without a kill", lab.world.phase === "playing" && !ev.some((e) => e.type === "chargerDown"));
 }
+{
+  // attack slots: a third charger holds at its post, it is never dropped,
+  // and two locks never land inside the attack gap
+  const lab = sandbox();
+  lab.world.time = 50;
+  lab.world.ship.shieldIFrames = 1e9;
+  const cs = [0, Math.PI / 2, Math.PI].map((a) => chargerAt(lab, a));
+  const locks: number[] = [];
+  let maxAtk = 0;
+  let heldSeen = false;
+  const ids = new Set<number>();
+  for (let i = 0; i < Math.round(12 / FIXED_DT); i++) {
+    lab.step(STILL);
+    maxAtk = Math.max(maxAtk, lab.chargers.filter(isAttacking).length);
+    heldSeen ||= cs[2].phase === "hold";
+    for (const e of lab.events) {
+      if (e.type === "chargerLock") locks.push(lab.world.time);
+      if (e.type === "chargerDash") ids.add(e.id);
+    }
+    lab.events.length = 0;
+    lab.world.events.length = 0;
+  }
+  const gaps = locks.slice(1).map((t, i) => t - locks[i]);
+  check("at most two chargers attack at once, the third holds", maxAtk === 2 && heldSeen, `max=${maxAtk}`);
+  check("the held charger still attacks (never dropped)", cs.every((c) => ids.has(c.id)), `${ids.size}/3 dashed`);
+  check("locks keep the attack gap", gaps.every((g) => g >= CHARGER.attackGap - FIXED_DT), gaps.map((g) => g.toFixed(2)).join(" "));
+  const early = sandbox();
+  early.world.time = 12;
+  early.world.ship.shieldIFrames = 1e9;
+  chargerAt(early, 0);
+  chargerAt(early, Math.PI);
+  let earlyMax = 0;
+  for (let i = 0; i < Math.round(6 / FIXED_DT); i++) {
+    early.step(STILL);
+    earlyMax = Math.max(earlyMax, early.chargers.filter(isAttacking).length);
+    early.events.length = 0;
+    early.world.events.length = 0;
+  }
+  check("before 25 s only one charger attacks at a time", earlyMax === 1 && early.chargerStats.seen === 2);
+}
 
 // ---------------------------------------------------------------- MULTI-KILL
 {
@@ -225,7 +404,7 @@ function stepUntil(lab: LabRun, c: Charger, phase: Charger["phase"], input: Inpu
   let killEvents = 0;
   const before = w.kills;
   stepUntil(lab, c, "locked", STILL, ev);
-  for (let i = 0; i < 160 && c.alive && c.phase !== "recover"; i++) {
+  for (let i = 0; i < 200 && c.alive && c.phase !== "recover"; i++) {
     lab.step(move(0, -1));
     killEvents += w.events.filter((e) => e.type === "droneKilled").length;
     ev.push(...lab.events);
@@ -303,62 +482,114 @@ function stepUntil(lab: LabRun, c: Charger, phase: Charger["phase"], input: Inpu
     const p = rhythmPhaseAt(t);
     if (phases[phases.length - 1] !== p) phases.push(p);
   }
+  const want = "launch,learn,staged,lull,staged,lull,intense,pressure,staged,relief";
+  check("phase order: launch, learn, two staged waves with reliefs, intense, cycles", phases.slice(0, 10).join(",") === want, phases.slice(0, 10).join(","));
   check(
-    "phase order launch > build > staged > lull > big > cycles",
-    phases.slice(0, 8).join(",") === "launch,build,staged,lull,big,pressure,staged,relief",
-    phases.slice(0, 8).join(","),
+    "short reliefs cover 32-35 s and 42-45 s",
+    arrivalsSuppressed(32.5) && arrivalsSuppressed(34.9) && arrivalsSuppressed(42.5) && !arrivalsSuppressed(31.9) && !arrivalsSuppressed(35.1) && !arrivalsSuppressed(45.1),
   );
-  check("lull covers 35-40 s", arrivalsSuppressed(36) && arrivalsSuppressed(39.9) && !arrivalsSuppressed(34.9) && !arrivalsSuppressed(40.1));
 }
 
 /** Observer that cannot die (shield i-frames), so the whole script plays out. */
-function observerRun(date: string, seconds: number, input: (l: LabRun) => InputState = () => STILL) {
-  const lab = new LabRun({ viewW: 17.8, viewH: 10, date, records: emptyDay(date) });
+function observerRun(date: string, seconds: number, input: (l: LabRun) => InputState = () => STILL, viewW = 17.8, viewH = 10) {
+  seedRandom(2);
+  const lab = new LabRun({ viewW, viewH, date, records: emptyDay(date) });
+  const firstPower = lab.world.pickups[0]?.power;
   const ev: LabEvent[] = [];
   const seen = new WeakSet<Drone>();
   for (const d of lab.world.drones) seen.add(d);
   const script: string[] = [];
   const arrivals: number[] = [];
-  let lullPending = -1;
+  const pending: Record<string, number> = {};
   const angles = new Set<string>();
+  const locks: { t: number; len: number; id: number }[] = [];
+  const windups: { t: number; id: number }[] = [];
+  let ambient10 = 0;
+  let maxAtk = 0;
+  let pairIds: number[] = [];
   const steps = Math.round(seconds / FIXED_DT);
   for (let i = 0; i < steps; i++) {
     lab.world.ship.shieldIFrames = 1e9;
     lab.step(input(lab));
+    const t = lab.world.time;
     for (const d of lab.world.drones) {
       if (!seen.has(d)) {
         seen.add(d);
-        arrivals.push(lab.world.time);
+        arrivals.push(t);
       }
     }
-    for (const e of lab.world.events) if (e.type === "formation") script.push(`${lab.world.time.toFixed(3)}:${e.kind}`);
-    if (lullPending < 0 && lab.world.time >= 35) lullPending = lab.world.spawnTelegraphs.length;
+    for (const e of lab.world.events) {
+      if (e.type === "formation") script.push(`${t.toFixed(3)}:${e.kind}`);
+      if (e.type === "ambientSpawn" && t < RHYTHM.learnFrom) ambient10++;
+    }
+    for (const at of [RHYTHM.lullFrom, RHYTHM.lull2From]) {
+      if (pending[at] === undefined && t >= at) pending[at] = lab.world.spawnTelegraphs.length;
+    }
     for (const c of lab.chargers) angles.add(Math.atan2(c.postY, c.postX).toFixed(1));
+    maxAtk = Math.max(maxAtk, lab.chargers.filter(isAttacking).length);
+    for (const e of lab.events) {
+      if (e.type === "chargerLock") locks.push({ t, len: e.lockTime, id: e.id });
+      if (e.type === "chargerWindup") windups.push({ t, id: e.id });
+      if (e.type === "pair" && pairIds.length === 0) pairIds = lab.chargers.slice(-2).map((c) => c.id);
+    }
     ev.push(...lab.events);
     lab.events.length = 0;
     lab.world.events.length = 0;
   }
-  return { lab, ev, arrivals, lullPending, angles, script };
+  return { lab, ev, arrivals, pending, angles, script, locks, windups, ambient10, maxAtk, firstPower, pairIds };
 }
+const TITLES = { crossfire: "CROSSFIRE", net: "THE NET", stampede: "STAMPEDE" } as const;
 {
-  const r = observerRun(DATE, 108);
+  const r = observerRun(DATE, 160);
   const titles = r.ev.filter((e) => e.type === "banner").map((e) => (e.type === "banner" ? e.title : ""));
   const plan = r.lab.director!.plan;
-  const stagedTitle = { crossfire: "CROSSFIRE", net: "THE NET", stampede: "STAMPEDE" }[plan.staged];
-  check("staged attack announced at 25 s", titles[0] === stagedTitle, titles.join(" | "));
-  check("lull and big encounter announced", titles[1] === "BREATHE" && titles[2] === "SWARM TIDE");
-  check("cycles keep announcing after 60 s", titles.length >= 5, `${titles.length} banners`);
-  const lullArrivals = r.arrivals.filter((t) => t > 35.05 && t < 40).length;
-  check("lull: no arrivals beyond telegraphs already showing", lullArrivals <= r.lullPending, `arrivals=${lullArrivals} pending=${r.lullPending}`);
-  const bigArrivals = r.arrivals.filter((t) => t >= 40 && t < 60).length;
-  const buildArrivals = r.arrivals.filter((t) => t >= 10 && t < 25).length;
-  check("big encounter brings more than the build", bigArrivals > buildArrivals, `big=${bigArrivals} build=${buildArrivals}`);
-  check("relief drop at the lull", r.ev.some((e) => e.type === "reliefDrop"));
-  check("chargers arrive from varied angles", r.angles.size >= 4, [...r.angles].join(" "));
+  check("staged wave A announced at 25 s", titles[0] === TITLES[plan.staged], titles.slice(0, 7).join(" | "));
+  check(
+    "a short relief, staged wave B, another short relief",
+    titles[1] === "BREATHE" && titles[2] === TITLES[plan.staged2] && titles[3] === "BREATHE" && plan.staged2 !== plan.staged,
+  );
+  check("intense opens with the tide, then the twin chargers", titles[4] === "SWARM TIDE" && titles[5] === "TWIN CHARGERS");
+  check("cycles keep announcing after 60 s", titles.length >= 10, `${titles.length} banners`);
+  for (const [from, to] of [[RHYTHM.lullFrom, RHYTHM.staged2From], [RHYTHM.lull2From, RHYTHM.intenseFrom]]) {
+    const n = r.arrivals.filter((t) => t > from + 0.05 && t < to).length;
+    check(`relief ${from}-${to} s: no arrivals beyond telegraphs already showing`, n <= r.pending[from], `arrivals=${n} pending=${r.pending[from]}`);
+  }
+  const intense = r.arrivals.filter((t) => t >= RHYTHM.intenseFrom && t < RHYTHM.cyclesFrom).length;
+  const learn = r.arrivals.filter((t) => t >= RHYTHM.learnFrom && t < RHYTHM.stagedFrom).length;
+  check("the intense window brings more than the learn window", intense > learn, `intense=${intense} learn=${learn}`);
+  check("relief drop before the intense window", r.ev.some((e) => e.type === "reliefDrop"));
+  check("chargers arrive from varied angles", r.angles.size >= 5, [...r.angles].join(" "));
+  check("opening deals the day's useful power", r.firstPower === plan.firstPower && ["shockwave", "pulse", "freeze"].includes(String(r.firstPower)));
+
+  // the opening: a thin ambient trickle, no formation, the first charger aims near 12 s
+  check("launch keeps the engine ambient thin (0-10 s)", r.ambient10 <= 6, `${r.ambient10} ambient spawns`);
+  const firstFormation = Number(r.script[0]?.split(":")[0] ?? 99);
+  check("no engine formation before 16 s", firstFormation >= RHYTHM.firstFormationAt - FIXED_DT, `${firstFormation.toFixed(2)} s`);
   const teach = r.lab.director!.log.find((l) => l.what === "teach-charger");
-  check("first charger appears inside the first 6 s", !!teach && teach.at < 6, `${teach?.at.toFixed(2)}`);
-  const first = r.lab.world.pickups.length >= 0 && planForDay(DATE).firstPower;
-  check("opening deals the day's useful power", ["shockwave", "pulse", "freeze"].includes(String(first)));
+  const aim = r.windups[0];
+  const lock = r.locks[0];
+  check("first charger visibly aims near 12 s", !!teach && !!aim && aim.t >= 11.5 && aim.t <= 12.5, `spawn ${teach?.at.toFixed(2)} aim ${aim?.t.toFixed(2)}`);
+  check("first lock near 12.8 s holds at least a second", !!lock && lock.t < 13.5 && lock.len >= 1.0, `lock ${lock?.t.toFixed(2)} for ${lock?.len.toFixed(2)} s`);
+  const lateLocks = r.locks.filter((l) => l.t > CHARGER.lockRampEnd);
+  check("late locks all back to 0.55 s", lateLocks.length > 5 && lateLocks.every((l) => l.len === CHARGER.lockTime), `${lateLocks.length} late locks`);
+
+  // the twin pair: different angles, both spawned, both attack, staggered
+  const pairs = r.ev.filter((e) => e.type === "pair");
+  const seps = pairs.map((e) => (e.type === "pair" ? degBetween(e.angleA, e.angleB) : 0));
+  check("twin pairs recur late (50 s and in later cycles)", pairs.length >= 3, `${pairs.length} pairs`);
+  check("each pair comes from visibly different angles (100-145 deg)", seps.every((d) => d >= 100 && d <= 145), seps.map((d) => d.toFixed(0)).join(" "));
+  const log = r.lab.director!.log;
+  const requested = log.filter((l) => /charger|ambush|^pair-[ab]$/.test(l.what)).length;
+  check("every requested charger arrives (none dropped by the cap)", requested === r.lab.chargerStats.seen, `requested=${requested} seen=${r.lab.chargerStats.seen}`);
+  check("never more than two attacking at once", r.maxAtk <= CHARGER.maxAttackers && r.lab.chargerStats.maxAttacking === 2, `max=${r.maxAtk}`);
+  const gaps = r.locks.slice(1).map((l, i) => l.t - r.locks[i].t);
+  check("locks keep a fair gap all flight", gaps.every((g) => g >= CHARGER.attackGap - FIXED_DT), `min ${Math.min(...gaps).toFixed(2)} s`);
+  // (this observer stands still and gets grazed into FOCUS, which stretches
+  // charger timing; the clean stagger is measured in the late-pair test below)
+  const pairIds = new Set(r.pairIds);
+  const pairLocks = r.locks.filter((l) => pairIds.has(l.id)).slice(0, 2);
+  const stagger = pairLocks.length === 2 ? pairLocks[1].t - pairLocks[0].t : -1;
+  check("the 50 s pair: both chargers lock, staggered by at least the gap", pairIds.size === 2 && stagger >= CHARGER.attackGap - FIXED_DT, `locks ${pairLocks.map((l) => l.t.toFixed(2)).join(", ")}`);
 }
 {
   // Same patrol day: the lab beats (times, packs, charger posts) and the
@@ -374,6 +605,62 @@ function observerRun(date: string, seconds: number, input: (l: LabRun) => InputS
   const plans = ["2026-12-20", "2026-12-21", "2026-12-22", "2026-12-23", "2026-12-24", "2026-12-25"].map(planForDay);
   const variety = new Set(plans.map((p) => `${p.staged}/${p.side}/${p.firstPower}`)).size;
   check("patrol days vary the plan", variety >= 3, `${variety} distinct of 6`);
+  check("each day flies all three staged patterns", plans.every((p) => new Set([p.staged, p.staged2, p.intenseStaged]).size === 3));
+}
+{
+  // portrait phones run the same script turned 90 degrees: the first charger
+  // comes from the long axis (top or bottom), not across the 10-unit width
+  const r = observerRun(DATE, 16, () => STILL, 10, 17.8);
+  const teach = r.lab.director!.log.find((l) => l.what === "teach-charger");
+  check("portrait: the first charger enters along the long axis", !!teach && Math.abs(teach.y!) > 5 && Math.abs(teach.x!) < 2, `post ${teach?.x?.toFixed(1)},${teach?.y?.toFixed(1)}`);
+}
+
+// ---------------------------------------------------------------- OPENING
+{
+  // A passive pilot parked at the centre sees the first lock on every day,
+  // in 16x10 landscape and 10x16 portrait (and the 16:9 extremes). No
+  // invulnerability: drones may still end the flight, just not before the lock.
+  let saw = 0;
+  let total = 0;
+  let killedByFirstDash = 0;
+  let minClear = 99;
+  const misses: string[] = [];
+  for (const [vw, vh] of [[16, 10], [10, 16], [17.8, 10], [10, 17.8]] as const) {
+    for (let k = 0; k < 10; k++) {
+      const date = `2026-11-${String(10 + k).padStart(2, "0")}`;
+      seedRandom(100 + k);
+      const lab = new LabRun({ viewW: vw, viewH: vh, date, records: emptyDay(date) });
+      let lockAt = -1;
+      for (let i = 0; i < Math.round(20 / FIXED_DT) && lab.world.phase === "playing"; i++) {
+        lab.step(STILL);
+        if (lockAt < 0 && lab.events.some((e) => e.type === "chargerLock")) lockAt = lab.world.time;
+        if (lockAt < 0) {
+          for (const d of lab.world.drones) minClear = Math.min(minClear, Math.hypot(d.x - lab.world.ship.x, d.y - lab.world.ship.y));
+        }
+        lab.events.length = 0;
+        lab.world.events.length = 0;
+      }
+      total++;
+      const died = lab.world.deathCause?.time ?? 99;
+      if (lockAt > 0 && died > lockAt) saw++;
+      else misses.push(`${vw}x${vh} ${date} died ${died.toFixed(1)}`);
+      if (lab.world.deathCause?.detail === "charger" && died < 15) killedByFirstDash++;
+    }
+  }
+  check("idle centre pilot sees the first lock, every day, landscape and portrait", saw === total, `${saw}/${total} ${misses.join("; ")}`);
+  check("no drone even crowds the idle pilot before the lock", minClear > 1.0, `closest ${minClear.toFixed(2)}`);
+  check("the first dash is a real threat to a pilot who never sidesteps", killedByFirstDash >= total * 0.8, `${killedByFirstDash}/${total}`);
+}
+{
+  // the bait line sits on the first charger's path to a centred pilot
+  seedRandom(7);
+  const lab = new LabRun({ viewW: 16, viewH: 10, date: DATE, records: emptyDay() });
+  let swept = 0;
+  run(lab, 14.4, (l) => {
+    if (l.chargerStats.baitKills > swept) swept = l.chargerStats.baitKills;
+    return STILL;
+  });
+  check("the first dash sweeps the bait line (idle pilot, no input)", lab.chargerStats.bestBait >= 4, `best dash ${lab.chargerStats.bestBait}`);
 }
 
 // ---------------------------------------------------------------- RECORDS
@@ -401,15 +688,20 @@ const flight = (time: number, splits: number[], score = 0): FlightRecord => ({
 });
 {
   const kv = new SpyKV();
+  const v1 = JSON.stringify({ v: 1, days: { "2026-12-21": { date: "2026-12-21", flights: [flight(77, [900], 4321)], taught: true } } });
+  kv.map.set(LAB_V1_STORAGE_KEY, v1);
   const store = new LabStore(kv);
   store.set("orion.settings", "x");
   check("lab store refuses non-lab keys", store.get("orion.settings") === null && !kv.touched.has("orion.settings"));
+  check("Flight Lab 02 records live under their own v2 key", LAB_STORAGE_KEY === "orion.flightlab.v2" && LAB_STORAGE_KEY !== LAB_V1_STORAGE_KEY);
+  check("v1 records are not read as today's (changed balance)", loadDay(store, "2026-12-21").flights.length === 0);
   const a = loadDay(store, "2026-12-20");
   a.flights.push(flight(20, []));
   saveDay(store, a);
   const b = loadDay(store, "2026-12-21");
   check("records are isolated by patrol day", b.flights.length === 0 && loadDay(store, "2026-12-20").flights.length === 1);
-  check("only the lab key is touched", [...kv.touched].every((k) => k === LAB_STORAGE_KEY), [...kv.touched].join(","));
+  check("only the v2 lab key is touched", [...kv.touched].every((k) => k === LAB_STORAGE_KEY), [...kv.touched].join(","));
+  check("v1 records stay byte for byte", kv.map.get(LAB_V1_STORAGE_KEY) === v1);
   for (let i = 0; i < 10; i++) saveDay(store, { date: `2026-12-${String(10 + i).padStart(2, "0")}`, flights: [flight(5, [])], taught: false });
   const shape = JSON.parse(kv.map.get(LAB_STORAGE_KEY)!) as { days: Record<string, unknown> };
   check("old days are pruned", Object.keys(shape.days).length <= 7);
@@ -427,9 +719,10 @@ const flight = (time: number, splits: number[], score = 0): FlightRecord => ({
   check("storage refusal falls back to memory", loadDay(broken, DATE).flights.length === 1);
 }
 {
-  // a retry starts from the records as they stood at launch
+  // a retry starts from the records as they stood at launch, on the same timing
   const store = new LabStore(new SpyKV());
   const day = loadDay(store, DATE);
+  seedRandom(3);
   const first = new LabRun({ viewW: 17.8, viewH: 10, date: DATE, records: day });
   run(first, 3, STILL);
   first.world.phase = "dead";
@@ -438,6 +731,7 @@ const flight = (time: number, splits: number[], score = 0): FlightRecord => ({
   const again = new LabRun({ viewW: 17.8, viewH: 10, date: DATE, records: loadDay(store, DATE) });
   check("retry sees the previous flight as its rival", again.rival.lastTime > 2.9 && again.rival.prevBestTime > 2.9);
   check("retry starts clean (time, score, chargers)", again.world.time === 0 && again.world.score === 0 && again.chargers.length === 0);
+  check("retry keeps the day's plan (same opening timing)", JSON.stringify(again.director!.plan) === JSON.stringify(first.director!.plan));
 }
 {
   const none = new RivalTracker(emptyDay());
@@ -473,7 +767,7 @@ const flight = (time: number, splits: number[], score = 0): FlightRecord => ({
     grazes: 2,
     maxChain: 3,
     focus: 0,
-    bestStreak: 2,
+    bestStreak: 1,
     baitKills: 0,
     bestBait: 0,
     chargersSeen: 1,
@@ -489,46 +783,148 @@ const flight = (time: number, splits: number[], score = 0): FlightRecord => ({
     takeaway(base),
     takeaway({ ...base, chargerDashes: 0, time: 6 }),
     takeaway({ ...base, baitKills: 6, bestBait: 6 }),
+    takeaway({ ...base, baitKills: 6, bestBait: 6, bestStreak: 0 }),
   ];
   check("takeaway: charger death names the dodge", lines[0].includes("Sidestep"));
   check("takeaway: new best names the next mark", lines[1].includes("1:00"));
   check("takeaway: unbaited charger teaches the bait", lines[2].includes("Lure"));
   check("takeaway: quick death is still useful", lines[3].length > 20);
-  check("takeaway: focus progress uses the real streak", lines[4].includes("2 of 3"), lines[4]);
+  check("takeaway: focus progress uses the real streak (1 of 2)", lines[4].includes("1 of 2") && lines[4].includes("second"), lines[4]);
+  check("takeaway: no streak yet teaches two shaves", lines[5].includes("two different drones"), lines[5]);
 }
 
 // ---------------------------------------------------------------- PLAYTHROUGH
-{
-  // Scripted pilot (the same autopilot the start-screen demo flies) at
-  // normal cruise speed and with NO invulnerability: proves baiting works on
-  // the real opening and that the flight carries on into the next phases.
-  const results: string[] = [];
+/**
+ * Scripted pilot (the same autopilot the start-screen demo flies) at normal
+ * cruise speed and with NO invulnerability: baiting works on the real
+ * opening and the flight carries on into the later phases.
+ */
+function playthrough(vw: number, vh: number, dates: string[], seconds = 90) {
+  const rows: string[] = [];
   let baited = 0;
-  let reachedBuild = 0;
+  let pastFirstDash = 0;
   let bestT = 0;
-  const dates = ["2026-12-21", "2026-12-22", "2026-12-23", "2026-12-24", "2026-12-25"];
-  for (const date of dates) {
-    const lab = new LabRun({ viewW: 17.8, viewH: 10, date, records: emptyDay(date) });
+  let focusTotal = 0;
+  let frozenOk = 0;
+  for (const [k, date] of dates.entries()) {
+    seedRandom(200 + k);
+    const lab = new LabRun({ viewW: vw, viewH: vh, date, records: emptyDay(date) });
     let earlyBait = 0;
     let focusOn = 0;
-    for (let i = 0; i < 90 / FIXED_DT && lab.world.phase === "playing"; i++) {
-      lab.step(autopilot(lab));
-      if (lab.world.time < 12) earlyBait = lab.chargerStats.baitKills;
+    let atDeath: string | null = null;
+    let stable = true;
+    for (let i = 0; i < seconds / FIXED_DT && lab.world.phase !== "dead"; i++) {
+      lab.step(lab.world.phase === "playing" ? autopilot(lab) : STILL);
+      if (lab.world.time < 16) earlyBait = lab.chargerStats.baitKills;
       focusOn += lab.events.filter((e) => e.type === "focusOn").length;
+      // from the death step through the recap the numbers never move
+      if (lab.world.phase !== "playing") {
+        const s = lab.recap();
+        const sig = JSON.stringify([s.score, s.kills, s.baitKills, s.bestBait, s.focus, s.bestStreak, s.chargerDashes, s.grazes]);
+        if (atDeath === null) atDeath = sig;
+        else stable &&= sig === atDeath && s.baitKills <= s.kills;
+      }
       lab.events.length = 0;
       lab.world.events.length = 0;
     }
+    if (atDeath !== null && stable && lab.world.phase === "dead") frozenOk++;
     const t = lab.world.deathCause?.time ?? lab.world.time;
     bestT = Math.max(bestT, t);
+    focusTotal += focusOn;
     if (earlyBait >= 3) baited++;
-    if (t > RHYTHM.buildFrom + 2) reachedBuild++;
+    if (t > 15) pastFirstDash++;
     const cause = lab.world.deathCause ? (lab.world.deathCause.detail ?? lab.world.deathCause.kind) : "alive";
-    results.push(`${date}: firstBait=${earlyBait} bait=${lab.chargerStats.baitKills} focus=${focusOn} t=${t.toFixed(1)} end=${cause}`);
+    rows.push(`${vw}x${vh} ${date}: firstBait=${earlyBait} bait=${lab.chargerStats.baitKills} focus=${focusOn} t=${t.toFixed(1)} end=${cause}`);
+  }
+  return { rows, baited, pastFirstDash, bestT, focusTotal, frozenOk };
+}
+{
+  const dates = ["2026-12-21", "2026-12-22", "2026-12-23", "2026-12-24", "2026-12-25", "2026-12-26"];
+  const land = playthrough(17.8, 10, dates);
+  const phone = playthrough(10, 17.8, dates);
+  for (const r of [...land.rows, ...phone.rows]) console.log(`      ${r}`);
+  for (const [name, p] of [["landscape", land], ["phone 10x17.8", phone]] as const) {
+    check(`${name}: scripted pilot baits the first charger for 3+ kills`, p.baited >= 5, `${p.baited}/${dates.length}`);
+    check(`${name}: scripted pilot dodges the first dash and flies on`, p.pastFirstDash >= 5, `${p.pastFirstDash}/${dates.length}`);
+    check(`${name}: a scripted flight reaches the intense window`, p.bestT > RHYTHM.intenseFrom, `${p.bestT.toFixed(1)} s`);
+    check(`${name}: scripted flights earn FOCUS (two shaves)`, p.focusTotal >= dates.length, `${p.focusTotal} activations`);
+    check(`${name}: recap numbers stay frozen from death to recap`, p.frozenOk === dates.length - p.rows.filter((r) => r.endsWith("alive")).length, `${p.frozenOk} flights`);
+  }
+}
+{
+  // The real twin pair in a real flight: the scripted pilot flies untouchable
+  // to 49.9 s, then fully vulnerable through both staggered dashes, in
+  // landscape and on phone proportions. Counts flights that dodge both.
+  const results: string[] = [];
+  let pairDodged = 0;
+  let pairTried = 0;
+  for (const [vw, vh] of [[17.8, 10], [10, 17.8]] as const) {
+    for (let k = 0; k < 8; k++) {
+      const date = `2026-12-${String(10 + k).padStart(2, "0")}`;
+      seedRandom(300 + k);
+      const lab = new LabRun({ viewW: vw, viewH: vh, date, records: emptyDay(date) });
+      let pairIds: number[] = [];
+      const dashes = new Set<number>();
+      let impacts = 0;
+      for (let i = 0; i < 58 / FIXED_DT && lab.world.phase === "playing"; i++) {
+        if (lab.world.time < 49.9) lab.world.ship.shieldIFrames = 0.05;
+        lab.step(autopilot(lab));
+        for (const e of lab.events) {
+          if (e.type === "pair") pairIds = lab.chargers.slice(-2).map((c) => c.id);
+          if (e.type === "chargerDash" && pairIds.includes(e.id)) dashes.add(e.id);
+          if (e.type === "chargerImpact" && pairIds.includes(e.id)) impacts++;
+        }
+        lab.events.length = 0;
+        lab.world.events.length = 0;
+      }
+      if (impacts >= 2 || lab.world.deathCause?.detail === "charger") {
+        pairTried++;
+        if (impacts >= 2 && lab.world.phase === "playing") pairDodged++;
+      }
+      results.push(`${vw}x${vh} ${date}: pairDashes=${dashes.size} impacts=${impacts} end=${lab.world.deathCause?.detail ?? lab.world.deathCause?.kind ?? "alive"}`);
+    }
   }
   for (const r of results) console.log(`      ${r}`);
-  check("scripted pilot baits the first charger for 3+ kills", baited >= 3, `${baited}/${dates.length}`);
-  check("scripted pilot gets past the opening into the build", reachedBuild >= 3, `${reachedBuild}/${dates.length}`);
-  check("a scripted flight reaches the staged attack", bestT > 25, `${bestT.toFixed(1)} s`);
+  check("scripted pilot dodges both staggered pair dashes in real flights", pairDodged >= pairTried * 0.6 && pairDodged >= 5, `${pairDodged}/${pairTried} that met the pair`);
+}
+{
+  // A clean late encounter: the real Director.pair at 50 s with its two
+  // bait lines popped as drones, no ambient, no invulnerability. A scripted
+  // legal dodge clears both lines on every angle pair, landscape and phone.
+  const rows: string[] = [];
+  let ok = 0;
+  let tried = 0;
+  for (const [vw, vh] of [[16, 10], [17.8, 10], [10, 16], [10, 17.8]] as const) {
+    for (const [angle, turn] of [[0, 0.62 * Math.PI], [Math.PI / 4, -0.7 * Math.PI], [Math.PI, 0.56 * Math.PI], [-Math.PI / 2, -0.8 * Math.PI]]) {
+      const lab = sandbox(vw, vh);
+      const w = lab.world;
+      w.time = 50;
+      const d = new Director(lab, DATE);
+      d.pair(angle, turn, 1.2, false, "pair");
+      for (const t of w.spawnTelegraphs) spawnDroneDirect(w, t.x, t.y, 0.9, 1.0);
+      w.spawnTelegraphs.length = 0;
+      const locks: number[] = [];
+      for (let i = 0; i < Math.round(9 / FIXED_DT) && w.phase === "playing"; i++) {
+        lab.step(autopilot(lab));
+        for (const e of lab.events) if (e.type === "chargerLock") locks.push(w.time);
+        lab.events.length = 0;
+        w.events.length = 0;
+      }
+      tried++;
+      // both attack within ~3 s of arriving, slightly staggered (0.6 to 1 s)
+      const good =
+        w.phase === "playing" &&
+        lab.chargerStats.dashes === 2 &&
+        locks.length === 2 &&
+        locks[0] - 50 <= 3 &&
+        locks[1] - locks[0] >= CHARGER.attackGap - FIXED_DT &&
+        locks[1] - locks[0] <= 1.0;
+      if (good) ok++;
+      rows.push(`${vw}x${vh} a=${angle.toFixed(2)} turn=${turn.toFixed(2)}: ${good ? "dodged" : "hit"} locks=${locks.map((t) => t.toFixed(2)).join(",")} bait=${lab.chargerStats.baitKills}`);
+    }
+  }
+  for (const r of rows) console.log(`      ${r}`);
+  check("late pair: a scripted legal dodge clears both lines on every setup", ok === tried, `${ok}/${tried}`);
 }
 
 // ---------------------------------------------------------------- STATIC
@@ -558,6 +954,9 @@ const flight = (time: number, splits: number[], score = 0): FlightRecord => ({
   );
   const bad = files.filter((f) => fs.existsSync(f) && fs.readFileSync(f, "utf8").includes("\u2014"));
   check("no em dash in Flight Lab sources", bad.length === 0, bad.join(","));
+  const html = fs.readFileSync(path.join(dir, "lab.html"), "utf8");
+  check("start screen and title carry the Flight Lab 02 cue", /<span>FLIGHT LAB 02<\/span>/.test(html) && /<title>[^<]*Flight Lab 02/.test(html));
+  check("start screen teaches two shaves for FOCUS", /Two close shaves/.test(html));
 }
 
 console.log(`\n${passes} passed, ${failures} failed`);

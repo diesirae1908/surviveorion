@@ -17,7 +17,7 @@
 import { readFileSync } from "node:fs";
 import vm from "node:vm";
 
-const FILE = process.argv[2] ?? "/private/tmp/Orion-Flight-Lab-869052c.html";
+const FILE = process.argv[2] ?? "/private/tmp/Orion-Flight-Lab-02.html";
 const html = readFileSync(FILE, "utf8");
 const script = html.slice(html.lastIndexOf("<script>") + 8, html.lastIndexOf("</script>"));
 const markup = html.slice(html.indexOf("<body"), html.lastIndexOf("<script>"));
@@ -33,10 +33,10 @@ const check = (name, ok, detail = "") => {
 
 // ---------------------------------------------------------------- fakes ---
 
-function makeEnv({ storageBlocked = false, width = 1456, height = 828, coarse = false } = {}) {
+function makeEnv({ storageBlocked = false, width = 1456, height = 828, coarse = false, preload = {} } = {}) {
   const trapped = [];
   const storageKeys = new Set();
-  const realStore = new Map();
+  const realStore = new Map(Object.entries(preload));
   let now = 1000;
   let rafQueue = [];
   let drawCalls = 0;
@@ -396,13 +396,18 @@ const timeOf = (t) => {
 
 // ---------------------------------------------------------------- run 1 ---
 
-const env = makeEnv();
+// a Flight Lab 01 record from the same day: the changed balance must not
+// read it as a rival, and it must survive byte for byte
+const V1_RECORD = JSON.stringify({ v: 1, days: { "1999-01-01": { date: "1999-01-01", flights: [{ time: 99, score: 1, kills: 0, grazes: 0, splits: [], focus: 0, baitKills: 0, at: 1 }], taught: true } } });
+const env = makeEnv({ preload: { "orion.flightlab.v1": V1_RECORD } });
 env.pump(1500);
 check("boots to the start screen", visible(env.el("start")) && !visible(env.el("hud")) && !visible(env.el("recap")));
 check("Launch has focus", env.doc.activeElement === env.el("launch"));
 check("demo draws on the canvas", env.drawCalls > 500, `${env.drawCalls} draw calls`);
 check("controls hint names keys and mouse", env.el("controls").children.map((c) => c.textContent).join("").includes("WASD"));
 check("no personal target before any flight", env.el("target").hidden === true);
+check("start screen carries the FLIGHT LAB 02 cue", /FLIGHT LAB 02/.test(markup) && /Flight Lab 02/.test(html.slice(0, html.indexOf("</title>"))));
+check("start screen teaches two shaves for FOCUS", visible(env.el("focus-tip")) && /id="focus-tip"[^>]*>Two close shaves[^<]*<b>FOCUS<\/b>/.test(markup));
 check("no audio before a gesture", env.sourcesStarted === 0);
 
 env.el("launch").click();
@@ -444,9 +449,10 @@ check("recap shows a score", /^[\d,]+$/.test(env.el("recap-score").textContent),
 check("recap has one takeaway line", env.el("recap-take").textContent.length > 20, env.el("recap-take").textContent);
 check("first flight of the day says so", /First flight today/.test(env.el("recap-rival").textContent));
 check("Fly Again has focus", env.doc.activeElement === env.el("again"));
-const stored = JSON.parse(env.realStore.get("orion.flightlab.v1") ?? "null");
+const stored = JSON.parse(env.realStore.get("orion.flightlab.v2") ?? "null");
 const days = stored ? Object.values(stored.days) : [];
-check("the flight is stored under the lab key", days.length === 1 && days[0].flights.length === 1);
+check("the flight is stored under the Flight Lab 02 key", days.length === 1 && days[0].flights.length === 1);
+check("Flight Lab 01 records stay untouched", env.realStore.get("orion.flightlab.v1") === V1_RECORD);
 
 env.key("keydown", "Space", { repeat: true });
 env.pump(600);
@@ -467,7 +473,7 @@ env.el("pause-btn").click();
 env.el("home").click();
 env.pump(500);
 check("Menu returns to the start screen", visible(env.el("start")) && !visible(env.el("hud")));
-const stored2 = JSON.parse(env.realStore.get("orion.flightlab.v1") ?? "null");
+const stored2 = JSON.parse(env.realStore.get("orion.flightlab.v2") ?? "null");
 check("abandoned flights are not recorded", Object.values(stored2.days)[0].flights.length === 1);
 check("start screen shows today's target", env.el("target").hidden === false && /Today's best/.test(env.el("target").textContent), env.el("target").textContent);
 

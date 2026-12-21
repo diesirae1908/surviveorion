@@ -119,6 +119,7 @@ export class LabSynth {
     if (focus !== this.focus) {
       this.focus = focus;
       this.musicFilter.frequency.setTargetAtTime(focus ? 650 : 14000, now, focus ? 0.08 : 0.35);
+      this.applyMusicLevel();
     }
     if (overdrive !== this.overdrive) {
       this.overdrive = overdrive;
@@ -130,7 +131,9 @@ export class LabSynth {
     const ctx = this.ctx;
     if (!ctx || !this.musicBus) return;
     const on = this.playing && !this.paused;
-    this.musicBus.gain.setTargetAtTime(on ? 0.5 : 0, ctx.currentTime, on ? 0.4 : 0.12);
+    // FOCUS: a restrained duck under the bass drop (not a cut)
+    const level = on ? (this.focus ? 0.34 : 0.5) : 0;
+    this.musicBus.gain.setTargetAtTime(level, ctx.currentTime, on ? (this.focus ? 0.12 : 0.4) : 0.12);
     if (on) this.nextAt = Math.max(this.nextAt, ctx.currentTime + 0.05);
   }
 
@@ -304,26 +307,63 @@ export class LabSynth {
     return now;
   }
 
-  /** Near miss: a sharp tick that climbs with the streak (n = 1..3). */
+  /** Near miss: a sharp tick that climbs with the streak (n = 1..2: the second one sings). */
   graze(n: number): void {
     const t = this.cue("graze", 0.05);
     if (t === null) return;
-    const base = [0, 880, 1175, 1568][Math.max(1, Math.min(3, n))];
+    const base = n >= 2 ? 1568 : 1047;
     this.osc("triangle", base, t, 0.12, 0.35, this.sfxBus!, 0.002, base * 1.5);
     this.osc("sine", base * 2, t + 0.03, 0.1, 0.12, this.sfxBus!, 0.002);
   }
 
+  /**
+   * One swept voice: `type` from f0 to f1 through a low-pass that closes from
+   * c0 to c1 (the filter is what lets a phone speaker hear a bass gesture).
+   */
+  private sweep(type: OscillatorType, f0: number, f1: number, c0: number, c1: number, t: number, dur: number, peak: number): void {
+    const ctx = this.ctx!;
+    if (!this.claim()) return;
+    const o = ctx.createOscillator();
+    const lp = ctx.createBiquadFilter();
+    const g = ctx.createGain();
+    o.type = type;
+    o.frequency.setValueAtTime(f0, t);
+    o.frequency.exponentialRampToValueAtTime(Math.max(20, f1), t + dur);
+    lp.type = "lowpass";
+    lp.Q.value = 4;
+    lp.frequency.setValueAtTime(c0, t);
+    lp.frequency.exponentialRampToValueAtTime(Math.max(40, c1), t + dur);
+    g.gain.setValueAtTime(0.0001, t);
+    g.gain.exponentialRampToValueAtTime(peak, t + 0.012);
+    g.gain.setTargetAtTime(0.0001, t + dur * 0.55, dur * 0.18);
+    o.connect(lp).connect(g).connect(this.sfxBus!);
+    o.onended = this.release;
+    o.start(t);
+    o.stop(t + dur + 0.25);
+  }
+
+  /**
+   * FOCUS onset: a deep bass drop (sub sine 120 to 30 Hz), a filtered saw an
+   * octave up whose harmonics carry the same fall on phone speakers, a low
+   * thud and a glassy chord on top. All on the SFX bus, so mute silences it.
+   */
   focusOn(): void {
     const t = this.cue("focusOn", 0.3);
     if (t === null) return;
-    this.osc("sawtooth", 220, t, 0.45, 0.22, this.sfxBus!, 0.01, 880);
-    for (const [i, n] of [74, 77, 81].entries()) this.osc("triangle", midi(n), t + 0.05 + i * 0.05, 0.6, 0.18, this.sfxBus!, 0.01);
+    this.osc("sine", 120, t, 1.3, 0.85, this.sfxBus!, 0.008, 30);
+    this.sweep("sawtooth", 240, 62, 2400, 260, t, 1.1, 0.26);
+    this.sweep("square", 480, 120, 1600, 420, t + 0.02, 0.7, 0.08);
+    this.noiseHit(t, 0.35, 0.4, this.sfxBus!, "lowpass", 420);
+    for (const [i, n] of [74, 79, 86].entries()) this.osc("triangle", midi(n), t + 0.08 + i * 0.06, 0.9, 0.1, this.sfxBus!, 0.01);
   }
 
+  /** FOCUS release: the fall reversed, short and lighter, so the end is heard too. */
   focusOff(): void {
     const t = this.cue("focusOff", 0.3);
     if (t === null) return;
-    this.osc("triangle", 660, t, 0.35, 0.2, this.sfxBus!, 0.005, 220);
+    this.osc("sine", 45, t, 0.45, 0.4, this.sfxBus!, 0.02, 140);
+    this.sweep("sawtooth", 90, 360, 300, 2600, t, 0.42, 0.14);
+    this.osc("triangle", 660, t + 0.12, 0.3, 0.12, this.sfxBus!, 0.005, 990);
   }
 
   focusReady(): void {

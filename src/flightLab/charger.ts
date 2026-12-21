@@ -15,8 +15,15 @@ import { CHARGER } from "./tuning";
  * any other kill. Contact rules mirror gameState.ts drone contact: true
  * invulnerability rams it, a banked shield absorbs it, shield i-frames pass
  * through, anything else ends the run.
+ *
+ * Fairness: at most CHARGER.maxAttackers chargers attack (windup to their
+ * last dash) at once, only one before CHARGER.soloUntil. An extra charger is
+ * never dropped: it holds at its post ("hold") until a slot frees. Two locks
+ * are always at least CHARGER.attackGap apart, so a pair attacks staggered.
+ * The first lock of every flight holds CHARGER.firstLockTime; later locks
+ * ramp back to CHARGER.lockTime.
  */
-export type ChargerPhase = "warn" | "enter" | "windup" | "locked" | "dash" | "recover" | "burnout";
+export type ChargerPhase = "warn" | "enter" | "hold" | "windup" | "locked" | "dash" | "recover" | "burnout";
 
 export interface Charger {
   id: number;
@@ -47,6 +54,12 @@ export interface Charger {
   alive: boolean;
   /** First encounter of a flight: shows the short hint. */
   teach: boolean;
+  /** Lock length of the current (or last) lock, sim seconds. */
+  lockTime: number;
+  /** The current lock is the flight's first: draw the sidestep cue. */
+  cue: boolean;
+  /** Seconds this charger has spent holding for an attack slot. */
+  held: number;
 }
 
 export interface ChargerStats {
@@ -58,10 +71,34 @@ export interface ChargerStats {
   destroyed: number;
   /** Chargers seen this flight. */
   seen: number;
+  /** Locks this flight (the first one is the long teaching lock). */
+  locks: number;
+  /** World time of the latest lock (spacing between attacks). */
+  lastLockAt: number;
+  /** Most chargers attacking at once this flight. */
+  maxAttacking: number;
 }
 
 export function createChargerStats(): ChargerStats {
-  return { dashes: 0, baitKills: 0, bestBait: 0, destroyed: 0, seen: 0 };
+  return { dashes: 0, baitKills: 0, bestBait: 0, destroyed: 0, seen: 0, locks: 0, lastLockAt: -99, maxAttacking: 0 };
+}
+
+/** Lock length for a lock starting at flight time `t` (`first` = the flight's first lock). */
+export function lockTimeAt(t: number, first: boolean): number {
+  if (first) return CHARGER.firstLockTime;
+  const k = Math.max(0, Math.min(1, (t - CHARGER.lockRampStart) / (CHARGER.lockRampEnd - CHARGER.lockRampStart)));
+  return CHARGER.lockRampFrom + (CHARGER.lockTime - CHARGER.lockRampFrom) * k;
+}
+
+/** Attack slots open at flight time `t`. */
+export function attackSlotsAt(t: number): number {
+  return t < CHARGER.soloUntil ? 1 : CHARGER.maxAttackers;
+}
+
+/** A charger holding an attack slot: winding up, locked, dashing, or between dashes. */
+export function isAttacking(c: Charger): boolean {
+  if (!c.alive) return false;
+  return c.phase === "windup" || c.phase === "locked" || c.phase === "dash" || (c.phase === "recover" && c.dashesLeft > 0);
 }
 
 let nextId = 1;
@@ -123,6 +160,9 @@ export function spawnCharger(
     totalKills: 0,
     alive: true,
     teach: opts.teach === true,
+    lockTime: CHARGER.lockTime,
+    cue: false,
+    held: 0,
   };
   list.push(c);
   if (stats) stats.seen += 1;
@@ -278,6 +318,7 @@ const smooth = (t: number): number => t * t * (3 - 2 * t);
  * Must run after `tick` so kills land in the same step's event list.
  */
 export function updateChargers(list: Charger[], world: World, dt: number, events: LabEvent[], stats: ChargerStats): void {
+  const slots = attackSlotsAt(world.time);
   for (const c of list) {
     if (!c.alive) continue;
     c.prevX = c.x;
@@ -298,26 +339,45 @@ export function updateChargers(list: Charger[], world: World, dt: number, events
         c.y = c.entryY + (c.postY - c.entryY) * k;
         turnToward(c, s.x, s.y, CHARGER.turnRate * dt);
         if (c.t >= CHARGER.enterTime) {
+          c.t = 0;
+          c.phase = "hold";
+          // falls into "hold" next: a free slot starts the windup on that step
+        }
+        break;
+      }
+      case "hold": {
+        turnToward(c, s.x, s.y, CHARGER.turnRate * dt);
+        const busy = list.filter((o) => o !== c && isAttacking(o)).length;
+        if (busy < slots) {
           c.phase = "windup";
           c.t = 0;
           events.push({ type: "chargerWindup", id: c.id, x: c.x, y: c.y });
           if (c.teach && world.phase === "playing") {
-            events.push({ type: "hint", text: "RED CHARGER: keep the swarm between you, sidestep when its line locks" });
+            events.push({ type: "hint", text: "RED CHARGER: keep the swarm between you, sidestep when its line turns solid" });
           }
+          stats.maxAttacking = Math.max(stats.maxAttacking, busy + 1);
+        } else {
+          c.held += dt;
         }
         break;
       }
       case "windup":
         if (world.phase === "playing") turnToward(c, s.x, s.y, CHARGER.turnRate * dt);
-        if (c.t >= CHARGER.windupTime) {
+        // never lock inside another charger's lock gap: pairs attack staggered
+        if (c.t >= CHARGER.windupTime && world.time - stats.lastLockAt >= CHARGER.attackGap) {
           c.phase = "locked";
           c.t = 0;
+          c.lockTime = lockTimeAt(world.time, stats.locks === 0);
+          const first = stats.locks === 0;
+          c.cue = first;
+          stats.locks += 1;
+          stats.lastLockAt = world.time;
           lockPath(world, c);
-          events.push({ type: "chargerLock", id: c.id, x: c.x, y: c.y });
+          events.push({ type: "chargerLock", id: c.id, x: c.x, y: c.y, first, lockTime: c.lockTime });
         }
         break;
       case "locked":
-        if (c.t >= CHARGER.lockTime) {
+        if (c.t >= c.lockTime) {
           c.phase = "dash";
           c.t = 0;
           c.dashKills = 0;

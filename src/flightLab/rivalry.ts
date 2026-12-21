@@ -1,5 +1,5 @@
 import type { LabEvent } from "./events";
-import { LAB_KEY_PREFIX, LAB_STORAGE_KEY, RIVAL } from "./tuning";
+import { FOCUS, LAB_KEY_PREFIX, LAB_STORAGE_KEY, RIVAL } from "./tuning";
 
 /**
  * Personal rivalry, isolated by patrol day and by a lab-only storage key.
@@ -242,8 +242,8 @@ export function takeaway(s: RecapStats): string {
   if (s.time < 12) return "Early drones are slow. Drift into open lanes instead of racing, and grab the first power.";
   if (s.focus === 0) {
     return s.bestStreak > 0
-      ? `Best near-miss streak: ${s.bestStreak} of 3. Shave three different drones within 2 seconds for FOCUS.`
-      : "Shave past three different drones within 2 seconds to trigger FOCUS: the swarm slows down.";
+      ? `Best near-miss streak: ${s.bestStreak} of ${FOCUS.needed}. Shave a second, different drone within ${FOCUS.window} seconds for FOCUS.`
+      : `Shave past two different drones within ${FOCUS.window} seconds to trigger FOCUS: the swarm slows to a crawl.`;
   }
   if (s.lastSplit && s.lastSplit.delta < 0) {
     return `You were ${Math.abs(s.lastSplit.delta).toLocaleString()} behind your last flight at ${fmtTime(s.lastSplit.at)}. Bait more charger kills early.`;

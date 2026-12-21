@@ -113,6 +113,8 @@ button:focus-visible { outline: 2px solid var(--flare); outline-offset: 3px; }
 .goal em { font-style: normal; color: var(--alarm); font-weight: 700; }
 .target { font-size: 15px; font-weight: 600; letter-spacing: 0.08em; color: var(--flare); }
 .controls { font-size: 14px; line-height: 1.45; color: var(--brass); }
+.tip { font-size: 14px; line-height: 1.35; color: var(--brass); margin-top: -6px; }
+.tip b { font-weight: 700; letter-spacing: 0.08em; color: #8cd2ff; }
 .controls kbd { font-family: inherit; font-weight: 700; color: var(--star); padding: 0 5px; border: 1px solid var(--hull); border-radius: 3px; }
 .corner {
   position: absolute;
@@ -164,12 +166,12 @@ button:focus-visible { outline: 2px solid var(--flare); outline-offset: 3px; }
   .kicker { margin-top: 8px; font-size: 13px; }
   .goal { font-size: 17px; }
   .launch { min-height: 48px; padding: 10px 24px; font-size: 21px; }
-  .controls { font-size: 12.5px; }
+  .controls, .tip { font-size: 12.5px; }
   .corner .lbl { display: none; }
   .toggle { padding: 8px 10px; }
 }
 @media (max-height: 380px) and (min-aspect-ratio: 1/1) {
-  .controls { display: none; }
+  .controls, .tip { display: none; }
 }
 
 /* ---------- in flight ---------- */

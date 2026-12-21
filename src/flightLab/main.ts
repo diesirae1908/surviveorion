@@ -27,7 +27,7 @@ import { LabRun } from "./labSim";
 import { LabUi } from "./labUi";
 import { LabView, type ViewFrame } from "./labView";
 import { bestScore, bestTime, cueLead, defaultLabStore, fmtTime, loadDay, saveDay, takeaway } from "./rivalry";
-import { CHARGER, LAB_PREFS_KEY } from "./tuning";
+import { CHARGER, FOCUS, LAB_PREFS_KEY } from "./tuning";
 
 type LabState = "menu" | "playing" | "paused" | "recap";
 
@@ -98,6 +98,7 @@ let recapAt = 0;
 let last = performance.now();
 let audioCtx: AudioContext | null = null;
 let focusExplained = false;
+let grazeExplained = false;
 let safeTop = 0;
 
 function measureSafeTop(): void {
@@ -169,10 +170,10 @@ function resumeAudio(): void {
 
 const INTENSITY: Record<RhythmPhase, MusicIntensity> = {
   launch: 1,
-  build: 2,
+  learn: 2,
   staged: 3,
   lull: 0,
-  big: 3,
+  intense: 3,
   pressure: 2,
   relief: 0,
 };
@@ -387,21 +388,29 @@ function presentLabEvent(e: LabEvent, r: LabRun, f: ViewFrame, say: boolean): vo
   switch (e.type) {
     case "streak":
       view.grazeWake();
-      if (say) synth.graze(e.n);
+      if (say) {
+        synth.graze(e.n);
+        if (!grazeExplained && e.n === 1 && e.n < FOCUS.needed && !ui.toastBusy) {
+          grazeExplained = true;
+          ui.toast("Close shave! One more, past a different drone, triggers FOCUS.", 3.5);
+        }
+      }
       break;
     case "focusOn":
-      popups.spawn(w.ship.x, w.ship.y + 1.1, "FOCUS", "#8fd3ff", 0.55, 1.1);
-      particles.burst(w.ship.x, w.ship.y, ["#8fd3ff", PALETTE.white], 18, 4, 0.5, 0.1);
-      view.ripple(f, w.ship.x, w.ship.y, 2.2, 0.5);
+      popups.spawn(w.ship.x, w.ship.y + 1.2, "FOCUS", "#8fd3ff", 0.62, 1.3);
+      particles.burst(w.ship.x, w.ship.y, ["#8fd3ff", "#cfeeff", PALETTE.white], 28, 7, 0.6, 0.12);
+      view.focusWave(f, w.ship.x, w.ship.y);
       if (say) {
         synth.focusOn();
         if (!focusExplained) {
           focusExplained = true;
-          ui.toast("FOCUS: three close calls slow the swarm. You keep full speed.", 4.5);
+          ui.toast("FOCUS: two close shaves slow the whole swarm. You keep full speed.", 4.5);
         }
       }
       break;
     case "focusOff":
+      if (w.phase !== "playing") break; // ran out during the death moment: nothing to release
+      view.focusRelease(f, w.ship.x, w.ship.y);
       if (say) synth.focusOff();
       break;
     case "focusReady":
@@ -414,6 +423,7 @@ function presentLabEvent(e: LabEvent, r: LabRun, f: ViewFrame, say: boolean): vo
       if (say) synth.chargerWindup(CHARGER.windupTime);
       break;
     case "chargerLock":
+      if (e.first && w.phase === "playing") popups.spawn(w.ship.x, w.ship.y - 1.0, "SIDESTEP", PALETTE.white, 0.42, Math.min(1.2, e.lockTime));
       if (say) synth.chargerLock();
       break;
     case "chargerDash":
@@ -446,6 +456,7 @@ function presentLabEvent(e: LabEvent, r: LabRun, f: ViewFrame, say: boolean): vo
       if (say) ui.showBanner(e.title, e.sub, e.tone);
       break;
     case "phase":
+    case "pair":
       break;
     case "reliefDrop":
       particles.burst(e.x, e.y, [PALETTE.gold, PALETTE.white], 14, 3, 0.5, 0.1);
@@ -704,6 +715,7 @@ function viewFrame(w: World, alpha: number): ViewFrame {
     alpha,
     reduced,
     safeTop,
+    simTime: w.time,
   };
 }
 
@@ -774,7 +786,8 @@ function frame(now: number): void {
       cosmetics: { trail: null },
     });
     const f = viewFrame(w, alpha);
-    view.drawWorld(ctx2d, f, active.chargers, flying ? active.focus : null, w.ship, w.phase === "playing");
+    // the start-screen demo shows the graze pips and the FOCUS ring too (it teaches two shaves)
+    view.drawWorld(ctx2d, f, active.chargers, state === "recap" ? null : active.focus, w.ship, w.phase === "playing");
     const target = flying && run ? run.rival.target(w.time) : null;
     const marker = target
       ? { label: target.kind === "best" ? "TODAY'S BEST" : "LAST FLIGHT", at: target.at, now: w.time, lead: cueLead(target.at) }
