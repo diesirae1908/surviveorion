@@ -39,7 +39,7 @@ import { LabSynth } from "./labAudio";
 import { LabInput } from "./labInput";
 import { LabMusic, type MediaLike } from "./labMusic";
 import { LabRun } from "./labSim";
-import { type HomeView, LabUi, OPEN_SLOT, type RecapView, type SlotView } from "./labUi";
+import { type HomeGoal, type HomeView, LabUi, OPEN_SLOT, type RecapView, type SlotView } from "./labUi";
 import { LabView, type RamView, type ScoreMarker, type ViewFrame } from "./labView";
 import { type RecapStats, defaultLabStore, fmtPts, fmtTime, takeaway } from "./rivalry";
 import { CHARGER, DAILY, FOCUS, LAB_PREFS_KEY } from "./tuning";
@@ -573,10 +573,44 @@ const RUNS = DAILY.attempts;
 const STAGED_TITLE: Record<StagedKind, string> = { crossfire: "CROSSFIRE", net: "THE NET", stampede: "STAMPEDE" };
 const plural = (n: number, one: string, many: string): string => `${n} ${n === 1 ? one : many}`;
 
-/** Today's course identity: the three staged attacks of the date, in flying order (Help). */
-function courseLine(date: string): string {
+/** Today's three staged attacks, in flying order (the home's course line and Help). */
+function courseStages(date: string): string[] {
   const p = planForDay(date);
-  return `Today's course: ${[p.staged, p.staged2, p.intenseStaged].map((k) => STAGED_TITLE[k]).join(" · ")}`;
+  return [p.staged, p.staged2, p.intenseStaged].map((k) => STAGED_TITLE[k]);
+}
+
+/** Today's course identity in a sentence (Help). */
+function courseLine(date: string): string {
+  return `Today's course: ${courseStages(date).join(" · ")}`;
+}
+
+const COUNT_WORD = ["No", "One", "Two", "Three", "Four", "Five"];
+const countWord = (n: number): string => COUNT_WORD[n] ?? String(n);
+
+/**
+ * The home's goal sentence, from the real Daily: a fresh day, runs left with
+ * no score yet (a forfeit or an unfinished run is never a best), a real best
+ * to beat (0 included), or the spent Daily with its best or no score.
+ */
+function homeGoal(day: DailyDay): HomeGoal {
+  const left = launchesLeft(day);
+  const win = winningRun(day);
+  const best = win ? fmtPts(win.result!.score) : null;
+  if (left === 0) {
+    return { lead: best !== null ? `Best today ${best}.` : "No score today.", aim: "Practice is unscored.", tone: "done" };
+  }
+  if (left === RUNS) return { lead: `${countWord(RUNS)} runs.`, aim: "Your best score counts.", tone: "fresh" };
+  const runs = left === 1 ? "Last run." : `${countWord(left)} runs left.`;
+  if (best !== null) return { lead: runs, aim: `Beat ${best}.`, tone: "target" };
+  return { lead: runs, aim: left === 1 ? "Set your score." : "Set your first score.", tone: "fresh" };
+}
+
+/** One tactical hint for the next launch: controls first, then the charger, then FOCUS; the reset once spent. */
+function homeTip(left: number, touch: boolean, reset: string | null): string {
+  if (left === 0) return reset ?? "";
+  if (left === RUNS) return touch ? "Drag anywhere to dodge." : "Drag or use arrows to dodge.";
+  if (left === 1) return "Two close shaves trigger FOCUS.";
+  return "Dodge when the red line turns solid.";
 }
 
 /** Slot labels of a date: scores, forfeits, an unfinished (reloaded or quit) run, open slots (a dash). */
@@ -611,14 +645,18 @@ function homeView(date: string): HomeView {
   const day = book.read(date);
   const left = launchesLeft(day);
   const n = RUNS - left + 1;
+  const reset = left > 0 ? null : `Next daily in ${resetIn(Date.now())}.`;
   return {
     day: `${dayLabel(date).toUpperCase()} · LOCAL DAILY`,
+    stages: courseStages(date),
+    goal: homeGoal(day),
+    tip: homeTip(left, isTouch(), reset),
     slots: slotViews(day, null),
     launchLabel: left > 0 ? scoredLabel(n) : PRACTICE_LABEL,
     launchAria: left > 0 ? scoredAria(n, day) : PRACTICE_ARIA,
     sessionOnly: !book.persistent,
     course: courseLine(date),
-    reset: left > 0 ? null : `Next daily in ${resetIn(Date.now())}.`,
+    reset,
   };
 }
 

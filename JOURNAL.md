@@ -4,6 +4,17 @@ Newest first. Every substantive change gets a dated entry here (what changed,
 why, commit hash, follow-ups), committed together with the work. See
 `AGENTS.md` -> "Recording your work".
 
+## 2026-12-21 PT | Flight Lab 04b: a reason to launch on the home
+
+Local only, on `sam/orion-flight-lab-dec21` over 6f0422a, per Sam's brief `reports/orion-flight-lab-2026-12-21/flight-lab-04b.md`. Lucas on 04's home after a forfeit: "you went from too wordy to nothing". Menu only: `lab.html`, `lab.css`, `labUi.ts`, `main.ts` and the boot test. No change to simulation, storage, gameplay, Ram, audio, options, recap or the build script; v4 keys and Lab 04 identifiers kept.
+
+- Under the date: today's three stage names in launch order from `planForDay` (e.g. `CROSSFIRE › STAMPEDE › THE NET`), quiet gold arrows. Help keeps its course line.
+- Over the slots, one goal sentence from the real Daily: "Three runs. Your best score counts.", "Two runs left. Set your first score.", "Last run. Set your score.", "Two runs left. Beat 10,603.", "Last run. Beat 10,603.", then "Best today N." or "No score today." plus "Practice is unscored.". A forfeit or unfinished run is never a best; a 0 best is a real best.
+- Home slots read RUN 1, RUN 2, RUN 3 (hidden on frames 400px tall or less, as before).
+- One static tip under Launch: controls (desktop or touch), then "Dodge when the red line turns solid.", then "Two close shaves trigger FOCUS.", then the next reset. Hidden at 400px tall or less.
+- Checks (Node 22.24.0, offline, TZ=UTC): tsc clean; `test-flight-lab.ts` 222/222; boot test 168/168 on `/private/tmp/Orion-Flight-Lab-04b.html` (was 143), including a forfeit with no best, a best, last run, a 0 best, all-forfeit and practice. One boot check was relabelled only (its ids still banned). `git diff --check` clean.
+- Not run: no browser or device; fit at 535x855, 360x576, 390x740, 667x375, 728x490 and 1456x828 is from CSS arithmetic.
+
 ## 2026-12-21 PT | Flight Lab 04: Orion's real score, a Ram that hits, a one-action start screen
 
 This work is local only, on `sam/orion-flight-lab-dec21`, built on 93278e8. It follows Sam's brief `reports/orion-flight-lab-2026-12-21/flight-lab-04.md`. The changes are confined to `src/flightLab/`, the lab build, the two lab test scripts and this entry. No shared game file, entry point, flag, server path or live score math changed. Records moved to a fresh `orion.flightlab.v4.` namespace. The 01, 02 and 03 keys and the live keys are never read or written.

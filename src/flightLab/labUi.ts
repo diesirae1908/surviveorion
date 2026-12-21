@@ -23,14 +23,30 @@ export interface SlotView {
 /** What an open slot shows: a dash, no words. */
 export const OPEN_SLOT = "–";
 
+/** The home's one goal sentence: the situation, then what to do about it. */
+export interface HomeGoal {
+  /** "Three runs.", "Two runs left.", "Last run.", "Best today 10,603." */
+  lead: string;
+  /** "Your best score counts.", "Beat 10,603.", "Practice is unscored." */
+  aim: string;
+  /** fresh: no score yet; target: a real best to beat; done: the Daily is spent. */
+  tone: "fresh" | "target" | "done";
+}
+
 /**
- * The first view (Flight Lab 04): the logo, one date line, three score slots
- * and one gold button. Everything else (controls, FOCUS, the charger, Ram,
- * the local limits, today's course, the reset) lives in Help.
+ * The first view (Flight Lab 04b): the logo, the date line, today's three
+ * stage names, one goal sentence over three RUN slots, one gold button and
+ * one short tactical tip. The full how-to, the local limits and settings
+ * live in Help.
  */
 export interface HomeView {
   /** "DEC 21 · LOCAL DAILY". */
   day: string;
+  /** Today's three staged attacks in launch order, e.g. CROSSFIRE, STAMPEDE, THE NET. */
+  stages: string[];
+  goal: HomeGoal;
+  /** One tactical hint for the next launch (or the next reset once the Daily is spent). */
+  tip: string;
   slots: SlotView[];
   launchLabel: string;
   launchAria: string;
@@ -134,6 +150,14 @@ export class LabUi {
   /** Fill the home screen with today's Daily (no focus change). */
   renderHome(v: HomeView): void {
     $("day-title").textContent = v.day;
+    v.stages.forEach((s, i) => {
+      $(`stage-${i + 1}`).textContent = s;
+    });
+    $("home-goal-lead").textContent = v.goal.lead;
+    const aim = $("home-goal-aim");
+    aim.textContent = v.goal.aim;
+    aim.className = `goal-aim ${v.goal.tone}`;
+    $("home-tip").textContent = v.tip;
     this.slots("slot", v.slots);
     this.launchBtn.textContent = v.launchLabel;
     this.launchBtn.setAttribute("aria-label", v.launchAria);

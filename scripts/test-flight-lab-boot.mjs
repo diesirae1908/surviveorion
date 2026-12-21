@@ -11,8 +11,9 @@
  * the shipping public/music files, and it follows the screens (menu after a
  * real gesture, battle on launch, held on pause and a hidden tab, game over on
  * the recap, mute and unmute, one element, denied or throwing playback never
- * stalls a flight); the minimal home (one date line, three slots, one gold
- * action, Sound and Help) and Help (open, close, Esc, keys never launch
+ * stalls a flight); the home (one date line, today's three stage names, one
+ * goal sentence from the real Daily, three RUN slots, one gold action, one
+ * tactical tip, Sound and Help) and Help (open, close, Esc, keys never launch
  * through it); three scored runs with a
  * lower last score and the right best; the debit on takeoff kept through a
  * reload mid-run; pause, resume and a hidden tab never consuming a run; a
@@ -520,6 +521,17 @@ const fmt = (n) => n.toLocaleString("en-US");
 const daily = (env) => JSON.parse(env.realStore.get(DAILY_KEY) ?? "null");
 const attemptsOf = (env, date) => daily(env)?.days?.[date]?.attempts ?? [];
 const slotTexts = (env, prefix = "slot") => [1, 2, 3].map((n) => text(env, `${prefix}-${n}-v`));
+/** The home's course line (stage names), goal sentence (with its tone) and tip. */
+const STAGE_NAMES = ["CROSSFIRE", "STAMPEDE", "THE NET"];
+const stages = (env) => [1, 2, 3].map((n) => text(env, `stage-${n}`));
+const goal = (env) => `${text(env, "home-goal-lead")} ${text(env, "home-goal-aim")}`;
+const goalTone = (env) => cls(env, "home-goal-aim").replace(/^goal-aim\s*/, "");
+const tip = (env) => text(env, "home-tip");
+const DESK_TIP = "Drag or use arrows to dodge.";
+const TOUCH_TIP = "Drag anywhere to dodge.";
+const CHARGER_TIP = "Dodge when the red line turns solid.";
+const FOCUS_TIP = "Two close shaves trigger FOCUS.";
+const RESET_TIP = /^Next daily in \d+h \d\dm\.$/;
 
 /** Keys held over time, per strategy (ms since takeoff). */
 const STRATEGIES = {
@@ -603,8 +615,22 @@ check("three open slots (dashes), run 1 next, no best yet (older lab scores igno
 check("the one gold action names the run", text(A, "launch") === "LAUNCH · 1/3", text(A, "launch"));
 check("its spoken name says what it does", A.el("launch").getAttribute("aria-label") === "Launch scored run 1 of 3.", A.el("launch").getAttribute("aria-label"));
 check("Launch has focus", A.doc.activeElement === A.el("launch"));
-check("no intro, course, goal, best or tip on the first view", !["goal", "day-best", "day-course", "final", "focus-tip", "local-note"].some((id) => ids.includes(id)));
+check("03's wordy blocks stay gone (no intro, goal or best card, day course, final, focus tip or local note ids)", !["goal", "day-best", "day-course", "final", "focus-tip", "local-note"].some((id) => ids.includes(id)));
 check("Help holds the course identity", /^Today's course: [A-Z ]+ · [A-Z ]+ · [A-Z ]+\.$/.test(text(A, "help-course")), text(A, "help-course"));
+check(
+  "home names today's three stages in launch order, the same course as Help",
+  stages(A).every((s) => STAGE_NAMES.includes(s)) && new Set(stages(A)).size === 3 && text(A, "help-course") === `Today's course: ${stages(A).join(" · ")}.`,
+  stages(A).join(" › "),
+);
+{
+  const line = /<p id="stage-line"[^]*?<\/p>/.exec(markup)?.[0] ?? "";
+  const seps = [...line.matchAll(/<span class="sep" aria-hidden="true">›<\/span>/g)].length;
+  check("course line: under the date, two quiet arrows, no second LOCAL DAILY", seps === 2 && !/LOCAL|DAILY/.test(line) && markup.indexOf('id="day-title"') < markup.indexOf('id="stage-line"') && markup.indexOf('id="stage-line"') < markup.indexOf("</header>"), line.slice(0, 80));
+}
+check("home order: goal over the slots, the tip right under Launch", markup.indexOf('id="home-goal"') < markup.indexOf('id="slot-1"') && markup.indexOf('id="slot-3"') < markup.indexOf('id="launch"') && /id="launch"[^]*?<\/button>\s*<p id="home-tip"/.test(markup));
+check("home slots are labelled RUN 1, RUN 2, RUN 3", [1, 2, 3].every((n) => new RegExp(`id="slot-${n}"[^>]*><span class="slot-n" aria-hidden="true">RUN ${n}<`).test(markup)));
+check("fresh day: three runs, the best counts", goal(A) === "Three runs. Your best score counts." && goalTone(A) === "fresh", goal(A));
+check("fresh day on a desktop: a controls tip", tip(A) === DESK_TIP, tip(A));
 check("LOCAL and OFFLINE labels, not a ranked board", /LOCAL DAILY · OFFLINE/.test(markup) && /Not Orion's ranked Daily Patrol/.test(markup) && !/LEADERBOARD/i.test(markup));
 check("page title says Flight Lab 04", /Flight Lab 04/.test(html.slice(0, html.indexOf("</title>"))) && /FLIGHT LAB 04/.test(markup));
 check("Help teaches two shaves for FOCUS and the Ram", /id="help"[\s\S]*Two close shaves[\s\S]*RAM/.test(markup));
@@ -718,6 +744,8 @@ check(
   `${text(A, "launch")} / ${A.el("launch").getAttribute("aria-label")}`,
 );
 check("home slots: two scores, the best highlighted, one dash", slotTexts(A).join("|") === `${fmt(s1)}|${fmt(s2)}|${OPEN}` && /\bbest\b/.test(cls(A, `slot-${bestRun12}`)), slotTexts(A).join("|"));
+check("last run with a best: the best is the target", goal(A) === `Last run. Beat ${fmt(best12)}.` && goalTone(A) === "target", goal(A));
+check("last run: the FOCUS tip", tip(A) === FOCUS_TIP, tip(A));
 check("one media element carried every track", A.mediaEls.length === 1, `${A.mediaEls.length}`);
 
 // a second tab on the same storage flies run 3 while this home still offers it
@@ -753,6 +781,8 @@ A.pump(1200);
 check("first tab home: daily complete, practice offered, three scores", text(A, "launch") === "PRACTICE" && slotTexts(A).join("|") === [s1, s2, s3].map(fmt).join("|"), slotTexts(A).join("|"));
 check("winning slot marked best", /\bbest\b/.test(cls(A, `slot-${bestRun12}`)) && !/\bbest\b/.test(cls(A, "slot-3")));
 check("Help names the next reset once the daily is done", /\. Next daily in \d+h \d\dm\.$/.test(text(A, "help-course")), text(A, "help-course"));
+check("daily done: the real best, practice said unscored", goal(A) === `Best today ${fmt(best12)}. Practice is unscored.` && goalTone(A) === "done", goal(A));
+check("daily done: the tip is the next reset", RESET_TIP.test(tip(A)), tip(A));
 
 // practice: unlimited, unscored, never written
 A.el("launch").click();
@@ -778,6 +808,7 @@ A.pump(400);
 A.el("home").click();
 A.pump(300);
 check("no button launches a fourth scored run", attemptsOf(A, "2026-12-21").length === 3 && text(A, "launch") === "PRACTICE");
+check("after practice the home goal is unchanged: practice set no best", goal(A) === `Best today ${fmt(best12)}. Practice is unscored.` && RESET_TIP.test(tip(A)), goal(A));
 
 // toggles persist under the v4 prefs key only; Sound mutes and unmutes the score
 check("home: the menu theme is heard before muting", A.heard === "menu");
@@ -827,6 +858,8 @@ const C2 = makeEnv({ store: cStore }); // the page reloads mid-flight
 C2.pump(800);
 check("reload: run 1 stays used as Unfinished", text(C2, "slot-1-v") === "Unfinished" && /flying/.test(cls(C2, "slot-1")));
 check("reload: the next launch is run 2", text(C2, "launch") === "LAUNCH · 2/3" && C2.el("launch").getAttribute("aria-label") === "Launch scored run 2 of 3.", text(C2, "launch"));
+check("an unfinished run is no best: two runs left, set a first score", goal(C2) === "Two runs left. Set your first score." && goalTone(C2) === "fresh", goal(C2));
+check("after one attempt: the charger tip", tip(C2) === CHARGER_TIP, tip(C2));
 C2.press("Enter");
 C2.pump(300);
 check("reload: Enter launches run 2", text(C2, "hud-mode") === "RUN 2/3 · LOCAL DAILY" && attemptsOf(C2, "2026-12-21").length === 2);
@@ -856,6 +889,7 @@ C2.pump(300);
 check("confirmed forfeit goes home", visible(C2.el("start")));
 check("forfeit keeps the slot used, no score", text(C2, "slot-2-v") === "Forfeit" && attemptsOf(C2, "2026-12-21")[1].status === "forfeit" && attemptsOf(C2, "2026-12-21").length === 2);
 check("after a forfeit the final shot is next", text(C2, "launch") === "FINAL SHOT · 3/3" && slotTexts(C2)[2] === OPEN, text(C2, "launch"));
+check("last run with no best: set your score, the FOCUS tip", goal(C2) === "Last run. Set your score." && goalTone(C2) === "fresh" && tip(C2) === FOCUS_TIP, `${goal(C2)} / ${tip(C2)}`);
 
 // --------------------------------------------- D: rollover and midnight ---
 
@@ -915,6 +949,7 @@ check("blocked storage: boots with the session-only note", visible(G.el("start")
 check("blocked storage: the note is one small chip on the date line, Help explains it", /<p class="day-line">[^]*?id="session-note"[^>]*>SESSION ONLY</.test(markup) && visible(G.el("help-session")));
 check("first view without storage: still the same one gold action", text(G, "launch") === "LAUNCH · 1/3" && slotTexts(G).join("|") === [OPEN, OPEN, OPEN].join("|"));
 check("touch device: touch hint", G.el("controls").children.map((c) => c.textContent).join("").includes("Drag anywhere"));
+check("touch device: the home tip is the touch one", tip(G) === TOUCH_TIP, tip(G));
 G.el("launch").click();
 G.pump(300);
 check("blocked storage: HUD shows SESSION ONLY", visible(G.el("session-chip")));
@@ -924,8 +959,14 @@ G.el("forfeit").click();
 G.pump(400);
 G.el("confirm-forfeit").click();
 G.pump(400);
+check("one forfeit, no best (Lucas's 535x855 case): two runs left, set a first score", visible(G.el("start")) && goal(G) === "Two runs left. Set your first score." && goalTone(G) === "fresh", goal(G));
+check("one forfeit: the forfeit is not a best, the charger tip", ![1, 2, 3].some((n) => /\bbest\b/.test(cls(G, `slot-${n}`))) && tip(G) === CHARGER_TIP, tip(G));
 flyOut(G, "blocked storage", 2);
 check("blocked storage: slots kept in the session", slotTexts(G)[0] === "Forfeit" && slotTexts(G).slice(1).every((t) => /^[\d,]+$/.test(t)) && text(G, "launch") === "PRACTICE", slotTexts(G).join("|"));
+{
+  const gBest = Math.max(...slotTexts(G).slice(1).map(pts));
+  check("blocked storage: done, the real best (never the forfeit)", goal(G) === `Best today ${fmt(gBest)}. Practice is unscored.` && RESET_TIP.test(tip(G)), goal(G));
+}
 check("blocked storage: nothing trapped", G.trapped.length === 0);
 
 // full storage: the first writes land, later ones are refused (a stale stored copy must not reopen a slot)
@@ -938,6 +979,45 @@ check("full storage: session-only note after a refused write", visible(H.el("ses
 check("full storage: still exactly three runs", slotTexts(H).every((t) => /^[\d,]+$/.test(t)) && text(H, "launch") === "PRACTICE", slotTexts(H).join("|"));
 const hStored = JSON.parse(hStore.get(DAILY_KEY) ?? "null");
 check("full storage: the stored copy is older, and the page did not trust it", (hStored?.days?.["2026-12-21"]?.attempts?.length ?? 0) < 3);
+
+// ------------------------------------------- K: the home goal, from data ---
+// A real first score is the target; a stored 0 is a real best; forfeits and
+// an unfinished run are never one.
+
+{
+  const K = makeEnv();
+  K.pump(800);
+  K.el("launch").click();
+  K.pump(300);
+  flyToRecap(K, "idle");
+  const kScore = pts(text(K, "recap-score"));
+  K.pump(500);
+  K.el("menu").click();
+  K.pump(300);
+  check("after a scored run 1: two runs left, beat that score", goal(K) === `Two runs left. Beat ${fmt(kScore)}.` && goalTone(K) === "target" && tip(K) === CHARGER_TIP, `${goal(K)} / ${tip(K)}`);
+}
+const seeded = (attempts) => new Map([[DAILY_KEY, JSON.stringify({ v: 3, days: { "2026-12-21": { date: "2026-12-21", attempts, taught: false } } })]]);
+const doneRun = (n, score) => ({ id: `k${n}`, n, status: "done", launchedAt: n, endedAt: n, result: { time: 20, score, kills: 0, grazes: 0, splits: [], focus: 0, baitKills: 0, at: n } });
+const forfeitRun = (n) => ({ id: `k${n}`, n, status: "forfeit", launchedAt: n, endedAt: n });
+const flyingRun = (n) => ({ id: `k${n}`, n, status: "flying", launchedAt: n });
+{
+  const K2 = makeEnv({ store: seeded([doneRun(1, 10603)]) });
+  K2.pump(800);
+  check("a best of 10,603 with two runs left: beat it", goal(K2) === "Two runs left. Beat 10,603." && goalTone(K2) === "target", goal(K2));
+  const K3 = makeEnv({ store: seeded([doneRun(1, 10603), forfeitRun(2)]) });
+  K3.pump(800);
+  check("a forfeit after a best keeps the best as the target", goal(K3) === "Last run. Beat 10,603." && /\bbest\b/.test(cls(K3, "slot-1")) && !/\bbest\b/.test(cls(K3, "slot-2")), goal(K3));
+  const K4 = makeEnv({ store: seeded([doneRun(1, 0), forfeitRun(2)]) });
+  K4.pump(800);
+  check("a score of 0 is a real best, not 'no score'", goal(K4) === "Last run. Beat 0." && goalTone(K4) === "target" && /\bbest\b/.test(cls(K4, "slot-1")), goal(K4));
+  const K5 = makeEnv({ store: seeded([doneRun(1, 0), forfeitRun(2), forfeitRun(3)]) });
+  K5.pump(800);
+  check("done with a best of 0: shows it", goal(K5) === "Best today 0. Practice is unscored." && text(K5, "launch") === "PRACTICE", goal(K5));
+  const K6 = makeEnv({ store: seeded([forfeitRun(1), flyingRun(2), forfeitRun(3)]) });
+  K6.pump(800);
+  check("done with forfeits and an unfinished run: no score today", goal(K6) === "No score today. Practice is unscored." && goalTone(K6) === "done" && RESET_TIP.test(tip(K6)) && text(K6, "launch") === "PRACTICE", `${goal(K6)} / ${tip(K6)}`);
+  check("the course line never changes with the runs", [K2, K3, K4, K5, K6].every((k) => stages(k).join("|") === stages(A).join("|")));
+}
 
 // ------------------------------------- I, J: refused or failing playback ---
 // A refused play (autoplay policy) or a throwing one never holds up a launch,

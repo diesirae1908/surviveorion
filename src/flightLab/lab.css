@@ -104,7 +104,7 @@ button:focus-visible { outline: 2px solid var(--flare); outline-offset: 3px; }
 .slot.current { border-color: var(--flare); box-shadow: inset 0 0 0 1px rgba(255, 238, 136, 0.35); }
 .final { font-size: 15px; line-height: 1.4; color: var(--flare); }
 
-/* ---------- start: logo, one line, three slots, one action ---------- */
+/* ---------- start: logo, date and course, the goal, three slots, one action, one tip ---------- */
 .screen { position: fixed; inset: 0; z-index: 10; }
 .start { display: flex; }
 /* the demo breathes in the middle: only the top and bottom bands are shaded */
@@ -132,11 +132,22 @@ button:focus-visible { outline: 2px solid var(--flare); outline-offset: 3px; }
 .logo svg { width: min(64vw, 400px, 66vh); height: auto; filter: drop-shadow(0 0 18px rgba(255, 215, 0, 0.18)); }
 .day-line { display: flex; align-items: center; justify-content: center; flex-wrap: wrap; gap: 10px; font-size: 14px; font-weight: 600; letter-spacing: 0.32em; text-indent: 0.32em; color: var(--brass); }
 .session-mark { font-size: 11px; letter-spacing: 0.16em; text-indent: 0; padding: 2px 7px 1px; color: var(--dust); border: 1px solid rgba(138, 122, 85, 0.6); }
+/* today's course: the three stage names in launch order, restrained gold arrows between */
+.stage-line { display: flex; flex-wrap: wrap; justify-content: center; align-items: baseline; row-gap: 2px; font-size: 13px; font-weight: 700; letter-spacing: 0.18em; line-height: 1.25; color: var(--star); text-shadow: 0 1px 6px rgba(10, 10, 18, 0.9); }
+.stage-line .stage { white-space: nowrap; }
+.stage-line .sep { margin: 0 0.6em 0 0.42em; font-weight: 600; letter-spacing: 0; color: rgba(255, 215, 0, 0.72); }
 .go { display: flex; flex-direction: column; gap: clamp(10px, 1.8vh, 16px); width: min(420px, 100%); }
+/* the goal over the slots: the situation in white, what to do in gold (blue once only practice is left) */
+.goal-line { font-size: clamp(14.5px, 0.9vw + 11px, 17px); font-weight: 600; line-height: 1.25; letter-spacing: 0.03em; color: var(--star); text-wrap: balance; text-shadow: 0 1px 6px rgba(10, 10, 18, 0.9); }
+.goal-aim { color: var(--flare); }
+.goal-aim.target { color: var(--gold); }
+.goal-aim.done { color: #8cd2ff; }
 .go .slot { align-items: center; padding: 6px 8px 5px; }
 .go .slot-n { font-size: 10px; letter-spacing: 0.2em; }
 .go .slot-v { font-size: 20px; max-width: 100%; }
 .go .launch { min-height: 58px; }
+/* one tactical tip under the action, static */
+.tip-line { margin-top: -3px; font-size: 13.5px; font-weight: 600; line-height: 1.3; letter-spacing: 0.05em; color: var(--brass); text-wrap: balance; }
 
 /* Sound (left) and Help (right) in the top corners, clear of the logo */
 .corner { position: absolute; inset: 0 0 auto 0; pointer-events: none; }
@@ -166,16 +177,25 @@ button:focus-visible { outline: 2px solid var(--flare); outline-offset: 3px; }
   .start-col { gap: 10px; padding-top: calc(12px + var(--sat)); padding-bottom: calc(12px + var(--sab)); }
   .logo svg { width: min(48vw, 250px); }
   .day-line { font-size: 12px; }
+  .stage-line { font-size: 12px; }
   .go { gap: 8px; width: min(380px, 100%); }
+  .goal-line { font-size: 15px; }
   .go .slot-v { font-size: 17px; }
   .go .launch { min-height: 48px; padding: 9px 20px; font-size: 19px; }
+  .tip-line { margin-top: -2px; font-size: 12.5px; }
   .round-btn { width: 40px; height: 40px; top: calc(8px + var(--sat)); }
 }
+/* very short frames: the tip goes first, the demo band and the tap targets stay */
 @media (max-height: 400px) {
   .logo svg { width: min(40vw, 210px); }
+  .brand { gap: 3px; }
+  .stage-line { font-size: 11.5px; letter-spacing: 0.14em; }
+  .goal-line { font-size: 13.5px; }
+  .go { gap: 6px; }
   .go .slot { padding: 4px 6px 3px; }
   .go .slot-n { display: none; }
   .go .launch { min-height: 44px; }
+  .tip-line { display: none; }
 }
 
 /* ---------- help ---------- */
