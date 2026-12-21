@@ -210,6 +210,11 @@ button:focus-visible { outline: 2px solid var(--flare); outline-offset: 3px; }
 .k-focus { color: #8cd2ff; }
 .k-red { color: var(--alarm); }
 .k-gold { color: var(--gold); }
+/* Help's FOCUS example: a button, then a small canvas only once asked for */
+.ex { display: flex; flex-direction: column; gap: 8px; }
+.ghost.see { min-height: 40px; padding: 8px 14px; font-size: 14px; color: #8cd2ff; border-color: rgba(140, 210, 255, 0.55); }
+.ghost.see:hover { color: #c8ecff; border-color: #8cd2ff; }
+.ex-canvas { display: block; width: 100%; aspect-ratio: 12 / 4.5; max-height: 160px; background: #07070f; border: 1px solid var(--hull); }
 .rules { font-size: 13.5px; line-height: 1.4; color: var(--brass); text-align: center; }
 .rules b { color: var(--star); font-weight: 700; letter-spacing: 0.06em; }
 .course { font-size: 12.5px; font-weight: 600; letter-spacing: 0.1em; color: var(--bronze); text-align: center; text-transform: uppercase; }
@@ -238,6 +243,8 @@ button:focus-visible { outline: 2px solid var(--flare); outline-offset: 3px; }
   .how { padding: 6px 0; gap: 5px; }
   .how li, .controls { font-size: 13px; }
   .rules { font-size: 12.5px; }
+  .ghost.see { min-height: 38px; padding: 6px 12px; }
+  .ex-canvas { max-height: 120px; }
 }
 
 /* ---------- in flight ---------- */

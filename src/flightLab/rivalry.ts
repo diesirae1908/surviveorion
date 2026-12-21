@@ -218,8 +218,8 @@ export function takeaway(s: RecapStats): string {
   }
   if (s.focus === 0) {
     return s.bestStreak > 0
-      ? `Best near-miss streak: ${s.bestStreak} of ${FOCUS.needed}. Shave a second, different drone within ${FOCUS.window} seconds for FOCUS.`
-      : `Shave past two different drones within ${FOCUS.window} seconds to trigger FOCUS: the swarm slows to a crawl.`;
+      ? `Close passes: ${s.bestStreak} of ${FOCUS.needed}. Pass close to a second, different drone within ${FOCUS.window} s for FOCUS.`
+      : `Fly close past two different drones within ${FOCUS.window} s, without touching them: the swarm slows for ${FOCUS.duration} s.`;
   }
   if (s.bestBait < 5) return `Best charger dash: ${s.bestBait} kills. A longer line behind you pays more, if you sidestep in time.`;
   return `Best chain ${s.maxChain}. Every 5 kills inside 2 seconds pays a chain bonus.`;

@@ -29,7 +29,11 @@ import { DailyBook, bestDailyScore, counted, launchesLeft, recordsFor, resetIn, 
 import { Director, arrivalsSuppressed, labRng, planForDay, rhythmPhaseAt } from "../src/flightLab/director";
 import type { LabEvent, RhythmPhase } from "../src/flightLab/events";
 import { createFocus, focusDepth, focusOnGraze } from "../src/flightLab/focus";
+import { FOCUS_CUE, cuePenalty, focusCue, placeCue } from "../src/flightLab/focusCue";
+import { EX_LENGTH, FocusExample } from "../src/flightLab/focusExample";
 import { LabRun } from "../src/flightLab/labSim";
+import { LabView, type ViewFrame } from "../src/flightLab/labView";
+import { fieldLayout, fieldWorldSize } from "../src/playView";
 import {
   LabStore,
   RivalTracker,
@@ -251,6 +255,375 @@ check("FOCUS needs two distinct grazes inside 2.6 s and lasts 4 s", FOCUS.needed
   check("same drone never counts twice, dead or alive", inTime.phase === "idle" && inTime.streak.length === 1);
   focusOnGraze(inTime, d2, 10 + FOCUS.window - 0.05, ev);
   check("second distinct graze inside the window opens FOCUS", inTime.phase === "active" && inTime.activations === 1);
+}
+
+// ------------------------------------------------- FOCUS CUES (Lab 04c)
+/** A 2D context that records what is drawn (texts and every call, in order). */
+function recordingCtx(): { ctx: CanvasRenderingContext2D; texts: string[]; ops: string[] } {
+  const texts: string[] = [];
+  const ops: string[] = [];
+  const fmt = (v: unknown): string => (typeof v === "number" ? v.toFixed(3) : typeof v === "string" ? v : typeof v);
+  const target: Record<string, unknown> = {
+    measureText: (t: string) => ({ width: String(t).length * 8 }),
+    createRadialGradient: () => ({ addColorStop() {} }),
+    createLinearGradient: () => ({ addColorStop() {} }),
+    fillText: (t: string, x: number, y: number) => {
+      texts.push(String(t));
+      ops.push(`fillText ${t} ${fmt(x)} ${fmt(y)}`);
+    },
+  };
+  const ctx = new Proxy(target, {
+    get(t, p) {
+      if (p in t) return t[p as string];
+      return (...a: unknown[]) => {
+        ops.push(`${String(p)} ${a.map(fmt).join(" ")}`);
+      };
+    },
+    set(t, p, v) {
+      t[p as string] = v;
+      ops.push(`set ${String(p)} ${fmt(v)}`);
+      return true;
+    },
+  });
+  return { ctx: ctx as unknown as CanvasRenderingContext2D, texts, ops };
+}
+
+function frameOf(lab: LabRun, cssW: number, cssH: number, uiTime = 1, alpha = 1): ViewFrame {
+  return { cssW, cssH, dpr: 1, viewW: lab.world.viewW, viewH: lab.world.viewH, uiTime, alpha, reduced: false, safeTop: 0, simTime: lab.world.time };
+}
+
+/** Draw one frame of a flight with a LabView and return what was drawn. */
+function drawn(view: LabView, lab: LabRun, cssW: number, cssH: number, opts: { uiTime?: number; alive?: boolean; focus?: boolean } = {}): { texts: string[]; ops: string[] } {
+  const r = recordingCtx();
+  const f = frameOf(lab, cssW, cssH, opts.uiTime ?? 1);
+  const alive = opts.alive ?? lab.world.phase === "playing";
+  const focus = opts.focus === false ? null : lab.focus;
+  view.drawWorld(r.ctx, f, lab.chargers, focus, lab.world.ship, alive, lab.world.drones, null);
+  view.drawScreen(r.ctx, {} as HTMLCanvasElement, f, focus, null, null);
+  return { texts: r.texts, ops: r.ops };
+}
+
+/** The 04 setup: three parked drones on the ship's line, flown past left to right. */
+function passLab(): { lab: LabRun; drones: Drone[] } {
+  const lab = sandbox();
+  lab.world.ship.x = -6;
+  const drones = [-3, 0, 3].map((x) => parked(lab, x, CONTACT + 0.3));
+  return { lab, drones };
+}
+
+check("cue tuning: FOCUS 2/2 holds under half a second, marks under a second, label clears the Ram ring", FOCUS_CUE.triggerHold > 0 && FOCUS_CUE.triggerHold < 0.5 && FOCUS_CUE.markTime < 1 && FOCUS_CUE.gapWorld > RAM.ringRadius);
+{
+  // cues from real grazes, through the whole cycle
+  const { lab, drones } = passLab();
+  const w = lab.world;
+  const seen: { t: number; kind: string; text: string; k: number }[] = [];
+  const ev: LabEvent[] = [];
+  const evAt: { t: number; e: LabEvent }[] = [];
+  for (let i = 0; i < Math.round((1.4 + FOCUS.duration + FOCUS.cooldown + 0.3) / FIXED_DT); i++) {
+    const before = ev.length;
+    run(lab, FIXED_DT, i < Math.round(1.4 / FIXED_DT) ? move(1, 0) : STILL, ev);
+    for (let j = before; j < ev.length; j++) evAt.push({ t: w.time, e: ev[j] });
+    const c = focusCue(lab.focus, w.time);
+    if (c) seen.push({ t: w.time, ...c });
+  }
+  const streaks = evAt.filter((x) => x.e.type === "streak");
+  const s1 = streaks[0];
+  const s2 = streaks[1];
+  const on = evAt.find((x) => x.e.type === "focusOn");
+  const off = evAt.find((x) => x.e.type === "focusOff");
+  check(
+    "each counted close pass names its own drone (the blue mark follows it)",
+    streaks.length === 2 && s1.e.type === "streak" && s1.e.drone === drones[0] && s2.e.type === "streak" && s2.e.drone === drones[1],
+  );
+  const first = seen[0];
+  check("first real graze: FOCUS 1/2 on the same step, bar full", !!first && first.kind === "streak" && first.text === "FOCUS 1/2" && first.t === s1.t && first.k > 0.99, first ? `${first.text} k=${first.k.toFixed(3)} at ${first.t.toFixed(3)}` : "none");
+  const later = seen.find((c) => c.kind === "streak" && c.t >= s1.t + 0.2 - 1e-9);
+  check("the 1/2 bar drains with the real 2.6 s window", !!later && Math.abs(later.k - (1 - (later.t - s1.t) / FOCUS.window)) < 0.01, later ? later.k.toFixed(3) : "none");
+  const trig = seen.find((c) => c.kind === "trigger");
+  check("second distinct graze: FOCUS 2/2 on the step FOCUS opens", !!trig && !!on && trig.t === on.t && trig.text === "FOCUS 2/2" && s2.t === on.t);
+  const slow = seen.filter((c) => c.kind === "slow");
+  const firstSlow = slow[0];
+  check(
+    "then SLOW MOTION with the real seconds left, after the short 2/2 hold",
+    !!firstSlow && !!on && Math.abs(firstSlow.t - on.t - FOCUS_CUE.triggerHold) <= FIXED_DT * 1.5 && /^SLOW MOTION \d\.\d$/.test(firstSlow.text),
+    firstSlow ? `${firstSlow.text} at +${(firstSlow.t - (on?.t ?? 0)).toFixed(3)}` : "none",
+  );
+  const secs = slow.map((c) => Number(c.text.split(" ").pop()));
+  check("the seconds and the bar only count down", secs.every((v, i) => i === 0 || v <= secs[i - 1]) && slow.every((c, i) => i === 0 || c.k <= slow[i - 1].k));
+  const lastSlow = slow[slow.length - 1];
+  check(
+    "the label ends with FOCUS itself (4 s), nothing in the cooldown or after",
+    !!off && !!lastSlow && lastSlow.t < off.t && off.t - lastSlow.t <= FIXED_DT * 1.5 && !seen.some((c) => c.t >= off.t),
+    `${lastSlow?.text} then off at +${((off?.t ?? 0) - (on?.t ?? 0)).toFixed(3)}`,
+  );
+  check("no cue during the cooldown, idle again after it", lab.focus.phase === "idle" && focusCue(lab.focus, w.time) === null);
+}
+{
+  // expiry: one pass and no second inside the window
+  const lab = sandbox();
+  const w = lab.world;
+  w.ship.x = -6;
+  parked(lab, -3, CONTACT + 0.3);
+  let s1 = -1;
+  let goneAt = -1;
+  for (let i = 0; i < Math.round(4 / FIXED_DT); i++) {
+    const ev = run(lab, FIXED_DT, i < Math.round(0.8 / FIXED_DT) ? move(1, 0) : STILL);
+    if (s1 < 0 && ev.some((e) => e.type === "streak")) s1 = w.time;
+    if (s1 >= 0 && goneAt < 0 && focusCue(lab.focus, w.time) === null) goneAt = w.time;
+  }
+  check("FOCUS 1/2 goes away when its 2.6 s window runs out", s1 > 0 && Math.abs(goneAt - s1 - FOCUS.window) <= FIXED_DT * 1.5 && lab.focus.phase === "idle", `${(goneAt - s1).toFixed(3)} s`);
+}
+{
+  // duplicate: orbiting one drone never shows more than 1/2
+  const lab = sandbox();
+  parked(lab, 0, 0.75, 0);
+  lab.world.ship.x = -2;
+  let dir = 1;
+  const texts = new Set<string>();
+  for (let i = 0; i < Math.round(8 / FIXED_DT); i++) {
+    run(lab, FIXED_DT, (l) => {
+      if (l.world.ship.x > 2) dir = -1;
+      if (l.world.ship.x < -2) dir = 1;
+      return move(dir, 0);
+    });
+    const c = focusCue(lab.focus, lab.world.time);
+    if (c) texts.add(c.text);
+  }
+  check("one drone passed again and again: only ever FOCUS 1/2", [...texts].join() === "FOCUS 1/2", [...texts].join());
+}
+{
+  // the view: label over the ship, still when paused, gone on death and exit
+  const { lab } = passLab();
+  const w = lab.world;
+  run(lab, 0.45, move(1, 0));
+  const view = new LabView();
+  const W = 535;
+  const H = 855;
+  const a = drawn(view, lab, W, H, { uiTime: 1 });
+  const box = view.lastCue?.box;
+  const lay = fieldLayout(W, H, w.viewW, w.viewH);
+  const shipY = H / 2 - w.ship.y * lay.scale;
+  check("in flight the label reads FOCUS 1/2, just above the ship, clear of it", a.texts.includes("FOCUS 1/2") && !!box && !box.below && box.y + box.h <= shipY - RAM.ringRadius * lay.scale, box ? `bottom ${(box.y + box.h).toFixed(1)} ship ${shipY.toFixed(1)}` : "none");
+  check("the old gold pips and top FOCUS chip are gone (no doubled cue)", !a.texts.some((t) => /^FOCUS \d\.\d$/.test(t)) && a.texts.filter((t) => t.startsWith("FOCUS")).length === 1);
+  const b = drawn(view, lab, W, H, { uiTime: 9 });
+  check("paused (no sim step), the cue is a still frame: identical draw at another wall time", a.ops.join("\n") === b.ops.join("\n"));
+  const d = drawn(view, lab, W, H, { alive: false });
+  check("on death the label is gone", !d.texts.some((t) => t.startsWith("FOCUS")) && view.lastCue === null);
+  view.markDrone(lab.world.drones[0]);
+  view.clear();
+  const e = drawn(view, lab, W, H, { focus: false });
+  check("on exit (home, recap) nothing of FOCUS stays", e.texts.length === 0 && view.markedDrones.length === 0 && view.lastCue === null);
+  // marks: brief, and only while the drone lives
+  const v2 = new LabView();
+  const dr = lab.world.drones[1];
+  v2.markDrone(dr);
+  v2.markDrone(dr);
+  v2.update(FOCUS_CUE.markTime * 0.5, w.ship, true);
+  const half = v2.markedDrones.length;
+  v2.update(FOCUS_CUE.markTime * 0.6, w.ship, true);
+  check("the blue mark on a passed drone is brief (one per drone)", half === 1 && v2.markedDrones.length === 0);
+  // second graze: 2/2, then SLOW MOTION, and the rim and cool rings show
+  run(lab, 0.5, move(1, 0));
+  const t2 = drawn(view, lab, W, H);
+  run(lab, FOCUS_CUE.triggerHold + 0.1, STILL);
+  const t3 = drawn(view, lab, W, H);
+  check("FOCUS 2/2, then SLOW MOTION over the ship", lab.focus.phase === "active" && t2.texts.includes("FOCUS 2/2") && t3.texts.some((t) => /^SLOW MOTION \d\.\d$/.test(t)), `${t2.texts.join("|")} / ${t3.texts.join("|")}`);
+  check("in FOCUS the screen gets the blue rim (steady strokes, no clock)", t3.ops.some((o) => o.startsWith("strokeRect 2.000 2.000")));
+  const rings = t3.ops.filter((o) => o.startsWith("arc ")).length;
+  check("every slowed hostile gets a cool ring", rings >= lab.world.drones.filter((x) => x.alive && !x.allied).length, `${rings} arcs`);
+  const home = drawn(view, lab, W, H, { focus: false });
+  check("the home demo gets no FOCUS words (no focus passed to the screen layer)", !home.texts.some((t) => /FOCUS|SLOW/.test(t)));
+}
+{
+  // placement: clamped, flipped near the top, moved off drones and red lines, no flicker
+  const B = { left: 6, top: 46, right: 529, bottom: 849 };
+  const top = placeCue(260, 70, 110, 32, 60, B, [], [], null);
+  check("near the top the label flips under the ship", top.below && top.y === 70 + 60);
+  const left = placeCue(8, 400, 110, 32, 60, B, [], [], null);
+  const right = placeCue(530, 400, 110, 32, 60, B, [], [], null);
+  check("clamped at the left and right edges", left.x === 6 && right.x === 529 - 110);
+  const free = placeCue(260, 400, 110, 32, 60, B, [], [], null);
+  check("open space: above the ship", !free.below && free.y + 32 === 400 - 60);
+  const drone = placeCue(260, 400, 110, 32, 60, B, [{ x: 260, y: 400 - 75, r: 12 }], [], null);
+  check("a drone where the label would go: it moves under the ship", drone.below);
+  const line = { x0: 0, y0: 330, x1: 535, y1: 330, hw: 14 };
+  const red = placeCue(260, 400, 110, 32, 60, B, [{ x: 240, y: 475, r: 12 }, { x: 280, y: 480, r: 12 }], [line], null);
+  check("a red charger line outweighs drones: the label never sits on it", red.below && cuePenalty(red.x, red.y, red.w, red.h, [], [line]) === 0);
+  const keep = placeCue(260, 400, 110, 32, 60, B, [], [], true);
+  const hold = placeCue(260, 400, 110, 32, 60, B, [{ x: 260, y: 480, r: 12 }], [], true, false);
+  check("no flicker: keeps its side on a tie and during the hold", keep.below && hold.below);
+}
+{
+  // FOCUS really slows hostile motion in a real Daily flight: measured displacement.
+  // Two flights, same date and the same keys (Sam's 535x855 repro: up from 2.0 to
+  // 2.58 s), flown one after the other (the engine's seeded streams are global);
+  // the control flight is kept out of FOCUS. Both are identical until the second
+  // real graze opens FOCUS; then the same drones are measured over 0.5 s.
+  const v = fieldWorldSize(535, 855);
+  const plan = (t: number): InputState => moveInput(0, t >= 2 && t < 2.58 ? 1 : 0, DIRECT_CRUISE.med);
+  type Snap = { drones: { x: number; y: number; alive: boolean; allied: boolean }[]; ship: { x: number; y: number }; phase: string };
+  const snap = (l: LabRun): Snap => ({
+    drones: l.world.drones.map((d) => ({ x: d.x, y: d.y, alive: d.alive, allied: d.allied === true })),
+    ship: { x: l.world.ship.x, y: l.world.ship.y },
+    phase: l.world.phase,
+  });
+  const fly = (control: boolean, marks: number[]): { onAt: number; snaps: Snap[]; activations: number } => {
+    const l = new LabRun({ viewW: v.w, viewH: v.h, date: DATE, records: emptyDay() });
+    if (control) {
+      l.focus.phase = "cooldown"; // never reaches idle: the control flight never gets FOCUS
+      l.focus.elapsed = -1e9;
+    }
+    let onAt = -1;
+    const snaps: Snap[] = [];
+    let next = 0;
+    while (l.world.time < 9 && l.world.phase !== "dead") {
+      l.step(plan(l.world.time));
+      if (onAt < 0 && l.events.some((e) => e.type === "focusOn")) onAt = l.world.time;
+      l.events.length = 0;
+      l.world.events.length = 0;
+      if (next < marks.length && l.world.time >= marks[next] - 1e-9) {
+        snaps.push(snap(l));
+        next++;
+      }
+      if (marks.length === 0 && onAt > 0) break;
+      if (marks.length > 0 && next >= marks.length) break;
+    }
+    return { onAt, snaps, activations: l.focus.activations };
+  };
+  const onAt = fly(false, []).onAt;
+  const t0 = onAt + 0.2;
+  const marks = [onAt - 1e-6, t0, t0 + 0.5];
+  const real = fly(false, marks);
+  const ctrl = fly(true, marks);
+  const [ra, r0, r1] = real.snaps;
+  const [ca, c0, c1] = ctrl.snaps;
+  const sameAtOnset = !!ra && !!ca && JSON.stringify(ra) === JSON.stringify(ca);
+  let dReal = 0;
+  let dCtrl = 0;
+  let n = 0;
+  for (let i = 0; r0 && c0 && i < r0.drones.length; i++) {
+    const a = r0.drones[i];
+    const b = r1.drones[i];
+    const c = c0.drones[i];
+    const d = c1.drones[i];
+    if (!a || !b || !c || !d || !a.alive || !b.alive || !c.alive || !d.alive || a.allied) continue;
+    dReal += Math.hypot(b.x - a.x, b.y - a.y);
+    dCtrl += Math.hypot(d.x - c.x, d.y - c.y);
+    n++;
+  }
+  const ratio = dReal / Math.max(1e-9, dCtrl);
+  check("repro flight at 535x855: real grazes open FOCUS (no flag set on it)", onAt > 2.6 && onAt < 6 && real.activations === 1 && ctrl.activations === 0, `on at ${onAt.toFixed(2)} s`);
+  check("the control flight is the same flight until FOCUS opens", sameAtOnset);
+  check(
+    "measured: hostiles travel about 1/4 as far in FOCUS as the same drones without it",
+    n >= 5 && ratio > FOCUS.hostileScale - 0.05 && ratio < FOCUS.hostileScale + 0.05,
+    `${n} drones, ${dReal.toFixed(2)} vs ${dCtrl.toFixed(2)} units over 0.5 s, ratio ${ratio.toFixed(3)}`,
+  );
+  check(
+    "measured: the pilot flies exactly the same with or without FOCUS",
+    !!r1 && !!c1 && r1.ship.x === c1.ship.x && r1.ship.y === c1.ship.y && r1.phase === "playing" && c1.phase === "playing",
+  );
+}
+{
+  // a drone's prevX/prevY is never read by the sim (so 04c's drawing fix cannot move it)
+  const v = fieldWorldSize(535, 855);
+  const plan = (t: number): InputState => moveInput(0, t >= 2 && t < 2.58 ? 1 : 0, DIRECT_CRUISE.med);
+  const fly = (scramble: boolean): string => {
+    const l = new LabRun({ viewW: v.w, viewH: v.h, date: DATE, records: emptyDay() });
+    while (l.world.time < 12 && l.world.phase !== "dead") {
+      l.step(plan(l.world.time));
+      if (scramble) for (const d of l.world.drones) {
+        d.prevX = Number.NaN;
+        d.prevY = Number.NaN;
+      }
+      l.events.length = 0;
+      l.world.events.length = 0;
+    }
+    const s = l.recap();
+    return JSON.stringify([s.score, s.kills, s.grazes, s.focus, s.time, l.world.ship.x, l.world.ship.y, l.world.drones.map((d) => [d.x, d.y, d.alive])]);
+  };
+  const a = fly(false);
+  check("the sim never reads a drone's prevX/prevY (scrambled every step, same flight)", a === fly(true) && JSON.parse(a)[3] >= 1);
+}
+{
+  // drawn motion of a slowed drone only goes forward (04c: no step-back between steps)
+  const { lab } = passLab();
+  run(lab, 1.4, move(1, 0));
+  const mover = spawnDroneDirect(lab.world, 6, -3, 0.9, 1.2);
+  run(lab, 0.3, STILL);
+  // sample where it is drawn at several frame phases of each step (a 240 Hz screen)
+  const pts: { x: number; y: number }[] = [];
+  for (let i = 0; i < 40; i++) {
+    run(lab, FIXED_DT, STILL);
+    for (const alpha of [0, 0.25, 0.5, 0.75]) pts.push({ x: mover.prevX + (mover.x - mover.prevX) * alpha, y: mover.prevY + (mover.y - mover.prevY) * alpha });
+  }
+  const ax = pts[pts.length - 1].x - pts[0].x;
+  const ay = pts[pts.length - 1].y - pts[0].y;
+  const am = Math.hypot(ax, ay) || 1;
+  let back = 0;
+  let fwd = 0;
+  for (let i = 1; i < pts.length; i++) {
+    const p = ((pts[i].x - pts[i - 1].x) * ax + (pts[i].y - pts[i - 1].y) * ay) / am;
+    if (p < -1e-9) back++;
+    else fwd++;
+  }
+  check("in FOCUS a slowed drone is drawn moving forward only, at any frame rate", lab.focus.phase === "active" && back === 0 && fwd > 100, `${back} steps back`);
+}
+{
+  // Help's "See FOCUS" example: the real state machine, two passes, before / during / after
+  const ex = new FocusExample();
+  ex.start();
+  const evs: { t: number; e: LabEvent }[] = [];
+  const pos: { t: number; ship: { x: number; y: number }; d: { x: number; y: number }[] }[] = [];
+  const draws: Record<string, string[]> = {};
+  while (ex.playing) {
+    const n = ex.log.length;
+    ex.update(1 / 60);
+    for (let i = n; i < ex.log.length; i++) evs.push({ t: ex.t, e: ex.log[i] });
+    pos.push({ t: ex.t, ship: ex.shipPos, d: ex.dronePositions() });
+    const at = Math.round(ex.t * 10) / 10;
+    if ([0.5, 1.2, 2.0, 4.0, 7.5].some((x) => Math.abs(x - at) < 1e-9) && !draws[at]) {
+      const r = recordingCtx();
+      ex.draw(r.ctx, 340, 128, false);
+      draws[at] = r.texts;
+    }
+  }
+  const streaks = evs.filter((x) => x.e.type === "streak");
+  const on = evs.find((x) => x.e.type === "focusOn");
+  const off = evs.find((x) => x.e.type === "focusOff");
+  check(
+    "example: two passes on two different drones inside the window open FOCUS",
+    streaks.length === 2 && streaks[0].e.type === "streak" && streaks[1].e.type === "streak" && streaks[0].e.drone !== streaks[1].e.drone && !!on && on.t - streaks[0].t < FOCUS.window,
+    streaks.map((s) => s.t.toFixed(2)).join(","),
+  );
+  check("example: FOCUS lasts its real 4 s", !!on && !!off && Math.abs(off.t - on.t - FOCUS.duration) <= 1.5 / 60, on && off ? (off.t - on.t).toFixed(3) : "none");
+  const speedAt = (t0: number, t1: number): { drone: number; ship: number } => {
+    const a = pos.find((p) => p.t >= t0)!;
+    const b = pos.find((p) => p.t >= t1)!;
+    const dt = b.t - a.t;
+    let s = 0;
+    for (let i = 2; i < a.d.length; i++) s += Math.abs(b.d[i].x - a.d[i].x) > 5 ? Number.NaN : Math.hypot(b.d[i].x - a.d[i].x, b.d[i].y - a.d[i].y);
+    return { drone: s / (a.d.length - 2) / dt, ship: Math.hypot(b.ship.x - a.ship.x, b.ship.y - a.ship.y) / dt };
+  };
+  const before = speedAt(0.1, 0.6);
+  const during = speedAt((on?.t ?? 0) + 0.5, (on?.t ?? 0) + 1.0);
+  const after = speedAt((off?.t ?? 0) + 0.8, (off?.t ?? 0) + 1.3);
+  check(
+    "example, measured: drones crawl at 1/4 in FOCUS and get their speed back after",
+    Math.abs(during.drone / before.drone - FOCUS.hostileScale) < 0.02 && Math.abs(after.drone / before.drone - 1) < 0.02,
+    `${before.drone.toFixed(2)} / ${during.drone.toFixed(2)} / ${after.drone.toFixed(2)} u/s`,
+  );
+  check("example, measured: the ship keeps full speed throughout", Math.abs(during.ship - before.ship) < 0.05 && Math.abs(after.ship - before.ship) < 0.05, `${before.ship.toFixed(2)} / ${during.ship.toFixed(2)} / ${after.ship.toFixed(2)}`);
+  check(
+    "example draws the same cues and says it is an example",
+    draws[0.5]?.includes("EXAMPLE · BEFORE") && draws[1.2]?.includes("FOCUS 1/2") && draws[2.0]?.some((t) => /^SLOW MOTION|^FOCUS 2\/2/.test(t)) && draws[4.0]?.includes("EXAMPLE · FOCUS") && draws[7.5]?.includes("EXAMPLE · AFTER") === true,
+    JSON.stringify(draws),
+  );
+  check("example ends by itself and stops", !ex.playing && ex.t >= EX_LENGTH - 1e-9 && ex.t < EX_LENGTH + 0.05);
+  const again = new FocusExample();
+  again.start();
+  while (again.playing) again.update(1 / 30);
+  check("example is the same every time (no randomness)", JSON.stringify(again.dronePositions()) === JSON.stringify(ex.dronePositions()) && again.focus.activations === 1);
 }
 
 // ---------------------------------------------------------------- CHARGER
@@ -1605,7 +1978,7 @@ function playthrough(vw: number, vh: number, dates: string[], seconds = 90) {
   check("no em dash in Flight Lab sources", bad.length === 0, bad.join(","));
   const html = fs.readFileSync(path.join(dir, "lab.html"), "utf8");
   check("Help and the title carry the Flight Lab 04 cue", /<span>FLIGHT LAB 04<\/span>/.test(html) && /<title>[^<]*Flight Lab 04/.test(html));
-  check("Help teaches two shaves for FOCUS, the charger and Ram", /Two close shaves/.test(html) && /CHARGER/.test(html) && /RAM<\/b>/.test(html));
+  check("Help teaches FOCUS in plain words (two different drones, 2.6 s, 4 s), the charger and Ram", /close past two different drones within 2\.6 s, without touching them\. The swarm slows for 4 s\. Your ship stays fast\./.test(html) && /CHARGER/.test(html) && /RAM<\/b>/.test(html));
   check("the page says LOCAL and OFFLINE, and not ranked", /LOCAL DAILY · OFFLINE/.test(html) && /Not Orion's ranked Daily Patrol/.test(html));
   // the first view: logo, one date line, three slots, one gold action, Sound and Help (nothing else)
   const start = html.slice(html.indexOf('<section id="start"'), html.indexOf("</section>", html.indexOf('<section id="start"')));

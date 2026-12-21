@@ -115,11 +115,14 @@ export class LabRun {
     // FOCUS: pull every hostile back along last step's raw motion so this
     // step nets k times its normal travel. Done BEFORE the engine tick so
     // contact checks run on exactly the positions that get drawn.
+    // `drawnFrom` keeps where each pulled drone was last drawn (see below).
+    const drawnFrom: { d: Drone; x: number; y: number }[] = [];
     if (k < 1) {
       for (const d of w.drones) {
         if (!d.alive || d.allied || d.assembly) continue;
         const m = this.lastMove.get(d);
         if (!m) continue;
+        drawnFrom.push({ d, x: d.x, y: d.y });
         d.x -= (1 - k) * m.dx;
         d.y -= (1 - k) * m.dy;
       }
@@ -131,6 +134,7 @@ export class LabRun {
         for (const d of a.members) {
           const mm = this.lastMove.get(d);
           if (!mm || !d.alive) continue;
+          drawnFrom.push({ d, x: d.x, y: d.y });
           d.x -= (1 - k) * mm.dx;
           d.y -= (1 - k) * mm.dy;
         }
@@ -187,6 +191,18 @@ export class LabRun {
     this.maxChain = Math.max(this.maxChain, w.chainCount);
     this.rival.step(now, w.score, w.phase === "playing", this.events);
     this.detectBurst(killsNow, combo);
+
+    // Presentation only (Flight Lab 04c), after every sim read of this step:
+    // the engine stamps prevX/prevY at the start of its drone update, AFTER
+    // the FOCUS pull-back, so the renderer interpolated each step from the
+    // pulled-back point and a slowed drone stepped forward and back between
+    // steps (seen at any frame rate not locked to the 60 Hz step). Draw from
+    // where it was last drawn instead. The raw move is already kept above,
+    // and the engine stamps prevX/prevY again at the next tick.
+    for (const p of drawnFrom) {
+      p.d.prevX = p.x;
+      p.d.prevY = p.y;
+    }
   }
 
   /** Seconds of Ram left (the engine's own Starshell timer; 0 when down). */

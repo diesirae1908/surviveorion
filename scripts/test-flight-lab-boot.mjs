@@ -35,7 +35,7 @@ const html = readFileSync(FILE, "utf8");
 const script = html.slice(html.lastIndexOf("<script>") + 8, html.lastIndexOf("</script>"));
 const markup = html.slice(html.indexOf("<body"), html.lastIndexOf("<script>"));
 const ids = [...markup.matchAll(/\sid="([^"]+)"/g)].map((m) => m[1]);
-const BUTTONS = /^(launch|pause-btn|resume|restart|home|forfeit|keep|confirm-forfeit|again|menu|snd|rm|help-btn|help-close)$/;
+const BUTTONS = /^(launch|pause-btn|resume|restart|home|forfeit|keep|confirm-forfeit|again|menu|snd|rm|help-btn|help-close|see-focus)$/;
 
 const DAILY_KEY = "orion.flightlab.v4.daily";
 const PREFS_KEY = "orion.flightlab.v4.prefs";
@@ -88,6 +88,8 @@ function makeEnv({ storage = "ok", store = new Map(), fullAfter = 0, width = 145
   let rafQueue = [];
   let drawCalls = 0;
   let sourcesStarted = 0;
+  /** Texts drawn on any canvas since the last take (null: not recording). */
+  let textLog = null;
 
   const RealDate = Date;
   const wallNow = () => Math.round(wallBase + now);
@@ -199,6 +201,13 @@ function makeEnv({ storage = "ok", store = new Map(), fullAfter = 0, width = 145
   const gradient = { addColorStop() {} };
   const ctxTarget = {
     canvas: null,
+    fillText: (t) => {
+      drawCalls++;
+      if (textLog) textLog.push(String(t));
+    },
+    strokeText: () => {
+      drawCalls++;
+    },
     measureText: (t) => ({ width: String(t).length * 7, actualBoundingBoxAscent: 10, actualBoundingBoxDescent: 3 }),
     createRadialGradient: () => gradient,
     createLinearGradient: () => gradient,
@@ -507,6 +516,16 @@ function makeEnv({ storage = "ok", store = new Map(), fullAfter = 0, width = 145
     get drawCalls() {
       return drawCalls;
     },
+    /** Start (or stop) keeping every text the page draws. */
+    recordTexts: (on) => {
+      textLog = on ? [] : null;
+    },
+    /** The texts drawn since the last take. */
+    takeTexts: () => {
+      const t = textLog ?? [];
+      if (textLog) textLog = [];
+      return t;
+    },
     get sourcesStarted() {
       return sourcesStarted;
     },
@@ -530,7 +549,7 @@ const tip = (env) => text(env, "home-tip");
 const DESK_TIP = "Drag or use arrows to dodge.";
 const TOUCH_TIP = "Drag anywhere to dodge.";
 const CHARGER_TIP = "Dodge when the red line turns solid.";
-const FOCUS_TIP = "Two close shaves trigger FOCUS.";
+const FOCUS_TIP = "Fly close past two drones to slow the swarm.";
 const RESET_TIP = /^Next daily in \d+h \d\dm\.$/;
 
 /** Keys held over time, per strategy (ms since takeoff). */
@@ -633,7 +652,7 @@ check("fresh day: three runs, the best counts", goal(A) === "Three runs. Your be
 check("fresh day on a desktop: a controls tip", tip(A) === DESK_TIP, tip(A));
 check("LOCAL and OFFLINE labels, not a ranked board", /LOCAL DAILY · OFFLINE/.test(markup) && /Not Orion's ranked Daily Patrol/.test(markup) && !/LEADERBOARD/i.test(markup));
 check("page title says Flight Lab 04", /Flight Lab 04/.test(html.slice(0, html.indexOf("</title>"))) && /FLIGHT LAB 04/.test(markup));
-check("Help teaches two shaves for FOCUS and the Ram", /id="help"[\s\S]*Two close shaves[\s\S]*RAM/.test(markup));
+check("Help teaches FOCUS in plain words and the Ram", /id="help"[\s\S]*close past two different drones within 2\.6 s[\s\S]*RAM/.test(markup));
 check("demo draws on the canvas", A.drawCalls > 500, `${A.drawCalls} draw calls`);
 check("no audio before a gesture", A.sourcesStarted === 0 && A.plays.length === 0);
 check("prefs come from the v4 key only (older lab prefs ignored)", A.el("snd").getAttribute("aria-pressed") === "true");
@@ -1017,6 +1036,135 @@ const flyingRun = (n) => ({ id: `k${n}`, n, status: "flying", launchedAt: n });
   K6.pump(800);
   check("done with forfeits and an unfinished run: no score today", goal(K6) === "No score today. Practice is unscored." && goalTone(K6) === "done" && RESET_TIP.test(tip(K6)) && text(K6, "launch") === "PRACTICE", `${goal(K6)} / ${tip(K6)}`);
   check("the course line never changes with the runs", [K2, K3, K4, K5, K6].every((k) => stages(k).join("|") === stages(A).join("|")));
+}
+
+
+// ----------------------------------------- FOCUS cues (Flight Lab 04c) ---
+// The label over the pilot from REAL grazes in the built page, on Sam's two
+// QA repros (Dec 21 daily): 535x855 up from 2.0 to 2.58 s, and 704x440 right
+// from 4.0 to 4.57 s. Times are flight seconds (60 frames a second from Launch).
+
+const GRAZE_TOAST = "Close pass! Now pass close to another drone.";
+const CUE = /^(FOCUS \d\/\d|SLOW MOTION \d\.\d)$/;
+const GRAZE_POP = /^\+\d+$/;
+const focusTimes = [];
+for (const [W, H, code, from, to] of [
+  [535, 855, "KeyW", 2.0, 2.58],
+  [704, 440, "KeyD", 4.0, 4.57],
+]) {
+  const F = makeEnv({ width: W, height: H });
+  F.pump(800);
+  F.recordTexts(true);
+  F.pump(20000);
+  const demoTexts = F.takeTexts();
+  check(`${W}x${H}: the home demo shows no FOCUS words`, !demoTexts.some((t) => /FOCUS|SLOW MOTION/.test(t)), `${demoTexts.length} texts`);
+  F.el("launch").click();
+  F.takeTexts();
+  const frames = [];
+  let keyState = 0;
+  let pausedTexts = null;
+  let resumedLater = null;
+  const FRAME = 1000 / 60;
+  for (let i = 1; i <= 60 * 14 && !visible(F.el("recap")); i++) {
+    const t = (i - 1) / 60;
+    if (keyState === 0 && t >= from - 1e-9) {
+      F.key("keydown", code);
+      keyState = 1;
+    } else if (keyState === 1 && t >= to - 1e-9) {
+      F.key("keyup", code);
+      keyState = 2;
+    }
+    F.pump(FRAME);
+    const texts = F.takeTexts();
+    const cue = texts.find((x) => CUE.test(x)) ?? null;
+    frames.push({ t: i / 60, cue, pops: texts.filter((x) => GRAZE_POP.test(x)), toast: F.el("toast").classList.contains("on") ? text(F, "toast") : "" });
+    // pause once, 1 s into SLOW MOTION: the label must be a still frame
+    const slowFor = frames.filter((f) => /^SLOW MOTION/.test(f.cue ?? "")).length;
+    if (W === 535 && pausedTexts === null && slowFor === 60) {
+      F.key("keydown", "Escape");
+      F.key("keyup", "Escape");
+      F.takeTexts();
+      pausedTexts = [];
+      for (let k = 0; k < 120; k++) {
+        F.pump(FRAME);
+        pausedTexts.push(F.takeTexts().filter((x) => CUE.test(x)).join("|"));
+      }
+      check("pause in SLOW MOTION: the card shows and the label holds still", visible(F.el("pause")) && new Set(pausedTexts).size === 1 && /^SLOW MOTION \d\.\d$/.test(pausedTexts[0]), `${new Set(pausedTexts).size} distinct: ${pausedTexts[0]}`);
+      F.pump(400);
+      F.el("resume").click();
+      resumedLater = pausedTexts[0];
+    }
+  }
+  const first1 = frames.find((f) => f.cue === "FOCUS 1/2");
+  const trig = frames.find((f) => f.cue === "FOCUS 2/2");
+  const slow = frames.filter((f) => /^SLOW MOTION/.test(f.cue ?? ""));
+  const lastSlow = slow[slow.length - 1];
+  focusTimes.push(`${W}x${H}: FOCUS 1/2 at ${first1?.t.toFixed(2)} s, FOCUS 2/2 at ${trig?.t.toFixed(2)} s, SLOW MOTION ${slow[0]?.t.toFixed(2)} to ${lastSlow?.t.toFixed(2)} s`);
+  check(`${W}x${H}: a real graze shows FOCUS 1/2 over the pilot`, !!first1 && first1.t > to && first1.t < to + 2, first1 ? `${first1.t.toFixed(2)} s` : "never");
+  check(`${W}x${H}: the second graze turns it into FOCUS 2/2, then SLOW MOTION`, !!trig && trig.t > first1.t && trig.t - first1.t < 2.6 && !!slow[0] && slow[0].t - trig.t < 0.6, trig ? `${trig.t.toFixed(2)} s` : "never");
+  const slowWall = lastSlow && slow[0] ? lastSlow.t - slow[0].t : 0;
+  check(`${W}x${H}: SLOW MOTION stays up for the real FOCUS (about 3.5 s after 2/2)`, slowWall > 3.3 && slowWall < 4.2, `${slowWall.toFixed(2)} s`);
+  const secs = slow.map((f) => Number(f.cue.split(" ").pop()));
+  check(`${W}x${H}: the seconds left only count down`, secs.every((v, i) => i === 0 || v <= secs[i - 1]), `${secs[0]} .. ${secs[secs.length - 1]}`);
+  const covered = frames.filter((f) => f.cue && f.pops.length > 0);
+  check(`${W}x${H}: no floating graze points while the FOCUS label shows`, covered.length === 0, covered.map((f) => `${f.t.toFixed(2)} ${f.pops.join(",")}`).slice(0, 4).join("; "));
+  check(`${W}x${H}: the first close pass gets one short line, gone once FOCUS opens`, !!first1 && first1.toast === GRAZE_TOAST && !!trig && trig.toast !== GRAZE_TOAST, `${first1?.toast} / ${trig?.toast}`);
+  if (W === 535) check("after Resume the label counts on from where it held", resumedLater !== null && slow.some((f) => f.cue !== resumedLater && Number(f.cue.split(" ").pop()) < Number(resumedLater.split(" ").pop())));
+  // fly on to the end: no FOCUS words on the recap or the home
+  let guard = 0;
+  while (!visible(F.el("recap")) && guard++ < 6000) F.pump(FRAME);
+  F.takeTexts();
+  F.pump(1500);
+  const after = F.takeTexts();
+  check(`${W}x${H}: after the crash no FOCUS label is drawn`, visible(F.el("recap")) && !after.some((x) => CUE.test(x)));
+}
+console.log(`  FOCUS timing for Sam: ${focusTimes.join(" | ")}`);
+
+// ------------------------------- Help: "See FOCUS" (Flight Lab 04c) ---
+
+{
+  const X = makeEnv({ store: new Map() });
+  X.pump(1500);
+  X.el("help-btn").click();
+  check("Help: See FOCUS is offered, the example canvas stays hidden until asked", visible(X.el("see-focus")) && !visible(X.el("focus-ex")) && text(X, "see-focus") === "SEE FOCUS");
+  const writesBefore = X.realStore.size;
+  const playsBefore = X.plays.length;
+  const startedBefore = X.sourcesStarted;
+  X.recordTexts(true);
+  X.el("see-focus").click();
+  check("See FOCUS shows the example and turns into Replay", visible(X.el("focus-ex")) && text(X, "see-focus") === "REPLAY FOCUS" && visible(X.el("help")));
+  const seen = new Set();
+  for (let i = 0; i < 60 * 10; i++) {
+    X.pump(1000 / 60);
+    for (const t of X.takeTexts()) seen.add(t);
+  }
+  const want = ["EXAMPLE · BEFORE", "FOCUS 1/2", "FOCUS 2/2", "EXAMPLE · FOCUS", "EXAMPLE · AFTER"];
+  check("the example plays the real cues: before, FOCUS 1/2, 2/2, SLOW MOTION, after", want.every((w) => seen.has(w)) && [...seen].some((t) => /^SLOW MOTION \d\.\d$/.test(t)), want.filter((w) => !seen.has(w)).join(",") || "all");
+  check("the example uses no run, writes nothing and plays no sound", !daily(X) && X.realStore.size === writesBefore && X.plays.length === playsBefore && X.sourcesStarted === startedBefore && text(X, "launch") === "LAUNCH · 1/3");
+  // keys on the Replay button replay it; they never launch through Help
+  X.el("see-focus").focus();
+  X.press("Enter");
+  X.press("Space");
+  X.pump(500);
+  check("Enter or Space on Replay replays it and launches nothing", visible(X.el("help")) && visible(X.el("start")) && !daily(X) && !visible(X.el("hud")));
+  X.key("keydown", "Escape");
+  X.key("keyup", "Escape");
+  X.takeTexts();
+  X.pump(1000);
+  const closed = X.takeTexts();
+  check("Esc closes Help, the example stops and resets", !visible(X.el("help")) && !visible(X.el("focus-ex")) && text(X, "see-focus") === "SEE FOCUS" && !closed.some((t) => /^EXAMPLE/.test(t)) && X.doc.activeElement === X.el("launch"));
+  X.recordTexts(false);
+  // three-run integrity after the example: three scored runs, then practice
+  for (let n = 1; n <= 3; n++) {
+    X.pump(600);
+    if (n === 1) X.el("launch").click();
+    else X.el("again").click();
+    X.pump(300);
+    flyToRecap(X, "idle");
+  }
+  const xa = attemptsOf(X, "2026-12-21");
+  check("after the example: exactly three scored runs, all filed, then practice", xa.length === 3 && xa.every((a) => a.status === "done") && text(X, "again") === "PRACTICE", `${xa.length} ${xa.map((a) => a.status).join(",")} ${text(X, "again")}`);
+  check("nothing trapped in the example flow", X.trapped.length === 0);
 }
 
 // ------------------------------------- I, J: refused or failing playback ---

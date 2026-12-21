@@ -1,7 +1,12 @@
+import type { Drone } from "../types";
+
 /** Lab-side one-step events, drained by the presentation layer (never by the engine). */
 export type LabEvent =
-  /** A counted near miss: `n` distinct drones inside the window (1..needed). */
-  | { type: "streak"; n: number; x: number; y: number }
+  /**
+   * A counted near miss: `n` distinct drones inside the window (1..needed).
+   * `drone` is the one just passed (presentation marks it; never read by the sim).
+   */
+  | { type: "streak"; n: number; x: number; y: number; drone?: Drone }
   | { type: "focusOn"; x: number; y: number }
   | { type: "focusOff" }
   | { type: "focusReady" }

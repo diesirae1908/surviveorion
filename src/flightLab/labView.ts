@@ -4,7 +4,8 @@ import { fieldLayout } from "../playView";
 import type { Drone, Ship } from "../types";
 import { segDist2, type Charger } from "./charger";
 import type { FocusState } from "./focus";
-import { focusDepth, focusLeft, streakCount, streakLeft } from "./focus";
+import { focusDepth, focusLeft } from "./focus";
+import { CUE_STYLE, FOCUS_CUE, type CueCircle, type CueSegment, type FocusCue, cueSize, drawFocusLabel, focusCue, placeCue } from "./focusCue";
 import { CHARGER, FOCUS, RAM } from "./tuning";
 
 /**
@@ -13,11 +14,15 @@ import { CHARGER, FOCUS, RAM } from "./tuning";
  * bounded shockwave distortion, and the rivalry chips under the timer.
  * Presentation only: nothing here reads or writes the sim beyond drawing.
  *
- * FOCUS reads without sound: two pips over the hull with a draining window
- * arc, a blue shockwave ring from the pilot at onset, a blue edge vignette
- * and a timer ring while it lasts, a FOCUS chip with a draining bar under
- * the clock, and a contracting ring at release. None of it covers the ship,
- * a charger line or the drones near the pilot (strokes and edges only).
+ * FOCUS reads without sound (Flight Lab 04c): one screen-upright label just
+ * over the pilot, timed by the real state (FOCUS 1/2 with the window
+ * draining, FOCUS 2/2, then SLOW MOTION with the real seconds left), a short
+ * blue mark on each drone the pilot passed, the blue shockwave at onset, a
+ * steady blue rim, a cool ring and short wake on every slowed hostile while
+ * it lasts, the pilot's gold wake, and a contracting ring at release. The
+ * label clamps to the screen, flips under the pilot near the top and moves
+ * off nearby drones and red charger lines. Nothing pulses on a clock, so a
+ * paused flight shows a still frame.
  */
 export interface ViewFrame {
   cssW: number;
@@ -88,6 +93,14 @@ export class LabView {
   private drones: readonly Drone[] = [];
   /** A ram just landed: the timer ring flares (seconds left of the flare). */
   private ramFlare = 0;
+  /** Drones the pilot just passed close to (FOCUS 1/2, 2/2): a short blue mark each. */
+  private marks: { drone: Drone; t: number }[] = [];
+  /** This frame's charger list, ship and whether it flies (label placement). */
+  private chargers: readonly Charger[] = [];
+  private ship: Ship | null = null;
+  /** Side of the FOCUS label last frame (null: no label), and a hold after a flip. */
+  private cueBelow: boolean | null = null;
+  private cueHold = 0;
 
   clear(): void {
     this.ripples.length = 0;
@@ -96,6 +109,21 @@ export class LabView {
     this.wakeHeat = 0;
     this.chip = null;
     this.ramFlare = 0;
+    this.marks.length = 0;
+    this.cueBelow = null;
+    this.cueHold = 0;
+  }
+
+  /** The drone a counted close pass went by: a blue accent for FOCUS_CUE.markTime. */
+  markDrone(d: Drone): void {
+    this.marks = this.marks.filter((m) => m.drone !== d);
+    this.marks.push({ drone: d, t: 0 });
+    if (this.marks.length > 4) this.marks.shift();
+  }
+
+  /** Drones still marked (tests and the Help example read this). */
+  get markedDrones(): Drone[] {
+    return this.marks.map((m) => m.drone);
   }
 
   /** A ram hit: the ring flares and the field ripples at the contact point. */
@@ -147,12 +175,17 @@ export class LabView {
     this.chip = { text, color, left: 3.2 };
   }
 
-  update(dt: number, ship: Ship, alive: boolean): void {
+  update(dt: number, ship: Ship, alive: boolean, focusActive = false): void {
     for (const r of this.ripples) r.t += dt / r.life;
     this.ripples = this.ripples.filter((r) => r.t < 1);
     for (const w of this.waves) w.t += dt;
     this.waves = this.waves.filter((w) => w.t < w.life);
+    for (const m of this.marks) m.t += dt;
+    this.marks = this.marks.filter((m) => m.t < FOCUS_CUE.markTime && m.drone.alive);
+    this.cueHold = Math.max(0, this.cueHold - dt);
     this.wakeHeat = Math.max(0, this.wakeHeat - dt);
+    // in FOCUS the pilot keeps a gold wake: the fast one among slow hostiles
+    if (focusActive && alive) this.wakeHeat = Math.max(this.wakeHeat, 0.12);
     this.ramFlare = Math.max(0, this.ramFlare - dt);
     if (alive && this.wakeHeat > 0) this.wake.push({ x: ship.x, y: ship.y, t: 0 });
     for (const p of this.wake) p.t += dt;
@@ -175,6 +208,8 @@ export class LabView {
     ram: RamView | null = null,
   ): void {
     this.drones = drones;
+    this.chargers = chargers;
+    this.ship = shipAlive ? ship : null;
     const lay = fieldLayout(f.cssW, f.cssH, f.viewW, f.viewH);
     const s = lay.scale * f.dpr;
     ctx.save();
@@ -186,6 +221,8 @@ export class LabView {
     for (const c of chargers) this.drawTelegraph(ctx, c, f, ship, shipAlive);
     this.drawWake(ctx);
     for (const c of chargers) this.drawCharger(ctx, c, f);
+    if (focus && shipAlive && focus.phase === "active") this.drawSlowed(ctx, f, chargers, focusDepth(focus));
+    if (shipAlive) this.drawMarks(ctx, f);
     if (focus && shipAlive) this.drawFocusShip(ctx, focus, ship, f);
     if (ram && shipAlive && ram.left > 0) this.drawRamRing(ctx, ram, ship, f);
     ctx.restore();
@@ -527,47 +564,100 @@ export class LabView {
     ctx.restore();
   }
 
+  /**
+   * Every slowed hostile while FOCUS runs: a thin cool ring and a short cool
+   * wake behind its real motion (strokes only, the red bodies and lines stay
+   * readable). Scaled by the real depth, so it eases in and out with the slow.
+   */
+  private drawSlowed(ctx: CanvasRenderingContext2D, f: ViewFrame, chargers: readonly Charger[], k: number): void {
+    if (k <= 0) return;
+    const c = CUE_STYLE.cyan;
+    ctx.save();
+    ctx.lineCap = "round";
+    for (const d of this.drones) {
+      if (!d.alive || d.allied) continue;
+      const x = d.prevX + (d.x - d.prevX) * f.alpha;
+      const y = d.prevY + (d.y - d.prevY) * f.alpha;
+      const mx = d.x - d.prevX;
+      const my = d.y - d.prevY;
+      const m = Math.hypot(mx, my);
+      const r = droneRadius(d);
+      if (m > 1e-5) {
+        ctx.strokeStyle = `rgba(${c}, ${(0.34 * k).toFixed(3)})`;
+        ctx.lineWidth = Math.max(0.05, r * 0.5);
+        ctx.beginPath();
+        ctx.moveTo(x - (mx / m) * r, y - (my / m) * r);
+        ctx.lineTo(x - (mx / m) * (r + 0.6), y - (my / m) * (r + 0.6));
+        ctx.stroke();
+      }
+      ctx.strokeStyle = `rgba(${c}, ${(0.62 * k).toFixed(3)})`;
+      ctx.lineWidth = 0.035;
+      ctx.beginPath();
+      ctx.arc(x, y, r + 0.12, 0, Math.PI * 2);
+      ctx.stroke();
+    }
+    for (const ch of chargers) {
+      if (ch.phase === "warn" || ch.phase === "burnout") continue;
+      const x = ch.prevX + (ch.x - ch.prevX) * f.alpha;
+      const y = ch.prevY + (ch.y - ch.prevY) * f.alpha;
+      ctx.strokeStyle = `rgba(${c}, ${(0.62 * k).toFixed(3)})`;
+      ctx.lineWidth = 0.045;
+      ctx.beginPath();
+      ctx.arc(x, y, CHARGER.bodyRadius + 0.22, 0, Math.PI * 2);
+      ctx.stroke();
+    }
+    ctx.restore();
+  }
+
+  /** The drones a counted close pass went by: a bright blue ring that fades. */
+  private drawMarks(ctx: CanvasRenderingContext2D, f: ViewFrame): void {
+    if (this.marks.length === 0) return;
+    ctx.save();
+    for (const mk of this.marks) {
+      const d = mk.drone;
+      if (!d.alive) continue;
+      const fade = Math.max(0, 1 - mk.t / FOCUS_CUE.markTime);
+      const x = d.prevX + (d.x - d.prevX) * f.alpha;
+      const y = d.prevY + (d.y - d.prevY) * f.alpha;
+      const r = droneRadius(d) + 0.24;
+      ctx.strokeStyle = `rgba(10, 10, 18, ${(0.6 * fade).toFixed(3)})`;
+      ctx.lineWidth = 0.14;
+      ctx.beginPath();
+      ctx.arc(x, y, r, 0, Math.PI * 2);
+      ctx.stroke();
+      ctx.strokeStyle = `rgba(${CUE_STYLE.cyan}, ${fade.toFixed(3)})`;
+      ctx.lineWidth = 0.08;
+      ctx.beginPath();
+      ctx.arc(x, y, r, 0, Math.PI * 2);
+      ctx.stroke();
+    }
+    ctx.restore();
+  }
+
+  /**
+   * On the pilot: the FOCUS timer ring while it runs (drains clockwise). The
+   * streak itself is the label over the pilot (drawScreen); in the cooldown
+   * two dim pips say the next FOCUS is not ready yet.
+   */
   private drawFocusShip(ctx: CanvasRenderingContext2D, focus: FocusState, ship: Ship, f: ViewFrame): void {
-    const t = f.uiTime;
     const x = ship.prevX + (ship.x - ship.prevX) * f.alpha;
     const y = ship.prevY + (ship.y - ship.prevY) * f.alpha;
     ctx.save();
     ctx.translate(x, y);
     if (focus.phase === "active") {
-      // timer ring: drains clockwise as the slow runs out
       const left = focusLeft(focus) / FOCUS.duration;
-      ctx.strokeStyle = `rgba(${FOCUS_BLUE}, 0.85)`;
-      ctx.lineWidth = 0.06;
+      ctx.strokeStyle = `rgba(${CUE_STYLE.cyan}, 0.9)`;
+      ctx.lineWidth = 0.07;
       ctx.beginPath();
       ctx.arc(0, 0, 0.95, Math.PI / 2, Math.PI / 2 + Math.PI * 2 * left);
       ctx.stroke();
-      ctx.strokeStyle = "rgba(255, 215, 0, 0.35)";
-      ctx.lineWidth = 0.02;
-      ctx.beginPath();
-      ctx.arc(0, 0, 1.08 + (f.reduced ? 0 : 0.04 * Math.sin(t * 6)), 0, Math.PI * 2);
-      ctx.stroke();
-    } else {
-      // one pip per graze needed, above the hull; the first lit graze shows
-      // its window draining so the second shave reads as "now"
-      const n = focus.phase === "idle" ? streakCount(focus) : 0;
-      if (n > 0 || focus.phase === "cooldown") {
-        const gap = 0.32;
-        for (let i = 0; i < FOCUS.needed; i++) {
-          const px = (i - (FOCUS.needed - 1) / 2) * gap;
-          const on = i < n;
-          ctx.fillStyle = on ? PALETTE.gold : focus.phase === "cooldown" ? "rgba(170, 136, 68, 0.25)" : "rgba(170, 136, 68, 0.7)";
-          ctx.beginPath();
-          ctx.arc(px, 0.78, on ? 0.1 : 0.07, 0, Math.PI * 2);
-          ctx.fill();
-        }
-        if (n > 0) {
-          const k = streakLeft(focus, f.simTime) / FOCUS.window;
-          ctx.strokeStyle = "rgba(255, 215, 0, 0.75)";
-          ctx.lineWidth = 0.035;
-          ctx.beginPath();
-          ctx.arc(0, 0, 0.62, Math.PI / 2, Math.PI / 2 + Math.PI * 2 * k);
-          ctx.stroke();
-        }
+    } else if (focus.phase === "cooldown") {
+      const gap = 0.32;
+      ctx.fillStyle = "rgba(170, 136, 68, 0.25)";
+      for (let i = 0; i < FOCUS.needed; i++) {
+        ctx.beginPath();
+        ctx.arc((i - (FOCUS.needed - 1) / 2) * gap, 0.78, 0.07, 0, Math.PI * 2);
+        ctx.fill();
       }
     }
     ctx.restore();
@@ -584,19 +674,89 @@ export class LabView {
   ): void {
     ctx.save();
     ctx.setTransform(f.dpr, 0, 0, f.dpr, 0, 0);
-    if (focus && focus.phase === "active") {
-      // blue edges only: the centre (the pilot and what is near) stays clear
-      const k = focusDepth(focus);
-      const g = ctx.createRadialGradient(f.cssW / 2, f.cssH / 2, Math.min(f.cssW, f.cssH) * 0.38, f.cssW / 2, f.cssH / 2, Math.hypot(f.cssW, f.cssH) / 2);
-      g.addColorStop(0, "rgba(40, 90, 140, 0)");
-      g.addColorStop(1, `rgba(60, 150, 220, ${(0.3 * k).toFixed(3)})`);
-      ctx.fillStyle = g;
-      ctx.fillRect(0, 0, f.cssW, f.cssH);
-    }
+    const alive = this.ship !== null;
+    if (focus && alive && focus.phase === "active") this.drawRim(ctx, f, focusDepth(focus));
     for (const r of this.ripples) this.drawRipple(ctx, canvas, f, r);
-    this.drawChips(ctx, f, focus, marker, ram);
+    this.drawChips(ctx, f, marker, ram);
+    const cue = focus && alive ? focusCue(focus, f.simTime) : null;
+    if (cue) this.drawCue(ctx, f, cue, ram !== null && ram.left > 0);
+    else {
+      this.cueBelow = null;
+      this.lastCue = null;
+    }
     ctx.restore();
   }
+
+  /**
+   * FOCUS on the whole screen: a steady cool vignette and a bright blue rim
+   * (no pulse), scaled by the real depth so it arrives with the slow and
+   * fades out with its release. The centre, where the pilot flies, stays clear.
+   */
+  private drawRim(ctx: CanvasRenderingContext2D, f: ViewFrame, k: number): void {
+    if (k <= 0) return;
+    const c = CUE_STYLE.cyan;
+    const g = ctx.createRadialGradient(f.cssW / 2, f.cssH / 2, Math.min(f.cssW, f.cssH) * 0.36, f.cssW / 2, f.cssH / 2, Math.hypot(f.cssW, f.cssH) / 2);
+    g.addColorStop(0, "rgba(40, 90, 140, 0)");
+    g.addColorStop(1, `rgba(60, 150, 220, ${(0.42 * k).toFixed(3)})`);
+    ctx.fillStyle = g;
+    ctx.fillRect(0, 0, f.cssW, f.cssH);
+    ctx.strokeStyle = `rgba(${c}, ${(0.28 * k).toFixed(3)})`;
+    ctx.lineWidth = 14;
+    ctx.strokeRect(7, 7, f.cssW - 14, f.cssH - 14);
+    ctx.strokeStyle = `rgba(${c}, ${(0.85 * k).toFixed(3)})`;
+    ctx.lineWidth = 4;
+    ctx.strokeRect(2, 2, f.cssW - 4, f.cssH - 4);
+  }
+
+  /** The FOCUS label over (or under) the pilot, clear of nearby drones and red lines. */
+  private drawCue(ctx: CanvasRenderingContext2D, f: ViewFrame, cue: FocusCue, ramChip: boolean): void {
+    const ship = this.ship!;
+    const sx = ship.prevX + (ship.x - ship.prevX) * f.alpha;
+    const sy = ship.prevY + (ship.y - ship.prevY) * f.alpha;
+    const p = this.toCss(f, sx, sy);
+    const { w, h } = cueSize(ctx, cue);
+    const circles: CueCircle[] = [];
+    const segments: CueSegment[] = [];
+    const near = (x: number, y: number): boolean => Math.abs(x - p.x) < 260 && Math.abs(y - p.y) < 260;
+    for (const d of this.drones) {
+      if (!d.alive || d.allied) continue;
+      const q = this.toCss(f, d.prevX + (d.x - d.prevX) * f.alpha, d.prevY + (d.y - d.prevY) * f.alpha);
+      if (near(q.x, q.y)) circles.push({ x: q.x, y: q.y, r: droneRadius(d) * p.scale + 3 });
+    }
+    for (const c of this.chargers) {
+      if (c.phase === "warn") continue;
+      const q = this.toCss(f, c.x, c.y);
+      circles.push({ x: q.x, y: q.y, r: CHARGER.bodyRadius * 2.2 * p.scale });
+      if (c.phase === "windup" || c.phase === "locked" || c.phase === "dash") {
+        const locked = c.phase !== "windup";
+        const a = this.toCss(f, locked ? c.pathX0 : c.x, locked ? c.pathY0 : c.y);
+        const b = this.toCss(f, locked ? c.pathX1 : c.x + c.aimX * 40, locked ? c.pathY1 : c.y + c.aimY * 40);
+        segments.push({ x0: a.x, y0: a.y, x1: b.x, y1: b.y, hw: (CHARGER.hitRadius + SHIP.radius) * p.scale + 2 });
+      }
+    }
+    // the RAM chip under the clock
+    if (ramChip) circles.push({ x: f.cssW / 2, y: f.safeTop + 62, r: 46 });
+    const E = FOCUS_CUE.edge;
+    const box = placeCue(
+      p.x,
+      p.y,
+      w,
+      h,
+      FOCUS_CUE.gapWorld * p.scale,
+      { left: E, top: f.safeTop + FOCUS_CUE.topBand, right: f.cssW - E, bottom: f.cssH - E },
+      circles,
+      segments,
+      this.cueBelow,
+      this.cueHold <= 0,
+    );
+    if (this.cueBelow !== null && box.below !== this.cueBelow) this.cueHold = 0.35;
+    this.cueBelow = box.below;
+    this.lastCue = { text: cue.text, kind: cue.kind, box };
+    drawFocusLabel(ctx, box, cue);
+  }
+
+  /** The label drawn last frame (tests), null when none. */
+  lastCue: { text: string; kind: string; box: { x: number; y: number; w: number; h: number; below: boolean } } | null = null;
 
   private drawRipple(ctx: CanvasRenderingContext2D, canvas: HTMLCanvasElement, f: ViewFrame, r: Ripple): void {
     const e = 1 - (1 - r.t) * (1 - r.t);
@@ -624,13 +784,7 @@ export class LabView {
     ctx.restore();
   }
 
-  private drawChips(
-    ctx: CanvasRenderingContext2D,
-    f: ViewFrame,
-    focus: FocusState | null,
-    marker: ScoreMarker | null,
-    ram: RamView | null,
-  ): void {
+  private drawChips(ctx: CanvasRenderingContext2D, f: ViewFrame, marker: ScoreMarker | null, ram: RamView | null): void {
     const cx = f.cssW / 2;
     let y = f.safeTop + 50;
     ctx.textAlign = "center";
@@ -655,19 +809,6 @@ export class LabView {
       ctx.fillStyle = `rgb(${color})`;
       ctx.fillRect(cx - w / 2, y + 20, w * k, 3);
       y += 28;
-    }
-    if (focus && focus.phase === "active") {
-      // the word and a draining bar: readable with the sound off
-      const left = focusLeft(focus);
-      ctx.font = '700 15px "Rajdhani", system-ui, sans-serif';
-      ctx.fillStyle = `rgb(${FOCUS_BLUE})`;
-      ctx.fillText(`FOCUS ${left.toFixed(1)}`, cx, y);
-      const w = 72;
-      ctx.fillStyle = `rgba(${FOCUS_BLUE}, 0.25)`;
-      ctx.fillRect(cx - w / 2, y + 19, w, 2);
-      ctx.fillStyle = `rgb(${FOCUS_BLUE})`;
-      ctx.fillRect(cx - w / 2, y + 19, w * (left / FOCUS.duration), 2);
-      y += 26;
     }
     if (this.chip) {
       const a = Math.min(1, this.chip.left / 0.5);

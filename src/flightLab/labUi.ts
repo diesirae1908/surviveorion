@@ -95,6 +95,9 @@ export class LabUi {
   readonly helpBtn = $<HTMLButtonElement>("help-btn");
   readonly helpCloseBtn = $<HTMLButtonElement>("help-close");
   readonly help = $("help");
+  /** Help's "See FOCUS" example: its button and its small canvas. */
+  readonly seeFocusBtn = $<HTMLButtonElement>("see-focus");
+  readonly focusExCanvas = $<HTMLCanvasElement>("focus-ex");
   private pauseCard = $("pause-card");
   private confirmCard = $("confirm-card");
   private banner = $("banner");
@@ -182,9 +185,17 @@ export class LabUi {
     this.helpCloseBtn.focus({ preventScroll: true });
   }
 
+  /** The example canvas shown (played at least once) and the button's label. */
+  showExample(on: boolean): void {
+    this.focusExCanvas.hidden = !on;
+    this.seeFocusBtn.textContent = on ? "REPLAY FOCUS" : "SEE FOCUS";
+    this.seeFocusBtn.setAttribute("aria-label", on ? "Replay the FOCUS example. No run is used." : "See an example of FOCUS. No run is used.");
+  }
+
   /** Back to the home, focus on its one action. */
   hideHelp(): void {
     this.help.hidden = true;
+    this.showExample(false);
     if (!this.start.hidden) this.launchBtn.focus({ preventScroll: true });
   }
 
@@ -237,6 +248,7 @@ export class LabUi {
   hideAll(): void {
     this.start.hidden = true;
     this.help.hidden = true;
+    this.showExample(false);
     this.hud.hidden = true;
     this.pause.hidden = true;
     this.confirmCard.hidden = true;
@@ -291,6 +303,13 @@ export class LabUi {
   /** A toast is still on screen (lesser tips wait their turn). */
   get toastBusy(): boolean {
     return this.toastTimer > 0;
+  }
+
+  /** Take a toast down at once, only if it still shows `text`. */
+  hideToast(text: string): void {
+    if (this.toastTimer <= 0 || this.toastEl.textContent !== text) return;
+    this.toastTimer = 0;
+    this.toastEl.classList.remove("on");
   }
 
   toast(text: string, seconds = 5): void {

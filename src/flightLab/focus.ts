@@ -64,7 +64,7 @@ export function focusOnGraze(f: FocusState, drone: Drone, now: number, events: L
   f.streak.push({ drone, t: now });
   const n = f.streak.length;
   f.bestStreak = Math.max(f.bestStreak, n);
-  events.push({ type: "streak", n, x: drone.x, y: drone.y });
+  events.push({ type: "streak", n, x: drone.x, y: drone.y, drone });
   if (n >= FOCUS.needed) {
     f.phase = "active";
     f.elapsed = 0;

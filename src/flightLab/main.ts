@@ -35,6 +35,8 @@ import {
 import { Demo } from "./demo";
 import { type StagedKind, planForDay } from "./director";
 import type { LabEvent } from "./events";
+import { focusCue } from "./focusCue";
+import { FocusExample } from "./focusExample";
 import { LabSynth } from "./labAudio";
 import { LabInput } from "./labInput";
 import { LabMusic, type MediaLike } from "./labMusic";
@@ -42,7 +44,7 @@ import { LabRun } from "./labSim";
 import { type HomeGoal, type HomeView, LabUi, OPEN_SLOT, type RecapView, type SlotView } from "./labUi";
 import { LabView, type RamView, type ScoreMarker, type ViewFrame } from "./labView";
 import { type RecapStats, defaultLabStore, fmtPts, fmtTime, takeaway } from "./rivalry";
-import { CHARGER, DAILY, FOCUS, LAB_PREFS_KEY } from "./tuning";
+import { CHARGER, DAILY, LAB_PREFS_KEY } from "./tuning";
 
 type LabState = "menu" | "playing" | "paused" | "recap";
 
@@ -93,6 +95,8 @@ const input = new LabInput(canvas);
 const view = new LabView();
 const ui = new LabUi();
 const store = defaultLabStore();
+/** Help's FOCUS example (plays only when asked, never a run). */
+const example = new FocusExample();
 
 interface Prefs {
   sound: boolean;
@@ -134,8 +138,9 @@ let demoAccumulator = 0;
 let simHoldUntil = 0;
 let last = performance.now();
 let audioCtx: AudioContext | null = null;
-let focusExplained = false;
 let grazeExplained = false;
+/** The one short in-flight line about a close pass (first one of the page only). */
+const GRAZE_TOAST = "Close pass! Now pass close to another drone.";
 let safeTop = 0;
 
 function measureSafeTop(): void {
@@ -235,15 +240,28 @@ for (const type of ["pointerdown", "touchend", "keydown"]) document.addEventList
 
 // ------------------------------------------------------------- presenting ---
 
+/** A popups sink: the engine's graze "+N" goes nowhere while the FOCUS label shows. */
+const NO_POPUPS = { spawn: () => {} } as unknown as Popups;
+
+/**
+ * The FOCUS label is on screen for this flight (FOCUS 1/2, 2/2 or SLOW MOTION).
+ * While it is, the engine's floating graze points are not drawn (lab only):
+ * they sat on the pilot and on the label. The points are still paid.
+ */
+const focusCueShows = (r: LabRun | null): boolean =>
+  r !== null && r.world.phase === "playing" && focusCue(r.focus, r.world.time) !== null;
+
 /**
  * Engine events: the shipping presentation (feel, Overdrive fx, death moment)
  * plus the main game's particles and sounds for the events the lab can meet,
  * and bounded distortion rings on big blasts. `quiet` = the start-screen demo:
- * no sound, no hit stop.
+ * no sound, no hit stop. `quietGraze`: the FOCUS label shows, so a graze keeps
+ * its spark, sound and score but not its floating "+N".
  */
-function presentEngine(w: World, quiet: boolean): void {
+function presentEngine(w: World, quiet: boolean, quietGraze = false): void {
   if (w.events.length === 0) return;
   const ctx = fxContext(w, quiet);
+  const grazeCtx: FxContext = quietGraze ? { ...ctx, popups: NO_POPUPS } : ctx;
   const frameView = viewFrame(w, 1);
   if (quiet) {
     for (const e of w.events) {
@@ -257,7 +275,7 @@ function presentEngine(w: World, quiet: boolean): void {
   feel.primeFire(w.events);
   for (const e of w.events) {
     overdriveFx.onEvent(e, ctx);
-    feel.onEvent(e, ctx);
+    feel.onEvent(e, e.type === "graze" ? grazeCtx : ctx);
     deathFx.onEvent(e, ctx);
     switch (e.type) {
       case "droneKilled":
@@ -442,26 +460,24 @@ function presentLabEvent(e: LabEvent, r: LabRun, f: ViewFrame, say: boolean): vo
   const w = r.world;
   switch (e.type) {
     case "streak":
+      // the label over the pilot (FOCUS 1/2) comes from the real state; the
+      // drone just passed gets a short blue mark so the link is obvious
       view.grazeWake();
+      if (e.drone) view.markDrone(e.drone);
       if (say) {
         synth.graze(e.n);
-        if (!grazeExplained && e.n === 1 && e.n < FOCUS.needed && !ui.toastBusy) {
+        if (!grazeExplained && e.n === 1 && r.focus.phase === "idle" && !ui.toastBusy) {
           grazeExplained = true;
-          ui.toast("Close shave! One more, past a different drone, triggers FOCUS.", 3.5);
+          ui.toast(GRAZE_TOAST, 2.6);
         }
       }
       break;
     case "focusOn":
-      popups.spawn(w.ship.x, w.ship.y + 1.2, "FOCUS", "#8fd3ff", 0.62, 1.3);
+      // FOCUS 2/2 then SLOW MOTION over the pilot: no extra popup or toast
       particles.burst(w.ship.x, w.ship.y, ["#8fd3ff", "#cfeeff", PALETTE.white], 28, 7, 0.6, 0.12);
       view.focusWave(f, w.ship.x, w.ship.y);
-      if (say) {
-        synth.focusOn();
-        if (!focusExplained) {
-          focusExplained = true;
-          ui.toast("FOCUS: two close shaves slow the whole swarm. You keep full speed.", 4.5);
-        }
-      }
+      ui.hideToast(GRAZE_TOAST); // the first line has done its job: never two instructions at once
+      if (say) synth.focusOn();
       break;
     case "focusOff":
       if (w.phase !== "playing") break; // ran out during the death moment: nothing to release
@@ -609,7 +625,7 @@ function homeGoal(day: DailyDay): HomeGoal {
 function homeTip(left: number, touch: boolean, reset: string | null): string {
   if (left === 0) return reset ?? "";
   if (left === RUNS) return touch ? "Drag anywhere to dodge." : "Drag or use arrows to dodge.";
-  if (left === 1) return "Two close shaves trigger FOCUS.";
+  if (left === 1) return "Fly close past two drones to slow the swarm.";
   return "Dodge when the red line turns solid.";
 }
 
@@ -1043,20 +1059,47 @@ tap(ui.menuBtn, () => {
 function openHelp(): void {
   if (state !== "menu" || ui.helpOpen) return;
   renderHome();
+  example.reset();
   ui.showHelp();
 }
 
 function closeHelp(): void {
   if (!ui.helpOpen) return;
+  example.reset();
   ui.hideHelp();
   markScreen(); // the key or tap that closed Help never launches as well
 }
 tap(ui.helpBtn, openHelp);
 tap(ui.helpCloseBtn, closeHelp);
 
+/** Help's "See FOCUS": play (or replay) the example. Nothing else changes. */
+function playExample(): void {
+  if (state !== "menu" || !ui.helpOpen) return;
+  example.start();
+  ui.showExample(true);
+}
+tap(ui.seeFocusBtn, playExample);
+
+/** Draw the example canvas at its css size (device pixels for the backing store). */
+function drawExample(): void {
+  const c = ui.focusExCanvas;
+  const cssW = c.clientWidth || 320;
+  const cssH = c.clientHeight || Math.round((cssW * 4.5) / 12);
+  const dpr = Math.min(2, window.devicePixelRatio || 1);
+  const bw = Math.round(cssW * dpr);
+  const bh = Math.round(cssH * dpr);
+  if (c.width !== bw) c.width = bw;
+  if (c.height !== bh) c.height = bh;
+  const g = c.getContext("2d");
+  if (!g) return;
+  g.setTransform(dpr, 0, 0, dpr, 0, 0);
+  example.draw(g, cssW, cssH, reduced);
+}
+
 const buttons = new Set<HTMLElement>([
   ui.helpBtn,
   ui.helpCloseBtn,
+  ui.seeFocusBtn,
   ui.launchBtn,
   ui.pauseBtn,
   ui.resumeBtn,
@@ -1158,7 +1201,7 @@ function frame(now: number): void {
       accumulator += dt;
       while (accumulator >= FIXED_DT) {
         run.step(input.sample());
-        presentEngine(run.world, false);
+        presentEngine(run.world, false, focusCueShows(run));
         presentLab(run, false);
         accumulator -= FIXED_DT;
         if (uiTime < simHoldUntil) {
@@ -1184,7 +1227,7 @@ function frame(now: number): void {
     const w = active.world;
     const flying = state === "playing" || state === "paused";
     const alpha = state === "playing" ? accumulator / FIXED_DT : 1;
-    if (!frozen) view.update(dt, w.ship, w.phase === "playing");
+    if (!frozen) view.update(dt, w.ship, w.phase === "playing", state !== "recap" && active.focus.phase === "active");
     renderer.render(w, particles, popups, {
       alpha,
       uiTime,
@@ -1212,6 +1255,12 @@ function frame(now: number): void {
       ? { text: `${run!.rival.practice ? "DAILY BEST" : "TODAY'S BEST"} ${fmtPts(target.best)}`, k: target.k }
       : null;
     view.drawScreen(ctx2d, canvas, f, flying ? active.focus : null, marker, ram);
+  }
+
+  // Help's example: only while Help is open and once asked for
+  if (state === "menu" && ui.helpOpen && example.shown) {
+    example.update(dt);
+    drawExample();
   }
 
   clockTick();
