@@ -4,6 +4,24 @@ Newest first. Every substantive change gets a dated entry here (what changed,
 why, commit hash, follow-ups), committed together with the work. See
 `AGENTS.md` -> "Recording your work".
 
+## 2026-12-21 PT | Flight Lab: an unranked offline prototype of six mechanics on the real engine
+
+Local only, branch `sam/orion-flight-lab-dec21` on 869052c (Sam, `reports/orion-flight-lab-2026-12-21/builder.md`). Work commit fb994d9; this entry follows it. New files only: `src/flightLab/` (sim layer, presentation, page), `scripts/build-flight-lab.mjs`, `scripts/test-flight-lab.ts`, `scripts/test-flight-lab-boot.mjs`. No shipping file, entry HTML, build chain, flag, dependency, score rule or server path changed, and nothing in the app imports the lab.
+
+What it is: the real `createWorld`/`tick` engine (patrol-script mode so every retry gets the same drops, Overdrive on from bundled defaults) plus a lab layer:
+- FOCUS: three near misses on three different live drones within 2.6 s slow hostiles to 0.42 for 3.2 s (eased in and out). The ship keeps full control, a 3 s cooldown follows, and one drone cannot be farmed.
+- Red charger: warn, windup with tracking, then a locked line (the corridor is drawn) and a 25 u/s swept dash. The dash kills drones and armed mines on its line with normal kill and chain credit, given once. It kills the ship on a failed dodge, is absorbed by a shield, dies to a ram in invulnerable windows and passes through shield i-frames. It is taught at 5.4 s on every patrol, with a one-line hint until the pilot baits 3 kills in a dash.
+- Rhythm on sim time: power and targets at once, build 10-25 s, staged attack 25-35 (crossfire, the net or stampede by day), lull 35-40 with a relief drop, swarm tide 40-60, then 24 s cycles with ambushes from varied angles. Deterministic per patrol day.
+- Big kills: a bounded hit stop on bursts (38-85 ms, with a cooldown), distortion rings on blasts, escalating chain and combo sounds, and a synthesized score whose layers follow the phase, with a FOCUS low-pass and an Overdrive shimmer. Mute, reduced motion, pause and hidden tab are respected, and audio starts only after Launch.
+- Rivalry by patrol day under `orion.flightlab.v1`: 30 s split deltas against the last flight that reached that mark, a lead-in marker for the last and best times, and one new-best celebration when the best is really passed. A compact recap gives one takeaway, Fly Again and Menu. Abandoned flights are not recorded.
+- Start screen in brand tokens with a live demo (real engine, scripted pilot), one Launch, a controls hint for keys, mouse drag or touch drag, and sound and reduced-motion toggles.
+
+Build: `node scripts/build-flight-lab.mjs` writes one self-contained page to `/private/tmp/Orion-Flight-Lab-869052c.html` (about 1.3 MB, fonts inlined). Storage outside `orion.flightlab.` is refused with a memory fallback. Network APIs and file music are compiled out, and `src/native.ts` and `src/share.ts` are stubbed. The build refuses to write on any remote URL, network call, package input or non-lab storage use.
+
+Checks (Node 22.24.0, offline, UTC): `tsc --noEmit` clean (lab sources are under `src`), the test script strict-checked with the repo's compiler flags, `scripts/test-flight-lab.ts` 65/65, `scripts/test-flight-lab-boot.mjs` 38/38 (built page in a Node vm with a fake DOM, canvas and Web Audio), `sim-test` 219 passed, `test:no-em-dash` passed, `git diff --check` clean. Not run: `npm test`, any browser, device or app. There was no browser playtest, so layout fit at the listed sizes and feel are unverified.
+
+Known limits: the engine HUD shows BEST 0 before the first lab flight of the day. Full-world determinism is not claimed because the engine draws cosmetic and power randomness from Math.random; only the director beats and the engine formation script repeat. Autopilot results vary run to run for the same reason.
+
 ## 2026-12-21 PT | Release merge of the QA and Web branches: one score sender, one day model
 
 Local two-parent merge (Sam, `release-builder.md`, `release-save-decisions.md`, `release-scores.md`, `release-day.md`). Parent 1, QA: dec15a7299a4e12274866c5492959652c8e86a49. Parent 2, Web: d3cd443013ec53d2b7fc5ceaa58644b865e8ea37. Both histories are kept below as they stood: QA's entries since the branches split at 64669bc, then Web's, then the shared history. Find this commit with `git log -1 --format=%h --grep="Release merge of the QA and Web"`.
