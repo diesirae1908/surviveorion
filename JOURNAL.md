@@ -4,6 +4,10 @@ Newest first. Every substantive change gets a dated entry here (what changed,
 why, commit hash, follow-ups), committed together with the work. See
 `AGENTS.md` -> "Recording your work".
 
+## 2026-12-21 PT | Flight Lab: no charger credit after the pilot dies
+
+Local only on `sam/orion-flight-lab-dec21` (Sam, `reports/orion-flight-lab-2026-12-21/charger-credit.md`). Sam saw a recap with 0 kills and 9 charger kills: `registerKill` refuses non-playing phases, but charger dashes kept sweeping through the death animation and counted bait kills, dashes, combos, the teaching hint and a hit stop. Fix in `src/flightLab/charger.ts`: each charger reads the phase itself (so the next charger in a step where an earlier one killed the pilot is covered), and after death a dash still flies on screen but sweeps, credits, counts, teaches and combos nothing. Best bait now updates with each live sweep. `src/flightLab/labSim.ts`: only credited engine kills (points above 0) feed the hit stop. New regression in `scripts/test-flight-lab.ts`: red on 7a73505 (bait 16 vs kills 1, 15/28 drones swept after death, 1 phantom dash, 3 combos, 1 hint, 1 hit stop), green after (73/73). Boot test 38/38, `tsc --noEmit`, no-em-dash and `git diff --check` clean. Artifact rebuilt to `/private/tmp/Orion-Flight-Lab-verified.html`. No browser run.
+
 ## 2026-12-21 PT | Flight Lab: an unranked offline prototype of six mechanics on the real engine
 
 Local only, branch `sam/orion-flight-lab-dec21` on 869052c (Sam, `reports/orion-flight-lab-2026-12-21/builder.md`). Work commit fb994d9; this entry follows it. New files only: `src/flightLab/` (sim layer, presentation, page), `scripts/build-flight-lab.mjs`, `scripts/test-flight-lab.ts`, `scripts/test-flight-lab-boot.mjs`. No shipping file, entry HTML, build chain, flag, dependency, score rule or server path changed, and nothing in the app imports the lab.

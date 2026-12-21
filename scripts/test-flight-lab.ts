@@ -242,6 +242,60 @@ function stepUntil(lab: LabRun, c: Charger, phase: Charger["phase"], input: Inpu
   check("pilot dodged the bait", w.phase === "playing");
 }
 
+// ---------------------------------------------------------------- NO CREDIT AFTER DEATH
+{
+  // Charger A sweeps one live drone and kills the pilot in the same step.
+  // Charger B (next in the list, same step) and a later teaching charger C
+  // then dash through two parked bands while the engine idles to the recap.
+  // Only the pre-death drone may be credited.
+  const lab = sandbox();
+  const w = lab.world;
+  const reach = SHIP.radius + CHARGER.hitRadius;
+  const live = parked(lab, reach + 0.1, 0, 0);
+  const band: Drone[] = [];
+  for (let i = 0; i < 14; i++) {
+    band.push(parked(lab, -6.9 + i, 3, 0));
+    band.push(parked(lab, -6.9 + i, -3, 0));
+  }
+  const dashing = (c: Charger, x: number, y: number, ax: number): void => {
+    c.phase = "dash";
+    c.t = 0;
+    c.x = c.prevX = c.pathX0 = x;
+    c.y = c.prevY = c.pathY0 = y;
+    c.aimX = ax;
+    c.aimY = 0;
+    c.pathX1 = ax * (w.viewW / 2 - CHARGER.wallInset);
+    c.pathY1 = y;
+  };
+  dashing(chargerAt(lab, 0), reach + 0.3, 0, -1);
+  dashing(chargerAt(lab, Math.PI), -7.2, 3, 1);
+  spawnCharger(lab.chargers, w, { angle: Math.PI / 2, dashes: 1, warn: 0.05, teach: true });
+  const after: LabEvent[] = [];
+  let deathStep = -1;
+  for (let i = 0; i < 360; i++) {
+    const wasPlaying = w.phase === "playing";
+    lab.step(STILL);
+    if (wasPlaying && w.phase !== "playing") deathStep = i;
+    if (w.phase !== "playing") after.push(...lab.events);
+    lab.events.length = 0;
+    w.events.length = 0;
+  }
+  const s = lab.recap();
+  const names = (t: LabEvent["type"]) => after.filter((e) => e.type === t).length;
+  check("post-death: charger A killed the pilot on the first step", deathStep === 0 && w.deathCause?.detail === "charger", `step=${deathStep}`);
+  check("post-death: the engine idled on to the recap", w.phase === "dead");
+  check("post-death: the pre-death sweep is still credited once", !live.alive && s.kills === 1 && s.baitKills === 1 && s.bestBait === 1, `kills=${s.kills} bait=${s.baitKills} best=${s.bestBait}`);
+  check("post-death: no charger sweeps after death", band.every((d) => d.alive), `${band.filter((d) => !d.alive).length}/${band.length} swept`);
+  check("post-death: bait never exceeds kills", s.baitKills <= s.kills, `kills=${s.kills} bait=${s.baitKills}`);
+  check("post-death: no dash counted after death", s.chargerDashes === 0, `dashes=${s.chargerDashes}`);
+  check(
+    "post-death: no combo, hint or hit stop after death",
+    names("chargerCombo") === 0 && names("hint") === 0 && names("hitStop") === 0,
+    `combo=${names("chargerCombo")} hint=${names("hint")} hitStop=${names("hitStop")}`,
+  );
+  check("post-death: chargers still finish on screen", after.some((e) => e.type === "chargerDash") && after.some((e) => e.type === "chargerImpact"));
+}
+
 // ---------------------------------------------------------------- RHYTHM
 {
   const phases: RhythmPhase[] = [];

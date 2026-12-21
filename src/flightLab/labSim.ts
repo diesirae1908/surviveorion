@@ -118,7 +118,9 @@ export class LabRun {
     // chargers run on hostile time; their sweeps land in this step's events
     const firstLabEvent = this.events.length;
     updateChargers(this.chargers, w, dt * k, this.events, this.chargerStats);
-    const killsNow = w.events.filter((e) => e.type === "droneKilled").length;
+    // Only credited kills feed the hit stop: the engine's own kills after the
+    // pilot dies (a lingering blast) carry no points and earn nothing.
+    const killsNow = w.events.filter((e) => e.type === "droneKilled" && e.points > 0).length;
     let combo = 0;
     for (let i = firstLabEvent; i < this.events.length; i++) {
       const e = this.events[i];

@@ -301,7 +301,9 @@ export function updateChargers(list: Charger[], world: World, dt: number, events
           c.phase = "windup";
           c.t = 0;
           events.push({ type: "chargerWindup", id: c.id, x: c.x, y: c.y });
-          if (c.teach) events.push({ type: "hint", text: "RED CHARGER: keep the swarm between you, sidestep when its line locks" });
+          if (c.teach && world.phase === "playing") {
+            events.push({ type: "hint", text: "RED CHARGER: keep the swarm between you, sidestep when its line locks" });
+          }
         }
         break;
       }
@@ -319,7 +321,7 @@ export function updateChargers(list: Charger[], world: World, dt: number, events
           c.phase = "dash";
           c.t = 0;
           c.dashKills = 0;
-          stats.dashes += 1;
+          if (world.phase === "playing") stats.dashes += 1;
           events.push({ type: "chargerDash", id: c.id, x: c.x, y: c.y });
         }
         break;
@@ -338,16 +340,23 @@ export function updateChargers(list: Charger[], world: World, dt: number, events
           c.x += c.aimX * stepLen;
           c.y += c.aimY * stepLen;
         }
-        const kills = sweepKills(world, c, ax, ay);
-        c.dashKills += kills;
-        c.totalKills += kills;
-        stats.baitKills += kills;
+        // Read the phase per charger: the engine tick or an earlier charger may
+        // have just killed the pilot. After that a dash still flies on screen
+        // but sweeps, credits, teaches and combos nothing.
+        if (world.phase === "playing") {
+          const kills = sweepKills(world, c, ax, ay);
+          c.dashKills += kills;
+          c.totalKills += kills;
+          stats.baitKills += kills;
+          stats.bestBait = Math.max(stats.bestBait, c.dashKills);
+        }
         if (shipContact(world, c, ax, ay, events, stats)) break;
         if (done) {
-          stats.bestBait = Math.max(stats.bestBait, c.dashKills);
           world.shake = Math.max(world.shake, 0.25);
           events.push({ type: "chargerImpact", id: c.id, x: c.x, y: c.y, kills: c.dashKills });
-          if (c.dashKills > 0) events.push({ type: "chargerCombo", id: c.id, x: c.x, y: c.y, kills: c.dashKills });
+          if (c.dashKills > 0 && world.phase === "playing") {
+            events.push({ type: "chargerCombo", id: c.id, x: c.x, y: c.y, kills: c.dashKills });
+          }
           c.dashesLeft -= 1;
           c.phase = "recover";
           c.t = 0;
