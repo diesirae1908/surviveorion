@@ -1,0 +1,83 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover, user-scalable=no">
+<meta name="color-scheme" content="dark">
+<meta name="referrer" content="no-referrer">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; font-src data:; img-src data:; media-src 'none'; connect-src 'none'; worker-src 'none'; frame-src 'none'; object-src 'none'; form-action 'none'; base-uri 'none'">
+<title>ORION Flight Lab (unranked prototype)</title>
+<style>/*@@CSS@@*/</style>
+</head>
+<body class="booting">
+<canvas id="game" aria-label="Orion flight field"></canvas>
+
+<div id="hud" class="hud" hidden>
+  <button id="pause-btn" class="icon-btn" type="button" aria-label="Pause (Esc or P)">
+    <svg viewBox="0 0 24 24" aria-hidden="true"><rect x="6" y="5" width="4" height="14"/><rect x="14" y="5" width="4" height="14"/></svg>
+  </button>
+  <div class="hud-tag" aria-hidden="true">FLIGHT LAB · UNRANKED</div>
+  <div id="banner" class="banner" aria-live="polite"><b id="banner-title"></b><span id="banner-sub"></span></div>
+  <div id="toast" class="toast" role="status" aria-live="polite"></div>
+</div>
+
+<section id="start" class="screen start" aria-labelledby="start-title">
+  <div class="scrim" aria-hidden="true"></div>
+  <div class="start-col">
+    <header class="brand">
+      <h1 id="start-title" class="logo"><span class="sr-only">ORION Flight Lab</span>
+        <!--@@LOGO@@-->
+      </h1>
+      <p class="kicker"><span>FLIGHT LAB</span><span class="tag">UNRANKED</span></p>
+    </header>
+    <div class="pitch">
+      <p class="goal">Survive the swarm. <em>Bait the red charger</em> through it.</p>
+      <button id="launch" class="launch" type="button">LAUNCH</button>
+      <p id="target" class="target" hidden></p>
+      <p id="controls" class="controls"></p>
+    </div>
+  </div>
+  <div class="corner">
+    <button id="snd" class="toggle" type="button" aria-pressed="true"><span class="dot" aria-hidden="true"></span><span class="lbl">Sound</span></button>
+    <button id="rm" class="toggle" type="button" aria-pressed="false"><span class="dot" aria-hidden="true"></span><span class="lbl">Reduced motion</span></button>
+  </div>
+</section>
+
+<section id="pause" class="screen veil" hidden role="dialog" aria-modal="true" aria-labelledby="pause-title">
+  <div class="card">
+    <h2 id="pause-title" class="card-title">PAUSED</h2>
+    <button id="resume" class="launch" type="button">RESUME</button>
+    <div class="row">
+      <button id="restart" class="ghost" type="button">RESTART</button>
+      <button id="home" class="ghost" type="button">MENU</button>
+    </div>
+    <p class="hint">Esc or P resumes</p>
+  </div>
+</section>
+
+<section id="recap" class="screen veil recap" hidden role="dialog" aria-modal="true" aria-labelledby="recap-time">
+  <div class="card">
+    <div class="recap-main">
+      <p id="recap-kicker" class="kicker-sm">FLIGHT OVER · UNRANKED</p>
+      <h2 id="recap-time" class="big-time">0:00</h2>
+      <p class="score"><span id="recap-score">0</span><small>SCORE</small></p>
+      <ul class="stats">
+        <li><b id="st-kills">0</b><span>KILLS</span></li>
+        <li><b id="st-bait">0</b><span>CHARGER KILLS</span></li>
+        <li><b id="st-focus">0</b><span>FOCUS</span></li>
+      </ul>
+    </div>
+    <div class="recap-side">
+      <p id="recap-take" class="take"></p>
+      <p id="recap-rival" class="rival" hidden></p>
+      <button id="again" class="launch" type="button">FLY AGAIN</button>
+      <button id="menu" class="ghost" type="button">MENU</button>
+      <p class="hint" id="again-hint">Space or Enter flies again</p>
+    </div>
+  </div>
+</section>
+
+<noscript><p class="noscript">ORION Flight Lab needs JavaScript.</p></noscript>
+<script>/*@@JS@@*/</script>
+</body>
+</html>
