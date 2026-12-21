@@ -1,27 +1,35 @@
 #!/usr/bin/env node
 /**
- * Boot smoke test for the built Flight Lab page, with no browser: runs the
- * page's own inline script in a Node vm against a small fake DOM, canvas and
- * Web Audio, and traps every network, media and storage API.
+ * Boot and flow test for the built Flight Lab 03 page, with no browser: runs
+ * the page's own inline script in a Node vm against a small fake DOM, canvas,
+ * Web Audio, wall clock and storage, and traps every network and media API.
  *
- *   node scripts/test-flight-lab-boot.mjs [/path/to/Orion-Flight-Lab.html]
+ *   node scripts/test-flight-lab-boot.mjs [/path/to/Orion-Flight-Lab-03.html]
  *
- * Checks: boot to the start screen with the demo drawing; Launch starts a
- * flight; Esc pauses and the sim stands still; hidden tab pauses; a flight
- * ends in the recap with real numbers and is stored under the lab key only;
- * Space inside the guard window or as a key repeat does not retry; a fresh
- * Space does; Restart and Menu work; sound and motion toggles persist;
- * resize to phone sizes; blocked storage falls back to memory; nothing ever
- * touches fetch, XHR, beacons, sockets, Audio files or a non-lab storage key.
+ * Flows covered on the exact built HTML: the local Daily home (date, course,
+ * best, three slots, goal, labelled main button); three scored runs with a
+ * lower last score and the right best; the debit on takeoff kept through a
+ * reload mid-run; pause, resume and a hidden tab never consuming a run; a
+ * deliberate forfeit behind a confirm; repeated and early keys; unscored
+ * practice after the cap that never writes; a fourth scored launch refused
+ * from every button and from a second tab; day rollover on the home and a
+ * flight that crosses midnight; blocked and full storage (session only, still
+ * three); isolation from older labs and live keys; toggles; phone sizes.
  */
 import { readFileSync } from "node:fs";
 import vm from "node:vm";
 
-const FILE = process.argv[2] ?? "/private/tmp/Orion-Flight-Lab-02.html";
+const FILE = process.argv[2] ?? "/private/tmp/Orion-Flight-Lab-03.html";
 const html = readFileSync(FILE, "utf8");
 const script = html.slice(html.lastIndexOf("<script>") + 8, html.lastIndexOf("</script>"));
 const markup = html.slice(html.indexOf("<body"), html.lastIndexOf("<script>"));
 const ids = [...markup.matchAll(/\sid="([^"]+)"/g)].map((m) => m[1]);
+const BUTTONS = /^(launch|pause-btn|resume|restart|home|forfeit|keep|confirm-forfeit|again|menu|snd|rm)$/;
+
+const DAILY_KEY = "orion.flightlab.v3.daily";
+const PREFS_KEY = "orion.flightlab.v3.prefs";
+// Dec 21, 2026 is on Pacific standard time (UTC-8)
+const PT = (d, h, m = 0, s = 0) => Date.UTC(2026, 11, d, h + 8, m, s);
 
 let passed = 0;
 let failed = 0;
@@ -33,14 +41,33 @@ const check = (name, ok, detail = "") => {
 
 // ---------------------------------------------------------------- fakes ---
 
-function makeEnv({ storageBlocked = false, width = 1456, height = 828, coarse = false, preload = {} } = {}) {
+/**
+ * One page load. `store` is the browser's storage (pass the same Map to model
+ * a reload or a second tab). `storage`: "ok", "blocked" (access throws) or
+ * "full" (reads work, writes throw once `fullAfter` writes went through).
+ */
+function makeEnv({ storage = "ok", store = new Map(), fullAfter = 0, width = 1456, height = 828, coarse = false, wall = PT(21, 10) } = {}) {
   const trapped = [];
   const storageKeys = new Set();
-  const realStore = new Map(Object.entries(preload));
+  const realStore = store;
+  let writes = 0;
   let now = 1000;
+  let wallBase = wall - now;
   let rafQueue = [];
   let drawCalls = 0;
   let sourcesStarted = 0;
+
+  const RealDate = Date;
+  const wallNow = () => Math.round(wallBase + now);
+  class FakeDate extends RealDate {
+    constructor(...a) {
+      if (a.length === 0) super(wallNow());
+      else super(...a);
+    }
+    static now() {
+      return wallNow();
+    }
+  }
 
   class EventTarget_ {
     constructor() {
@@ -164,8 +191,8 @@ function makeEnv({ storageBlocked = false, width = 1456, height = 828, coarse = 
   });
 
   function audioNode() {
-    const store = {};
-    return new Proxy(store, {
+    const s = {};
+    return new Proxy(s, {
       get(t, p) {
         if (p in t) return t[p];
         if (p === "connect") return (n) => n;
@@ -216,12 +243,8 @@ function makeEnv({ storageBlocked = false, width = 1456, height = 828, coarse = 
     if (id) elements.set(id, el);
     return el;
   };
-  for (const id of ids) {
-    const tag = id === "game" ? "canvas" : /^(launch|pause-btn|resume|restart|home|again|menu|snd|rm)$/.test(id) ? "button" : "div";
-    make(tag, id);
-  }
+  for (const id of ids) make(id === "game" ? "canvas" : BUTTONS.test(id) ? "button" : "div", id);
   ctxTarget.canvas = elements.get("game");
-  // the page's own `hidden` attributes
   for (const m of markup.matchAll(/<\w+\s[^>]*\bid="([^"]+)"[^>]*>/g)) {
     if (/\shidden[\s>]/.test(m[0])) elements.get(m[1]).hidden = true;
   }
@@ -233,13 +256,15 @@ function makeEnv({ storageBlocked = false, width = 1456, height = 828, coarse = 
   doc.getElementById = (id) => elements.get(id) ?? null;
   doc.createElement = (tag) => make(tag, "");
 
-  const storage = {
+  const ls = {
     getItem(k) {
       storageKeys.add(k);
       return realStore.has(k) ? realStore.get(k) : null;
     },
     setItem(k, v) {
       storageKeys.add(k);
+      if (storage === "full" && writes >= fullAfter) throw new Error("QuotaExceededError");
+      writes++;
       realStore.set(k, String(v));
     },
     removeItem(k) {
@@ -291,7 +316,7 @@ function makeEnv({ storageBlocked = false, width = 1456, height = 828, coarse = 
     queueMicrotask,
     Intl,
     Math,
-    Date,
+    Date: FakeDate,
     JSON,
     console,
     Promise,
@@ -313,8 +338,8 @@ function makeEnv({ storageBlocked = false, width = 1456, height = 828, coarse = 
   });
   Object.defineProperty(win, "localStorage", {
     get() {
-      if (storageBlocked) throw new Error("SecurityError: storage blocked");
-      return storage;
+      if (storage === "blocked") throw new Error("SecurityError: storage blocked");
+      return ls;
     },
   });
   win.window = win;
@@ -353,12 +378,16 @@ function makeEnv({ storageBlocked = false, width = 1456, height = 828, coarse = 
     doc._fire(type, ev, "capture");
     if (!ev._stopped) doc._fire(type, ev, "bubble");
     if (!ev._stopped) win._fire(type, ev, "bubble");
-    // a focused button's default action
+    // a focused button's own default action, as a browser does it
     const a = doc.activeElement;
     if (!ev.defaultPrevented && a instanceof HTMLButtonElement_) {
       if ((type === "keydown" && code === "Enter") || (type === "keyup" && code === "Space")) a.click(0);
     }
     return ev;
+  };
+  const press = (code) => {
+    key("keydown", code);
+    key("keyup", code);
   };
   const setHidden = (h) => {
     doc.hidden = h;
@@ -373,12 +402,16 @@ function makeEnv({ storageBlocked = false, width = 1456, height = 828, coarse = 
     el,
     pump,
     key,
+    press,
     setHidden,
     resize,
     doc,
     trapped,
     storageKeys,
     realStore,
+    setWall: (ms) => {
+      wallBase = ms - now;
+    },
     get drawCalls() {
       return drawCalls;
     },
@@ -389,149 +422,360 @@ function makeEnv({ storageBlocked = false, width = 1456, height = 828, coarse = 
 }
 
 const visible = (e) => e && !e.hidden;
-const timeOf = (t) => {
-  const m = /^(\d+):(\d\d)$/.exec(t);
-  return m ? Number(m[1]) * 60 + Number(m[2]) : NaN;
+const text = (env, id) => env.el(id).textContent;
+const cls = (env, id) => env.el(id).className;
+const pts = (s) => Number(String(s).replace(/,/g, ""));
+const fmt = (n) => n.toLocaleString("en-US");
+const daily = (env) => JSON.parse(env.realStore.get(DAILY_KEY) ?? "null");
+const attemptsOf = (env, date) => daily(env)?.days?.[date]?.attempts ?? [];
+const slotTexts = (env, prefix = "slot") => [1, 2, 3].map((n) => text(env, `${prefix}-${n}-v`));
+
+/** Keys held over time, per strategy (ms since takeoff). */
+const STRATEGIES = {
+  idle: () => [],
+  right: () => ["KeyD"],
+  up: () => ["KeyW"],
+  zig: (t) => (Math.floor(t / 700) % 2 ? ["KeyA"] : ["KeyD"]),
+  box: (t) => [["KeyW"], ["KeyD"], ["KeyS"], ["KeyA"]][Math.floor(t / 900) % 4],
 };
-
-// ---------------------------------------------------------------- run 1 ---
-
-// a Flight Lab 01 record from the same day: the changed balance must not
-// read it as a rival, and it must survive byte for byte
-const V1_RECORD = JSON.stringify({ v: 1, days: { "1999-01-01": { date: "1999-01-01", flights: [{ time: 99, score: 1, kills: 0, grazes: 0, splits: [], focus: 0, baitKills: 0, at: 1 }], taught: true } } });
-const env = makeEnv({ preload: { "orion.flightlab.v1": V1_RECORD } });
-env.pump(1500);
-check("boots to the start screen", visible(env.el("start")) && !visible(env.el("hud")) && !visible(env.el("recap")));
-check("Launch has focus", env.doc.activeElement === env.el("launch"));
-check("demo draws on the canvas", env.drawCalls > 500, `${env.drawCalls} draw calls`);
-check("controls hint names keys and mouse", env.el("controls").children.map((c) => c.textContent).join("").includes("WASD"));
-check("no personal target before any flight", env.el("target").hidden === true);
-check("start screen carries the FLIGHT LAB 02 cue", /FLIGHT LAB 02/.test(markup) && /Flight Lab 02/.test(html.slice(0, html.indexOf("</title>"))));
-check("start screen teaches two shaves for FOCUS", visible(env.el("focus-tip")) && /id="focus-tip"[^>]*>Two close shaves[^<]*<b>FOCUS<\/b>/.test(markup));
-check("no audio before a gesture", env.sourcesStarted === 0);
-
-env.el("launch").click();
-env.pump(500);
-check("Launch starts a flight", visible(env.el("hud")) && !visible(env.el("start")));
-check("audio starts after the Launch gesture", env.sourcesStarted > 0, `${env.sourcesStarted} sources`);
-
-// fly right for a second, then pause
-env.key("keydown", "KeyD");
-env.pump(1000);
-env.key("keyup", "KeyD");
-env.key("keydown", "Escape");
-env.key("keyup", "Escape");
-check("Esc pauses", visible(env.el("pause")));
-const startedPaused = env.sourcesStarted;
-env.pump(3000);
-check("score stays quiet while paused", env.sourcesStarted - startedPaused < 60, `${env.sourcesStarted - startedPaused} sources in 3 s`);
-env.key("keydown", "Escape");
-env.key("keyup", "Escape");
-check("Esc resumes", !visible(env.el("pause")) && visible(env.el("hud")));
-
-env.setHidden(true);
-check("hidden tab pauses", visible(env.el("pause")));
-env.setHidden(false);
-env.el("resume").click();
-check("Resume button resumes", !visible(env.el("pause")));
-
-// hold Space through the flight: it must not retry once the recap shows
-env.key("keydown", "Space");
-let waited = 0;
-while (!visible(env.el("recap")) && waited < 240_000) {
-  env.pump(1000);
-  waited += 1000;
+function flyToRecap(env, strategy = "idle", step = 100, limit = 240_000) {
+  let held = [];
+  let t = 0;
+  while (!visible(env.el("recap")) && t < limit) {
+    const want = STRATEGIES[strategy](t);
+    for (const k of held) if (!want.includes(k)) env.key("keyup", k);
+    for (const k of want) if (!held.includes(k)) env.key("keydown", k);
+    held = want;
+    env.pump(step);
+    t += step;
+  }
+  for (const k of held) env.key("keyup", k);
+  return t;
 }
-check("an idle flight ends in the recap", visible(env.el("recap")), `${(waited / 1000).toFixed(0)} s wall`);
-const t1 = timeOf(env.el("recap-time").textContent);
-check("recap shows a survival time", Number.isFinite(t1) && t1 > 0, env.el("recap-time").textContent);
-check("recap shows a score", /^[\d,]+$/.test(env.el("recap-score").textContent), env.el("recap-score").textContent);
-check("recap has one takeaway line", env.el("recap-take").textContent.length > 20, env.el("recap-take").textContent);
-check("first flight of the day says so", /First flight today/.test(env.el("recap-rival").textContent));
-check("Fly Again has focus", env.doc.activeElement === env.el("again"));
-const stored = JSON.parse(env.realStore.get("orion.flightlab.v2") ?? "null");
-const days = stored ? Object.values(stored.days) : [];
-check("the flight is stored under the Flight Lab 02 key", days.length === 1 && days[0].flights.length === 1);
-check("Flight Lab 01 records stay untouched", env.realStore.get("orion.flightlab.v1") === V1_RECORD);
 
-env.key("keydown", "Space", { repeat: true });
-env.pump(600);
-check("a held Space (key repeat) does not retry", visible(env.el("recap")));
-env.key("keyup", "Space");
-env.key("keydown", "Space");
-env.pump(100);
-check("a fresh Space retries", visible(env.el("hud")) && !visible(env.el("recap")));
-env.key("keyup", "Space");
+// ------------------------------------------------- probe: strategy scores ---
+// Each strategy flies the same seeded course, so its score is fixed for the
+// date: fly each once (scored, then practice) to order the real test's runs.
 
-// second flight: pause, Restart (not recorded), then Menu (not recorded)
-env.pump(2000);
-env.el("pause-btn").click();
-env.el("restart").click();
-env.pump(500);
-check("Restart flies a fresh flight", visible(env.el("hud")) && !visible(env.el("pause")));
-env.el("pause-btn").click();
-env.el("home").click();
-env.pump(500);
-check("Menu returns to the start screen", visible(env.el("start")) && !visible(env.el("hud")));
-const stored2 = JSON.parse(env.realStore.get("orion.flightlab.v2") ?? "null");
-check("abandoned flights are not recorded", Object.values(stored2.days)[0].flights.length === 1);
-check("start screen shows today's target", env.el("target").hidden === false && /Today's best/.test(env.el("target").textContent), env.el("target").textContent);
-
-// quick retry from the recap within the guard window does nothing
-env.el("launch").click();
-waited = 0;
-while (!visible(env.el("recap")) && waited < 240_000) {
-  env.pump(50); // fine steps: the click below must land inside the guard
-  waited += 50;
+const probe = makeEnv();
+probe.pump(800);
+const probeScores = {};
+for (const s of Object.keys(STRATEGIES)) {
+  probe.el("launch").click();
+  flyToRecap(probe, s);
+  probeScores[s] = pts(text(probe, "recap-score"));
+  probe.pump(500);
+  probe.el("menu").click();
+  probe.pump(500);
 }
-env.key("keyup", "Space");
-env.el("again").click();
-check("Fly Again inside 350 ms is ignored", visible(env.el("recap")));
-env.pump(400);
-env.key("keydown", "Enter");
-env.pump(50);
-check("Enter flies again after the guard", visible(env.el("hud")));
-env.key("keyup", "Enter");
+const distinct = Object.entries(probeScores)
+  .filter(([, v], i, all) => all.findIndex(([, w]) => w === v) === i)
+  .sort((a, b) => b[1] - a[1]);
+check("probe: strategies give at least three different scores", distinct.length >= 3, JSON.stringify(probeScores));
+// order: middle, highest, lowest (the final shot scores lowest)
+const plan = [distinct[1][0], distinct[0][0], distinct[distinct.length - 1][0]];
 
-// toggles persist under the lab prefs key
-env.el("pause-btn").click();
-env.el("home").click();
-env.el("snd").click();
-env.el("rm").click();
-const prefs = JSON.parse(env.realStore.get("orion.flightlab.prefs.v1") ?? "null");
-check("sound and motion toggles persist", prefs && prefs.sound === false && prefs.reduced === true, JSON.stringify(prefs));
-check("reduced motion flags the page", env.doc.body.classList.contains("reduced"));
+// ---------------------------------------------- A: the full local Daily ---
 
-for (const [w, h] of [[1280, 650], [390, 740], [740, 360], [320, 568]]) {
-  env.resize(w, h);
+const V1 = JSON.stringify({ v: 1, days: { "2026-12-21": { date: "2026-12-21", flights: [{ time: 99, score: 999999, kills: 0, grazes: 0, splits: [], focus: 0, baitKills: 0, at: 1 }], taught: true } } });
+const V2 = JSON.stringify({ v: 2, days: { "2026-12-21": { date: "2026-12-21", flights: [{ time: 80, score: 888888, kills: 0, grazes: 0, splits: [], focus: 0, baitKills: 0, at: 1 }], taught: true } } });
+const OLD_PREFS = JSON.stringify({ sound: false, reduced: true });
+const LIVE = JSON.stringify({ callsign: "PILOT" });
+const shared = new Map([
+  ["orion.flightlab.v1", V1],
+  ["orion.flightlab.v2", V2],
+  ["orion.flightlab.prefs.v1", OLD_PREFS],
+  ["orion.settings", LIVE],
+]);
+const A = makeEnv({ store: shared });
+A.pump(1500);
+check("boots to the home screen", visible(A.el("start")) && !visible(A.el("hud")) && !visible(A.el("recap")));
+check("home shows today's date", text(A, "day-title") === "DAILY · DEC 21", text(A, "day-title"));
+check("home shows the course identity", /^Course: [A-Z ]+ · [A-Z ]+ · [A-Z ]+$/.test(text(A, "day-course")), text(A, "day-course"));
+check("no best before any run (older lab scores ignored)", text(A, "day-best") === "No score yet", text(A, "day-best"));
+check("three open slots, run 1 next", slotTexts(A).join("|") === "Open|Open|Open" && /\bnext\b/.test(cls(A, "slot-1")));
+check("goal names run 1", text(A, "goal") === "Run 1: learn today's course.", text(A, "goal"));
+check("main button names the run", text(A, "launch") === "LAUNCH · RUN 1 OF 3", text(A, "launch"));
+check("Launch has focus", A.doc.activeElement === A.el("launch"));
+check("LOCAL and OFFLINE labels, not a ranked board", /LOCAL DAILY · OFFLINE/.test(markup) && /Not Orion's ranked Daily Patrol/.test(markup) && !/LEADERBOARD/i.test(markup));
+check("page title says Flight Lab 03", /Flight Lab 03/.test(html.slice(0, html.indexOf("</title>"))) && /FLIGHT LAB 03/.test(markup));
+check("start screen teaches two shaves for FOCUS", /id="focus-tip"[^>]*>Two close shaves[^<]*<b>FOCUS<\/b>/.test(markup));
+check("demo draws on the canvas", A.drawCalls > 500, `${A.drawCalls} draw calls`);
+check("no audio before a gesture", A.sourcesStarted === 0);
+check("prefs come from the v3 key only (old lab prefs ignored)", A.el("snd").getAttribute("aria-pressed") === "true");
+
+// run 1
+A.el("launch").click();
+A.pump(300);
+check("Launch starts run 1", visible(A.el("hud")) && !visible(A.el("start")));
+check("HUD shows mode and attempt", text(A, "hud-mode") === "RUN 1/3 · LOCAL DAILY" && /\bdaily\b/.test(cls(A, "hud-mode")), text(A, "hud-mode"));
+let at = attemptsOf(A, "2026-12-21");
+check("run 1 is debited on takeoff", at.length === 1 && at[0].status === "flying" && at[0].n === 1, JSON.stringify(at));
+check("audio starts after the Launch gesture", A.sourcesStarted > 0);
+
+A.key("keydown", "Escape");
+A.key("keyup", "Escape");
+check("Esc pauses", visible(A.el("pause")));
+check("scored pause offers a forfeit, not Restart or Menu", visible(A.el("forfeit")) && !visible(A.el("practice-row")) && text(A, "forfeit") === "FORFEIT RUN 1");
+check("pause says pausing never uses a run", /PAUSING NEVER USES A RUN/.test(text(A, "pause-sub")), text(A, "pause-sub"));
+A.pump(400);
+A.el("restart").click();
+A.el("home").click();
+A.pump(400);
+check("hidden Restart and Menu do nothing on a scored run", visible(A.el("pause")) && attemptsOf(A, "2026-12-21").length === 1);
+const startedPaused = A.sourcesStarted;
+A.pump(3000);
+check("score stays quiet while paused", A.sourcesStarted - startedPaused < 60);
+A.key("keydown", "Escape");
+A.key("keyup", "Escape");
+check("Esc resumes", !visible(A.el("pause")) && visible(A.el("hud")));
+A.setHidden(true);
+check("hidden tab pauses", visible(A.el("pause")));
+A.setHidden(false);
+A.pump(400);
+A.el("resume").click();
+check("Resume resumes", !visible(A.el("pause")));
+check("pause, resume and a hidden tab use no run", attemptsOf(A, "2026-12-21").length === 1);
+
+// hold Space through the flight: it must not relaunch when the recap shows
+A.key("keydown", "Space");
+flyToRecap(A, plan[0]);
+check("run 1 ends in the recap", visible(A.el("recap")));
+const s1 = pts(text(A, "recap-score"));
+check("recap leads with the score", Number.isFinite(s1) && /^[\d,]+$/.test(text(A, "recap-score")), text(A, "recap-score"));
+check("recap shows survival as secondary", /^\d+:\d\d$/.test(text(A, "recap-time")));
+check("recap kicker names run 1", text(A, "recap-kicker") === "RUN 1 OF 3 · LOCAL DAILY", text(A, "recap-kicker"));
+check("first score: on the board, runs left", /^On the board: [\d,]+\. 2 runs left\.$/.test(text(A, "recap-gap")), text(A, "recap-gap"));
+check("recap slots: run 1 scored, current and best", text(A, "rslot-1-v") === text(A, "recap-score") && /current/.test(cls(A, "rslot-1")) && /best/.test(cls(A, "rslot-1")));
+check("recap main button: run 2, focused", text(A, "again") === "LAUNCH · RUN 2 OF 3" && A.doc.activeElement === A.el("again"));
+check("recap has one takeaway line", text(A, "recap-take").length > 20, text(A, "recap-take"));
+at = attemptsOf(A, "2026-12-21");
+check("run 1 result attached to its slot", at.length === 1 && at[0].status === "done" && at[0].result.score === s1);
+A.key("keydown", "Space", { repeat: true });
+A.pump(600);
+check("a held Space (key repeat) does not launch", visible(A.el("recap")));
+A.key("keyup", "Space");
+check("a key held from the flight does not launch on release", visible(A.el("recap")) && attemptsOf(A, "2026-12-21").length === 1);
+A.key("keydown", "Space");
+A.pump(50);
+check("a fresh Space launches run 2", visible(A.el("hud")) && text(A, "hud-mode") === "RUN 2/3 · LOCAL DAILY");
+A.key("keyup", "Space");
+check("run 2 debited", attemptsOf(A, "2026-12-21").length === 2);
+
+// run 2, then presses inside the guard do nothing
+flyToRecap(A, plan[1], 50);
+const s2 = pts(text(A, "recap-score"));
+A.el("again").click();
+A.press("Enter");
+check("a press inside 350 ms of the recap is ignored", visible(A.el("recap")) && attemptsOf(A, "2026-12-21").length === 2);
+const best12 = Math.max(s1, s2);
+const bestRun12 = s2 > s1 ? 2 : 1;
+check("run 2 gap compares against the best", s2 > s1 ? /^New best: \+/.test(text(A, "recap-gap")) : /short of your best|Tied your best/.test(text(A, "recap-gap")), text(A, "recap-gap"));
+check("recap main button: final shot", text(A, "again") === "FINAL SHOT · RUN 3 OF 3", text(A, "again"));
+A.pump(400);
+A.el("menu").click();
+A.pump(400);
+check("home after run 2 shows the final shot and its target", text(A, "launch") === "FINAL SHOT · RUN 3 OF 3" && text(A, "goal") === `Final shot: beat ${fmt(best12)}.`, `${text(A, "launch")} / ${text(A, "goal")}`);
+check("home best and slots", text(A, "day-best") === `Best ${fmt(best12)} · run ${bestRun12}` && slotTexts(A).join("|") === `${fmt(s1)}|${fmt(s2)}|Open`, `${text(A, "day-best")} / ${slotTexts(A).join("|")}`);
+
+// a second tab on the same storage flies run 3 while this home still offers it
+const B = makeEnv({ store: shared });
+B.pump(800);
+check("second tab sees runs 1 and 2", text(B, "launch") === "FINAL SHOT · RUN 3 OF 3");
+B.el("launch").click();
+B.pump(300);
+check("second tab took run 3 with the final-shot cue", attemptsOf(B, "2026-12-21").length === 3 && /last-shot/.test(cls(B, "hud-mode")) && text(B, "banner-title") === "FINAL SHOT");
+A.el("launch").click();
+A.pump(300);
+check("stale home: the press refreshes and launches nothing", visible(A.el("start")) && attemptsOf(A, "2026-12-21").length === 3 && text(A, "launch") === "PRACTICE · UNSCORED", text(A, "launch"));
+check("refreshed home shows the run in flight elsewhere", text(A, "slot-3-v") === "Unfinished", text(A, "slot-3-v"));
+flyToRecap(B, plan[2]);
+const s3 = pts(text(B, "recap-score"));
+check("the final shot scores lower than the best", s3 < best12, `${s1} / ${s2} / ${s3}`);
+check("final recap kicker", text(B, "recap-kicker") === "FINAL SHOT · RUN 3 OF 3", text(B, "recap-kicker"));
+check("final summary: winning run and the reset", new RegExp(`^Daily complete\\. Best ${fmt(best12)} from run ${bestRun12}\\. Next daily in \\d+h \\d\\dm\\.$`).test(text(B, "recap-final")), text(B, "recap-final"));
+check("final recap: gap to the best", text(B, "recap-gap") === `${fmt(best12 - s3)} short of your best ${fmt(best12)}.`, text(B, "recap-gap"));
+check("final recap offers practice with focus on Home", text(B, "again") === "PRACTICE · UNSCORED" && B.doc.activeElement === B.el("menu"));
+B.doc.activeElement = B.doc.body;
+B.pump(400);
+B.press("Space");
+B.pump(100);
+check("Space on no button after the final run does not start practice", visible(B.el("recap")));
+const after3 = A.realStore.get(DAILY_KEY);
+const d3 = daily(A).days["2026-12-21"].attempts;
+check("three results kept, the lower last one beside the best", d3.map((a) => a.result?.score).join(",") === [s1, s2, s3].join(","), d3.map((a) => a.result?.score).join(","));
+
+// back in the first tab: the home follows within a second
+A.pump(1200);
+check("first tab home: daily complete, best kept", text(A, "goal") === `Daily complete. Best ${fmt(best12)} from run ${bestRun12}.` && text(A, "day-best") === `Best ${fmt(best12)} · run ${bestRun12}`, text(A, "goal"));
+check("winning slot marked best", /\bbest\b/.test(cls(A, `slot-${bestRun12}`)) && !/\bbest\b/.test(cls(A, "slot-3")));
+check("final line names the next reset", !A.el("final").hidden && /^Next daily in \d+h \d\dm\./.test(text(A, "final")), text(A, "final"));
+
+// practice: unlimited, unscored, never written
+A.el("launch").click();
+A.pump(300);
+check("after three runs the main button flies practice", text(A, "hud-mode") === "PRACTICE · UNSCORED" && /practice/.test(cls(A, "hud-mode")));
+check("practice is not a fourth run", attemptsOf(A, "2026-12-21").length === 3);
+A.el("pause-btn").click();
+check("practice pause keeps Restart and Menu, no forfeit", visible(A.el("practice-row")) && !visible(A.el("forfeit")));
+A.pump(400);
+A.el("restart").click();
+A.pump(300);
+check("practice Restart flies practice again", visible(A.el("hud")) && text(A, "hud-mode") === "PRACTICE · UNSCORED");
+flyToRecap(A, "right");
+check("practice recap is labelled unscored", text(A, "recap-kicker") === "PRACTICE · UNSCORED" && /Practice: not saved\.$/.test(text(A, "recap-gap")), text(A, "recap-gap"));
+check("practice again button", text(A, "again") === "PRACTICE AGAIN");
+check("practice never writes the Daily", A.realStore.get(DAILY_KEY) === after3);
+A.pump(400);
+A.press("Enter");
+A.pump(100);
+check("Enter flies practice again, still unscored", text(A, "hud-mode") === "PRACTICE · UNSCORED" && A.realStore.get(DAILY_KEY) === after3);
+A.el("pause-btn").click();
+A.pump(400);
+A.el("home").click();
+A.pump(300);
+check("no button launches a fourth scored run", attemptsOf(A, "2026-12-21").length === 3 && text(A, "launch") === "PRACTICE · UNSCORED");
+
+// toggles persist under the v3 prefs key only
+A.el("snd").click();
+A.el("rm").click();
+const prefs = JSON.parse(A.realStore.get(PREFS_KEY) ?? "null");
+check("sound and motion toggles persist (v3 key)", prefs && prefs.sound === false && prefs.reduced === true, JSON.stringify(prefs));
+check("reduced motion flags the page", A.doc.body.classList.contains("reduced"));
+
+for (const [w, h] of [[1456, 828], [728, 490], [667, 375], [390, 740], [360, 576]]) {
+  A.resize(w, h);
+  A.pump(300);
+}
+A.el("launch").click();
+A.pump(2000);
+check("resizes and flies at phone sizes", visible(A.el("hud")));
+
+check("older labs and live keys untouched", shared.get("orion.flightlab.v1") === V1 && shared.get("orion.flightlab.v2") === V2 && shared.get("orion.flightlab.prefs.v1") === OLD_PREFS && shared.get("orion.settings") === LIVE);
+const foreign = [...A.storageKeys, ...B.storageKeys].filter((k) => !k.startsWith("orion.flightlab.v3."));
+check("storage touched only Flight Lab 03 keys", foreign.length === 0, foreign.join(","));
+check("no network or media API was touched", A.trapped.length === 0 && B.trapped.length === 0 && probe.trapped.length === 0, [...A.trapped, ...B.trapped].join(","));
+
+// ------------------------------------- C: reload mid-run keeps the debit ---
+
+const cStore = new Map();
+const C = makeEnv({ store: cStore });
+C.pump(800);
+C.el("launch").click();
+C.pump(2500);
+const C2 = makeEnv({ store: cStore }); // the page reloads mid-flight
+C2.pump(800);
+check("reload: run 1 stays used as Unfinished", text(C2, "slot-1-v") === "Unfinished" && /flying/.test(cls(C2, "slot-1")));
+check("reload: the next launch is run 2", text(C2, "launch") === "LAUNCH · RUN 2 OF 3" && text(C2, "goal") === "Run 2: bait the charger for points.");
+C2.press("Enter");
+C2.pump(300);
+check("reload: Enter launches run 2", text(C2, "hud-mode") === "RUN 2/3 · LOCAL DAILY" && attemptsOf(C2, "2026-12-21").length === 2);
+
+// deliberate forfeit, behind a confirm
+C2.key("keydown", "Escape");
+C2.key("keyup", "Escape");
+C2.pump(400);
+C2.el("forfeit").click();
+check("forfeit asks to confirm, Keep Flying focused", visible(C2.el("confirm-card")) && !visible(C2.el("pause-card")) && C2.doc.activeElement === C2.el("keep"));
+check("confirm names the run", text(C2, "confirm-title") === "FORFEIT RUN 2?", text(C2, "confirm-title"));
+C2.el("confirm-forfeit").click();
+check("a confirm inside 350 ms is ignored", visible(C2.el("confirm-card")) && attemptsOf(C2, "2026-12-21")[1].status === "flying");
+C2.pump(400);
+C2.press("Enter"); // Enter on the focused Keep Flying
+check("Enter on Keep Flying goes back", !visible(C2.el("confirm-card")) && visible(C2.el("pause-card")));
+C2.pump(400);
+C2.el("forfeit").click();
+C2.key("keydown", "Escape");
+C2.key("keyup", "Escape");
+check("Esc backs out of the confirm", !visible(C2.el("confirm-card")) && visible(C2.el("pause")));
+C2.pump(400);
+C2.el("forfeit").click();
+C2.pump(400);
+C2.el("confirm-forfeit").click();
+C2.pump(300);
+check("confirmed forfeit goes home", visible(C2.el("start")));
+check("forfeit keeps the slot used, no score", text(C2, "slot-2-v") === "Forfeit" && attemptsOf(C2, "2026-12-21")[1].status === "forfeit" && attemptsOf(C2, "2026-12-21").length === 2);
+check("after a forfeit the final shot is next", text(C2, "launch") === "FINAL SHOT · RUN 3 OF 3" && text(C2, "goal") === "Final shot: put a score on the board.", text(C2, "goal"));
+
+// --------------------------------------------- D: rollover and midnight ---
+
+const D = makeEnv({ wall: PT(21, 23, 59, 58) });
+D.pump(800);
+check("home before midnight shows Dec 21", text(D, "day-title") === "DAILY · DEC 21");
+D.pump(2500);
+check("home rolls over to Dec 22 by itself", text(D, "day-title") === "DAILY · DEC 22" && visible(D.el("start")), text(D, "day-title"));
+check("rollover launches nothing", !daily(D));
+
+const E = makeEnv({ wall: PT(21, 23, 59, 55) });
+E.pump(800);
+E.el("launch").click();
+E.pump(300);
+flyToRecap(E, "idle");
+const eScore = pts(text(E, "recap-score"));
+const e21 = attemptsOf(E, "2026-12-21");
+check("a flight across midnight stays on its launch date", e21.length === 1 && e21[0].status === "done" && e21[0].result.score === eScore && attemptsOf(E, "2026-12-22").length === 0);
+check("after midnight the recap button goes home", text(E, "again") === "HOME · NEW DAY", text(E, "again"));
+E.pump(400);
+E.press("Enter");
+E.pump(300);
+check("home shows the new day, nothing launched", visible(E.el("start")) && text(E, "day-title") === "DAILY · DEC 22" && text(E, "launch") === "LAUNCH · RUN 1 OF 3" && attemptsOf(E, "2026-12-22").length === 0);
+
+// a stale home press across midnight: refresh, no launch
+const F = makeEnv({ wall: PT(21, 23, 59, 59) });
+F.pump(400);
+F.setWall(PT(22, 0, 0, 1));
+F.el("launch").click();
+F.pump(100);
+check("a press across midnight refreshes the home and launches nothing", visible(F.el("start")) && text(F, "day-title") === "DAILY · DEC 22" && !daily(F));
+
+// ------------------------------------------------ G, H: storage failures ---
+
+function flyOut(env, label, from) {
+  for (let n = from; n <= 3; n++) {
+    env.el("launch").click();
+    env.pump(300);
+    check(`${label}: run ${n} flies scored`, text(env, "hud-mode") === `RUN ${n}/3 · LOCAL DAILY`, text(env, "hud-mode"));
+    flyToRecap(env, "idle");
+    env.pump(500);
+    env.el("menu").click();
+    env.pump(500);
+  }
+  env.el("launch").click();
+  env.pump(300);
+  check(`${label}: the next press is practice`, text(env, "hud-mode") === "PRACTICE · UNSCORED", text(env, "hud-mode"));
+  env.el("pause-btn").click();
+  env.pump(400);
+  env.el("home").click();
   env.pump(300);
 }
-env.el("launch").click();
-env.pump(3000);
-check("resizes and flies at phone sizes", visible(env.el("hud")));
 
-check("no network or media API was touched", env.trapped.length === 0, env.trapped.join(","));
-const foreign = [...env.storageKeys].filter((k) => !k.startsWith("orion.flightlab."));
-check("storage touched only lab keys", foreign.length === 0, foreign.join(","));
+const G = makeEnv({ storage: "blocked", width: 390, height: 740, coarse: true });
+G.pump(800);
+check("blocked storage: boots with the session-only note", visible(G.el("start")) && visible(G.el("session-note")));
+check("touch device: touch hint", G.el("controls").children.map((c) => c.textContent).join("").includes("Drag anywhere"));
+G.el("launch").click();
+G.pump(300);
+check("blocked storage: HUD shows SESSION ONLY", visible(G.el("session-chip")));
+G.el("pause-btn").click();
+G.pump(400);
+G.el("forfeit").click();
+G.pump(400);
+G.el("confirm-forfeit").click();
+G.pump(400);
+flyOut(G, "blocked storage", 2);
+check("blocked storage: slots kept in the session", slotTexts(G)[0] === "Forfeit" && slotTexts(G).slice(1).every((t) => /^[\d,]+$/.test(t)) && text(G, "launch") === "PRACTICE · UNSCORED", slotTexts(G).join("|"));
+check("blocked storage: nothing trapped", G.trapped.length === 0);
 
-// ---------------------------------------------------------------- run 2 ---
-// storage blocked (private mode): memory fallback, still playable
-
-const env2 = makeEnv({ storageBlocked: true, width: 390, height: 740, coarse: true });
-env2.pump(500);
-check("blocked storage: boots", visible(env2.el("start")));
-check("touch device: touch hint", env2.el("controls").children.map((c) => c.textContent).join("").includes("Drag anywhere"));
-env2.el("launch").click();
-waited = 0;
-while (!visible(env2.el("recap")) && waited < 240_000) {
-  env2.pump(1000);
-  waited += 1000;
-}
-check("blocked storage: a flight reaches the recap", visible(env2.el("recap")));
-env2.pump(500);
-env2.el("menu").click();
-check("blocked storage: today's target from memory", /Today's best/.test(env2.el("target").textContent));
-check("blocked storage: nothing trapped", env2.trapped.length === 0, env2.trapped.join(","));
+// full storage: the first writes land, later ones are refused (a stale stored copy must not reopen a slot)
+const hStore = new Map();
+const H = makeEnv({ storage: "full", store: hStore, fullAfter: 3 });
+H.pump(800);
+check("full storage: no session note while writes land", !visible(H.el("session-note")));
+flyOut(H, "full storage", 1);
+check("full storage: session-only note after a refused write", visible(H.el("session-note")));
+check("full storage: still exactly three runs", slotTexts(H).every((t) => /^[\d,]+$/.test(t)) && text(H, "launch") === "PRACTICE · UNSCORED", slotTexts(H).join("|"));
+const hStored = JSON.parse(hStore.get(DAILY_KEY) ?? "null");
+check("full storage: the stored copy is older, and the page did not trust it", (hStored?.days?.["2026-12-21"]?.attempts?.length ?? 0) < 3);
 
 console.log(`\n${passed} passed, ${failed} failed`);
 process.exit(failed ? 1 : 0);

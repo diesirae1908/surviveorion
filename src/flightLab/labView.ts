@@ -1,10 +1,10 @@
 import { PALETTE, SHIP } from "../config";
+import { droneRadius } from "../enemies";
 import { fieldLayout } from "../playView";
-import type { Ship } from "../types";
+import type { Drone, Ship } from "../types";
 import { segDist2, type Charger } from "./charger";
 import type { FocusState } from "./focus";
 import { focusDepth, focusLeft, streakCount, streakLeft } from "./focus";
-import { fmtTime } from "./rivalry";
 import { CHARGER, FOCUS } from "./tuning";
 
 /**
@@ -52,6 +52,12 @@ interface Wave {
   kind: "on" | "off";
 }
 
+/** In-flight score target under the clock (text and 0..1 fill). */
+export interface ScoreMarker {
+  text: string;
+  k: number;
+}
+
 const RIPPLE_CAP = 3;
 const WAVE_CAP = 2;
 const FOCUS_BLUE = "140, 210, 255";
@@ -63,6 +69,8 @@ export class LabView {
   private wakeHeat = 0;
   /** Split chip: text, color, seconds left. */
   private chip: { text: string; color: string; left: number } | null = null;
+  /** This frame's drones (read only, for the bait count on a locked line). */
+  private drones: readonly Drone[] = [];
 
   clear(): void {
     this.ripples.length = 0;
@@ -131,7 +139,9 @@ export class LabView {
     focus: FocusState | null,
     ship: Ship,
     shipAlive: boolean,
+    drones: readonly Drone[] = [],
   ): void {
+    this.drones = drones;
     const lay = fieldLayout(f.cssW, f.cssH, f.viewW, f.viewH);
     const s = lay.scale * f.dpr;
     ctx.save();
@@ -144,6 +154,35 @@ export class LabView {
     this.drawWake(ctx);
     for (const c of chargers) this.drawCharger(ctx, c, f);
     if (focus && shipAlive) this.drawFocusShip(ctx, focus, ship, f);
+    ctx.restore();
+  }
+
+  /** Live drones inside a committed dash corridor (what the dash would sweep now). */
+  private onLine(x0: number, y0: number, x1: number, y1: number): number {
+    let n = 0;
+    for (const d of this.drones) {
+      if (!d.alive || d.allied) continue;
+      const r = CHARGER.killRadius + droneRadius(d);
+      if (segDist2(d.x, d.y, x0, y0, x1, y1) <= r * r) n++;
+    }
+    return n;
+  }
+
+  /** "×7 ON THE LINE" in gold beside the charger, upright in screen space. */
+  private drawBaitCount(ctx: CanvasRenderingContext2D, f: ViewFrame, x: number, y: number, n: number): void {
+    const lay = fieldLayout(f.cssW, f.cssH, f.viewW, f.viewH);
+    ctx.save();
+    ctx.translate(x, y);
+    ctx.scale(1 / lay.scale, -1 / lay.scale);
+    ctx.textAlign = "center";
+    ctx.textBaseline = "middle";
+    ctx.font = '700 17px "Rajdhani", system-ui, sans-serif';
+    ctx.lineWidth = 3;
+    ctx.strokeStyle = "rgba(10, 10, 18, 0.85)";
+    const text = `×${n} ON THE LINE`;
+    ctx.strokeText(text, 0, -18);
+    ctx.fillStyle = PALETTE.gold;
+    ctx.fillText(text, 0, -18);
     ctx.restore();
   }
 
@@ -255,6 +294,9 @@ export class LabView {
       // the flight's first lock: point both ways off the line, right where
       // the pilot is (only while the pilot is actually on or near it)
       if (c.cue && shipAlive && segDist2(ship.x, ship.y, x0, y0, x1, y1) < 2.2 * 2.2) this.drawSidestep(ctx, ship, ux, uy, t);
+      // the payoff, legible before the dash: drones on the committed line
+      const bait = shipAlive ? this.onLine(x0, y0, x1, y1) : 0;
+      if (bait >= 2) this.drawBaitCount(ctx, f, x0 + ux * 1.3, y0 + uy * 1.3, bait);
     } else {
       const k = Math.min(1, c.t / CHARGER.windupTime);
       ctx.setLineDash([0.28, 0.22]);
@@ -457,7 +499,7 @@ export class LabView {
     canvas: HTMLCanvasElement,
     f: ViewFrame,
     focus: FocusState | null,
-    marker: { label: string; at: number; now: number; lead: number } | null,
+    marker: ScoreMarker | null,
   ): void {
     ctx.save();
     ctx.setTransform(f.dpr, 0, 0, f.dpr, 0, 0);
@@ -505,7 +547,7 @@ export class LabView {
     ctx: CanvasRenderingContext2D,
     f: ViewFrame,
     focus: FocusState | null,
-    marker: { label: string; at: number; now: number; lead: number } | null,
+    marker: ScoreMarker | null,
   ): void {
     const cx = f.cssW / 2;
     let y = f.safeTop + 50;
@@ -534,19 +576,15 @@ export class LabView {
       y += 20;
     }
     if (marker) {
-      const remain = marker.at - marker.now;
-      if (remain > 0 && remain <= marker.lead) {
-        const k = 1 - remain / marker.lead;
-        ctx.font = '600 13px "Rajdhani", system-ui, sans-serif';
-        ctx.fillStyle = "rgba(255, 238, 136, 0.85)";
-        ctx.fillText(`${marker.label} ${fmtTime(marker.at)}`, cx, y);
-        // a thin bar that fills as the mark comes up
-        const w = 64;
-        ctx.fillStyle = "rgba(170, 136, 68, 0.35)";
-        ctx.fillRect(cx - w / 2, y + 17, w, 2);
-        ctx.fillStyle = PALETTE.gold;
-        ctx.fillRect(cx - w / 2, y + 17, w * k, 2);
-      }
+      // the score target closing in: label and a thin bar that fills toward it
+      ctx.font = '600 13px "Rajdhani", system-ui, sans-serif';
+      ctx.fillStyle = "rgba(255, 238, 136, 0.85)";
+      ctx.fillText(marker.text, cx, y);
+      const w = 72;
+      ctx.fillStyle = "rgba(170, 136, 68, 0.35)";
+      ctx.fillRect(cx - w / 2, y + 17, w, 2);
+      ctx.fillStyle = PALETTE.gold;
+      ctx.fillRect(cx - w / 2, y + 17, w * Math.max(0, Math.min(1, marker.k)), 2);
     }
   }
 }

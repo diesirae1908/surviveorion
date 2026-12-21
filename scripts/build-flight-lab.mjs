@@ -10,8 +10,11 @@
  * - Inlines the lab CSS, the brand logo SVG and both Rajdhani weights as
  *   data: URIs. No CDN, no ES-module imports, no fetch, no media files.
  * - Sandboxes the page at build time: storage reads and writes outside the
- *   "orion.flightlab." prefix are refused (memory fallback when storage is
- *   blocked), network APIs are inert, file-based music is compiled out, and
+ *   Flight Lab 03 prefix "orion.flightlab.v3." are refused (older lab records
+ *   and live game keys are never read or written); a write the browser
+ *   refuses is kept in memory for the page and still reported as a failure
+ *   (the lab shows SESSION ONLY), network APIs are inert, file-based music is
+ *   compiled out, and
  *   src/native.ts and src/share.ts are swapped for tiny lab stubs.
  * - Verifies the result (no remote URL, no network call, no module import,
  *   no node_modules input) and refuses to write when a check fails.
@@ -24,7 +27,7 @@ import { fileURLToPath } from "node:url";
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 const SRC = path.join(ROOT, "src");
 const LAB = path.join(SRC, "flightLab");
-const DEFAULT_OUT = "/private/tmp/Orion-Flight-Lab-869052c.html";
+const DEFAULT_OUT = "/private/tmp/Orion-Flight-Lab-03.html";
 
 const argOut = process.argv.indexOf("--out");
 const OUT = argOut > 0 ? path.resolve(process.argv[argOut + 1] ?? "") : DEFAULT_OUT;
@@ -37,7 +40,7 @@ if (OUT.startsWith(ROOT + path.sep)) {
 const requireHere = createRequire(path.join(ROOT, "package.json"));
 const esbuild = createRequire(requireHere.resolve("tsx/cjs"))("esbuild");
 
-const KEY_PREFIX = "orion.flightlab.";
+const KEY_PREFIX = "orion.flightlab.v3.";
 
 /** Prepended to the bundle: the only storage and network the page can touch. */
 const SANDBOX = `
@@ -53,9 +56,11 @@ var __flightLabStorage = (function () {
       try { return real ? real.getItem(k) : null; } catch (e) { return null; }
     },
     setItem: function (k, v) {
-      if (!ok(k)) return;
+      if (!ok(k)) throw new Error("ORION Flight Lab writes only its own v3 keys");
       try { if (real) { real.setItem(k, String(v)); delete mem[k]; return; } } catch (e) {}
+      // refused, full or blocked: this page keeps the value, and the caller hears it failed
       mem[k] = String(v);
+      throw new Error("ORION Flight Lab storage refused the write");
     },
     removeItem: function (k) {
       if (!ok(k)) return;
@@ -203,7 +208,13 @@ for (const real of ["src/native.ts", "src/share.ts", "src/api.ts", "src/main.ts"
   if (inputs.includes(real)) problems.push(`shipping module bundled: ${real}`);
 }
 for (const marker of ["/*@@", "<!--@@"]) if (html.includes(marker)) problems.push(`unfilled placeholder ${marker}`);
-if (!html.includes("FLIGHT LAB · UNRANKED")) problems.push("missing UNRANKED label");
+// the page must say what it is: a local, offline Daily with unscored practice (no implied live board)
+for (const label of ["LOCAL DAILY", "PRACTICE · UNSCORED", "OFFLINE", "Not Orion's ranked Daily Patrol"]) {
+  if (!html.includes(label)) problems.push(`missing label: ${label}`);
+}
+if (/LEADERBOARD|GLOBAL RANK|WORLD RANK/i.test(html.slice(html.indexOf("<body"), html.lastIndexOf("<script>")))) {
+  problems.push("markup implies a live leaderboard");
+}
 
 if (problems.length) {
   console.error("flight lab build refused:\n  " + problems.join("\n  "));

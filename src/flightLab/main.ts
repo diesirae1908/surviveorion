@@ -1,9 +1,11 @@
 /**
- * ORION Flight Lab entry: an unranked, offline build of the real game with
- * six prototype mechanics layered on top. It boots only from the lab's own
- * page (scripts/build-flight-lab.mjs), shares no code path with the shipping
- * entry, and never reaches the network, accounts, boards or the game's own
- * saved settings. Its records live under one lab-only storage key.
+ * ORION Flight Lab 03 entry: an offline build of the real game with the lab
+ * mechanics on top and a local Daily (three scored runs per Pacific date,
+ * best score wins, then unlimited unscored practice). It boots only from the
+ * lab's own page (scripts/build-flight-lab.mjs), shares no code path with the
+ * shipping entry, and never reaches the network, accounts, boards or the
+ * game's own saved settings. Its records live under `orion.flightlab.v3.`
+ * keys on this device only: not Orion's ranked Daily Patrol.
  */
 import registry from "../../server/flags-registry.json";
 import { AudioSystem } from "../audio";
@@ -13,23 +15,44 @@ import type { ClientFlags } from "../flags";
 import * as deathFx from "../fx/deathFx";
 import * as overdriveFx from "../fx/overdriveFx";
 import { resizeWorld } from "../gameState";
-import { isControlTarget } from "../input";
 import { patrolDateStr } from "../patrolDate";
 import { Particles } from "../particles";
 import { Popups } from "../popups";
 import { Renderer } from "../render";
 import type { FxContext, World } from "../types";
+import {
+  type Attempt,
+  type DailyDay,
+  DailyBook,
+  counted,
+  dayLabel,
+  launchesLeft,
+  recordsFor,
+  resetIn,
+  winningRun,
+} from "./daily";
 import { Demo } from "./demo";
+import { type StagedKind, planForDay } from "./director";
 import type { LabEvent, RhythmPhase } from "./events";
 import { LabSynth, type MusicIntensity } from "./labAudio";
 import { LabInput } from "./labInput";
 import { LabRun } from "./labSim";
-import { LabUi } from "./labUi";
-import { LabView, type ViewFrame } from "./labView";
-import { bestScore, bestTime, cueLead, defaultLabStore, fmtTime, loadDay, saveDay, takeaway } from "./rivalry";
-import { CHARGER, FOCUS, LAB_PREFS_KEY } from "./tuning";
+import { type HomeView, LabUi, type RecapView, type SlotView } from "./labUi";
+import { LabView, type ScoreMarker, type ViewFrame } from "./labView";
+import { type RecapStats, defaultLabStore, fmtPts, fmtTime, takeaway } from "./rivalry";
+import { CHARGER, DAILY, FOCUS, LAB_PREFS_KEY } from "./tuning";
 
 type LabState = "menu" | "playing" | "paused" | "recap";
+
+/** What the main button of a screen does: a scored run, practice, or (after a date change) home. */
+type PrimaryMode = "scored" | "practice" | "home";
+
+/** The flight in the air: its launch date (a flight that crosses midnight stays on it) and slot. */
+interface Flight {
+  date: string;
+  /** The debited Daily attempt, or null for unscored practice. */
+  attempt: Attempt | null;
+}
 
 // ---------------------------------------------------------------- flags ---
 
@@ -84,17 +107,28 @@ function loadPrefs(): Prefs {
 const prefs = loadPrefs();
 const systemReduced = typeof matchMedia === "function" && matchMedia("(prefers-reduced-motion: reduce)").matches;
 let reduced = prefs.reduced ?? systemReduced;
-const savePrefs = (): void => store.set(LAB_PREFS_KEY, JSON.stringify({ sound: prefs.sound, reduced: prefs.reduced }));
+const savePrefs = (): void => {
+  store.set(LAB_PREFS_KEY, JSON.stringify({ sound: prefs.sound, reduced: prefs.reduced }));
+};
+const book = new DailyBook(store);
 
 let state: LabState = "menu";
 let demo = new Demo(renderer.viewW, renderer.viewH);
 let run: LabRun | null = null;
-let date = patrolDateStr();
+let flight: Flight | null = null;
+/** The patrol date the home screen shows (a press re-checks it before any launch). */
+let homeDate = patrolDateStr();
+/** What the home's main button showed when it was last drawn. */
+let homeMode: PrimaryMode = "scored";
+/** What the recap's main button currently shows. */
+let recapMode: PrimaryMode = "scored";
+/** When the current screen (home, pause, forfeit, recap) appeared: presses before the guard are ignored. */
+let screenAt = 0;
+let clockCheckAt = 0;
 let uiTime = 0;
 let accumulator = 0;
 let demoAccumulator = 0;
 let simHoldUntil = 0;
-let recapAt = 0;
 let last = performance.now();
 let audioCtx: AudioContext | null = null;
 let focusExplained = false;
@@ -470,7 +504,7 @@ function presentLabEvent(e: LabEvent, r: LabRun, f: ViewFrame, say: boolean): vo
     case "split": {
       const ahead = e.delta >= 0;
       const sign = ahead ? "+" : "-";
-      view.splitChip(`${fmtTime(e.at)}  ${sign}${Math.abs(e.delta).toLocaleString()} vs last flight`, ahead ? PALETTE.gold : PALETTE.redBright);
+      view.splitChip(`${fmtTime(e.at)}  ${sign}${fmtPts(Math.abs(e.delta))} vs best run`, ahead ? PALETTE.gold : PALETTE.redBright);
       if (say) synth.splitCue(ahead);
       break;
     }
@@ -478,12 +512,13 @@ function presentLabEvent(e: LabEvent, r: LabRun, f: ViewFrame, say: boolean): vo
       if (say) synth.rivalCue();
       break;
     case "rivalPassed":
-      if (e.kind === "best") {
+      if (!e.practice) {
         popups.spawn(w.ship.x, w.ship.y + 1.4, "NEW BEST TODAY", PALETTE.gold, 0.6, 1.6);
         particles.burst(w.ship.x, w.ship.y, [PALETTE.gold, PALETTE.goldPale, PALETTE.white], 36, 6, 0.9, 0.14);
         if (say) synth.newBest();
       } else {
-        popups.spawn(w.ship.x, w.ship.y + 1.3, "PAST YOUR LAST FLIGHT", PALETTE.goldPale, 0.36, 1.2);
+        // practice never claims a best: a muted, blue note only
+        popups.spawn(w.ship.x, w.ship.y + 1.3, "ABOVE DAILY BEST · PRACTICE", PRACTICE_BLUE, 0.34, 1.3);
         if (say) synth.rivalCue();
       }
       break;
@@ -492,22 +527,93 @@ function presentLabEvent(e: LabEvent, r: LabRun, f: ViewFrame, say: boolean): vo
 
 // ---------------------------------------------------------------- flow ---
 
-function refreshTarget(): void {
-  const day = loadDay(store, date);
-  const best = bestTime(day);
-  if (best <= 0) {
-    ui.setTarget(null);
-    return;
-  }
-  ui.setTarget(`Today's best ${fmtTime(best)} · ${bestScore(day).toLocaleString()} pts. Beat it.`);
+const PRACTICE_BLUE = "#8fd3ff";
+const RUNS = DAILY.attempts;
+const STAGED_TITLE: Record<StagedKind, string> = { crossfire: "CROSSFIRE", net: "THE NET", stampede: "STAMPEDE" };
+const plural = (n: number, one: string, many: string): string => `${n} ${n === 1 ? one : many}`;
+
+/** Today's course identity: the three staged attacks of the date, in flying order. */
+function courseLine(date: string): string {
+  const p = planForDay(date);
+  return `Course: ${[p.staged, p.staged2, p.intenseStaged].map((k) => STAGED_TITLE[k]).join(" · ")}`;
 }
 
-function launch(): void {
+/** Slot labels of a date: scores, forfeits, an unfinished (reloaded or quit) run, open slots. */
+function slotViews(day: DailyDay, currentId: string | null): SlotView[] {
+  const used = counted(day);
+  const win = winningRun(day);
+  const out: SlotView[] = [];
+  for (let n = 1; n <= RUNS; n++) {
+    const a = used[n - 1];
+    if (!a) {
+      out.push({ n, state: n === used.length + 1 ? "next" : "open", text: "Open", best: false, current: false });
+      continue;
+    }
+    const text = a.status === "done" ? fmtPts(a.result!.score) : a.status === "forfeit" ? "Forfeit" : "Unfinished";
+    out.push({ n, state: a.status === "flying" ? "flying" : a.status, text, best: a === win, current: a.id === currentId });
+  }
+  return out;
+}
+
+const scoredLabel = (n: number): string => (n === RUNS ? `FINAL SHOT · RUN ${n} OF ${RUNS}` : `LAUNCH · RUN ${n} OF ${RUNS}`);
+const scoredAria = (n: number): string => `Launch scored run ${n} of ${RUNS}${n === RUNS ? ", your final shot today" : ""}`;
+const PRACTICE_LABEL = "PRACTICE · UNSCORED";
+const PRACTICE_ARIA = "Fly unscored practice on today's course. Nothing is saved.";
+
+function goalLine(day: DailyDay): string {
+  const used = counted(day).length;
+  const win = winningRun(day);
+  if (used >= RUNS) {
+    return win ? `Daily complete. Best ${fmtPts(win.result!.score)} from run ${win.n}.` : "Daily complete. No score today.";
+  }
+  const n = used + 1;
+  if (n === 1) return "Run 1: learn today's course.";
+  if (n < RUNS) return `Run ${n}: bait the charger for points.`;
+  return win ? `Final shot: beat ${fmtPts(win.result!.score)}.` : "Final shot: put a score on the board.";
+}
+
+function homeView(date: string): HomeView {
+  const day = book.read(date);
+  const left = launchesLeft(day);
+  const n = RUNS - left + 1;
+  const win = winningRun(day);
+  return {
+    title: `DAILY · ${dayLabel(date).toUpperCase()}`,
+    best: win ? `Best ${fmtPts(win.result!.score)} · run ${win.n}` : null,
+    course: courseLine(date),
+    slots: slotViews(day, null),
+    goal: goalLine(day),
+    launchLabel: left > 0 ? scoredLabel(n) : PRACTICE_LABEL,
+    launchAria: left > 0 ? scoredAria(n) : PRACTICE_ARIA,
+    final: left > 0 ? null : `Next daily in ${resetIn(Date.now())}. Practice flies the same course and saves nothing.`,
+    sessionOnly: !book.persistent,
+  };
+}
+
+/** Redraw the home for the date it shows (or a new date after midnight). */
+function renderHome(): void {
+  const v = homeView(homeDate);
+  homeMode = launchesLeft(book.read(homeDate)) > 0 ? "scored" : "practice";
+  ui.renderHome(v);
+}
+
+const ready = (): boolean => uiTime - screenAt >= DAILY.pressGuard;
+const markScreen = (): void => {
+  screenAt = uiTime;
+};
+
+/** Start a flight that is already debited (scored) or unscored practice. */
+function startFlight(date: string, attempt: Attempt | null, day: DailyDay): void {
   ensureAudio();
   synth.uiTap();
-  date = patrolDateStr();
-  const day = loadDay(store, date);
-  run = new LabRun({ viewW: renderer.viewW, viewH: renderer.viewH, date, records: day });
+  flight = { date, attempt };
+  run = new LabRun({
+    viewW: renderer.viewW,
+    viewH: renderer.viewH,
+    date,
+    records: recordsFor(day, attempt?.id),
+    practice: attempt === null,
+  });
   particles.clear();
   popups.clear();
   view.clear();
@@ -515,7 +621,14 @@ function launch(): void {
   accumulator = 0;
   simHoldUntil = 0;
   state = "playing";
-  ui.showHud();
+  if (attempt) {
+    const finalShot = attempt.n === RUNS;
+    ui.showHud(`RUN ${attempt.n}/${RUNS} · LOCAL DAILY`, finalShot ? "last-shot" : "daily", !book.persistent);
+    if (finalShot) ui.showBanner("FINAL SHOT", "Run 3 of 3. Your best score counts.", "big", 2.6);
+  } else {
+    ui.showHud("PRACTICE · UNSCORED", "practice", !book.persistent);
+    ui.showBanner("PRACTICE", "Unscored. Same course, nothing saved.", "lull", 2.4);
+  }
   input.release();
   input.enabled = true;
   resumeAudio();
@@ -525,6 +638,38 @@ function launch(): void {
   last = performance.now();
 }
 
+/**
+ * The one way into a flight. `expected` is what the pressed button showed:
+ * if the Daily changed since (a new date, a run flown in another tab), the
+ * screen refreshes instead and nothing launches. A scored run is debited on
+ * takeoff; a fourth scored launch is refused by the book itself.
+ */
+function launchAs(expected: PrimaryMode, shownDate: string): boolean {
+  const date = patrolDateStr();
+  if (date !== shownDate || expected === "home") return false;
+  const day = book.read(date);
+  const mode: PrimaryMode = launchesLeft(day) > 0 ? "scored" : "practice";
+  if (mode !== expected) return false;
+  if (mode === "practice") {
+    startFlight(date, null, day);
+    return true;
+  }
+  const res = book.launch(date);
+  if (!res.ok) return false;
+  startFlight(date, res.attempt, res.day);
+  return true;
+}
+
+function launchFromHome(): void {
+  if (state !== "menu" || !ready()) return;
+  if (launchAs(homeMode, homeDate)) return;
+  // the Daily moved under this screen: show it as it is now, launch nothing
+  homeDate = patrolDateStr();
+  renderHome();
+  markScreen();
+  ui.toast("Today's Daily changed. Check it, then launch.", 3);
+}
+
 function pause(): void {
   if (state !== "playing") return;
   state = "paused";
@@ -532,7 +677,9 @@ function pause(): void {
   input.release();
   synth.setPaused(true);
   audio.setThrustLevel(0);
-  ui.showPause();
+  const a = flight?.attempt ?? null;
+  ui.showPause(a ? `RUN ${a.n} OF ${RUNS} · PAUSING NEVER USES A RUN` : "PRACTICE · UNSCORED", a !== null, a?.n ?? 0);
+  markScreen();
 }
 
 function resume(): void {
@@ -547,11 +694,33 @@ function resume(): void {
   last = performance.now();
 }
 
-function goMenu(): void {
+function askForfeit(): void {
+  const a = flight?.attempt;
+  if (state !== "paused" || !a || ui.confirming || !ready()) return;
+  ui.showConfirm(a.n);
+  markScreen();
+}
+
+function keepFlying(): void {
+  if (state !== "paused" || !ui.confirming) return;
+  ui.hideConfirm();
+  markScreen();
+}
+
+/** Deliberate forfeit, confirmed: the slot stays used and scores nothing. */
+function confirmForfeit(): void {
+  const f = flight;
+  if (state !== "paused" || !ui.confirming || !f?.attempt || !ready()) return;
+  book.forfeit(f.date, f.attempt.id);
+  goHome();
+}
+
+function goHome(): void {
   state = "menu";
   input.enabled = false;
   input.release();
   run = null;
+  flight = null;
   particles.clear();
   popups.clear();
   view.clear();
@@ -559,78 +728,199 @@ function goMenu(): void {
   synth.setPaused(false);
   audio.setThrustLevel(0);
   demo = new Demo(renderer.viewW, renderer.viewH);
-  refreshTarget();
+  homeDate = patrolDateStr();
+  renderHome();
   ui.showStart();
+  markScreen();
+}
+
+/** Score-first line under the big number: the gap to the best, never a made-up figure. */
+function gapLine(s: RecapStats, f: Flight, left: number): { text: string; up: boolean } {
+  const prev = s.prevBestScore;
+  if (!f.attempt) {
+    if (prev <= 0) return { text: "Practice: unscored, nothing saved.", up: false };
+    if (s.score > prev) return { text: `${fmtPts(s.score - prev)} above your daily best. Practice: not saved.`, up: true };
+    return { text: `${fmtPts(prev - s.score)} short of your daily best ${fmtPts(prev)}. Practice: not saved.`, up: false };
+  }
+  const runsLeft = left > 0 ? ` ${plural(left, "run", "runs")} left.` : "";
+  if (prev <= 0) return { text: `On the board: ${fmtPts(s.score)}.${runsLeft}`, up: s.score > 0 };
+  if (s.score > prev) return { text: `New best: +${fmtPts(s.score - prev)} over ${fmtPts(prev)}.${runsLeft}`, up: true };
+  if (s.score === prev) return { text: `Tied your best ${fmtPts(prev)}. The earlier run keeps it.${runsLeft}`, up: false };
+  return { text: `${fmtPts(prev - s.score)} short of your best ${fmtPts(prev)}.${runsLeft}`, up: false };
+}
+
+function splitsLine(s: RecapStats): string | null {
+  if (s.vsBest.length === 0) return null;
+  const parts = s.vsBest.map((v) => `${fmtTime(v.at)} ${v.delta >= 0 ? "+" : "-"}${fmtPts(Math.abs(v.delta))}`);
+  return `vs best run: ${parts.join(" · ")}`;
 }
 
 function endFlight(r: LabRun): void {
+  const f = flight!;
   state = "recap";
   input.enabled = false;
   input.release();
   audio.setThrustLevel(0);
-  const stats = r.recap();
-  // re-read: another tab may have flown since this flight launched
-  const day = loadDay(store, r.opts.date);
-  const firstOfDay = day.flights.length === 0;
-  day.flights.push(r.record(Date.now()));
-  if (stats.bestBait >= 3) day.taught = true;
-  saveDay(store, day);
   synth.setState(0, false, false);
-  ui.showRecap({
+  const stats = r.recap();
+  let day: DailyDay;
+  let closedElsewhere = false;
+  if (f.attempt) {
+    // the result attaches to its own slot on its launch date, once
+    const res = book.finish(f.date, f.attempt.id, r.record(Date.now()), stats.bestBait >= 3);
+    day = res.day;
+    closedElsewhere = !res.applied;
+  } else {
+    day = book.read(f.date); // practice reads, never writes
+  }
+  const left = launchesLeft(day);
+  const win = winningRun(day);
+  const isWin = f.attempt !== null && win?.id === f.attempt.id;
+  const gap = gapLine(stats, f, left);
+  let kicker: string;
+  let tone: RecapView["tone"];
+  if (!f.attempt) {
+    kicker = "PRACTICE · UNSCORED";
+    tone = "practice";
+  } else if (isWin && stats.prevBestScore > 0 && stats.score > stats.prevBestScore) {
+    kicker = `NEW BEST · RUN ${f.attempt.n} OF ${RUNS}`;
+    tone = "best";
+  } else {
+    kicker = f.attempt.n === RUNS ? `FINAL SHOT · RUN ${RUNS} OF ${RUNS}` : `RUN ${f.attempt.n} OF ${RUNS} · LOCAL DAILY`;
+    tone = left === 0 ? "final" : "daily";
+  }
+  let final: string | null = null;
+  if (left === 0) {
+    const reset = `Next daily in ${resetIn(Date.now())}.`;
+    final = win ? `Daily complete. Best ${fmtPts(win.result!.score)} from run ${win.n}. ${reset}` : `Daily complete. No score today. ${reset}`;
+  }
+  const rv: RecapView = {
+    kicker,
+    tone,
     stats,
-    bestTime: bestTime(day),
-    newBest: stats.newBestTime,
-    firstOfDay,
+    gap: closedElsewhere ? "This run was already closed in another tab: nothing new was saved." : gap.text,
+    gapUp: !closedElsewhere && gap.up,
+    splits: splitsLine(stats),
+    slots: slotViews(day, f.attempt?.id ?? null),
     takeaway: takeaway(stats),
-  });
-  recapAt = uiTime;
-  heldAtRecap = new Set(heldKeys);
+    final,
+    ...recapPrimary(f, day),
+  };
+  ui.showRecap(rv);
+  markScreen();
 }
 
-/** Fly Again: only from a fresh press, never a key still held from the flight. */
-function flyAgain(): void {
-  if (state !== "recap" || uiTime - recapAt < 0.35) return;
-  launch();
+/** The recap's main button: next scored run, practice (focus stays on Home), or Home on a new date. */
+function recapPrimary(f: Flight, day: DailyDay): Pick<RecapView, "primaryLabel" | "primaryAria" | "focus" | "hint"> {
+  if (patrolDateStr() !== f.date) {
+    recapMode = "home";
+    return { primaryLabel: "HOME · NEW DAY", primaryAria: "A new daily started. Go home to see it.", focus: "primary", hint: "A new daily is ready." };
+  }
+  const left = launchesLeft(day);
+  if (left > 0) {
+    const n = RUNS - left + 1;
+    recapMode = "scored";
+    return { primaryLabel: scoredLabel(n), primaryAria: scoredAria(n), focus: "primary", hint: "Space or Enter: next run" };
+  }
+  recapMode = "practice";
+  if (!f.attempt) {
+    return { primaryLabel: "PRACTICE AGAIN", primaryAria: PRACTICE_ARIA, focus: "primary", hint: "Space or Enter: practice again" };
+  }
+  return { primaryLabel: PRACTICE_LABEL, primaryAria: PRACTICE_ARIA, focus: "home", hint: "Practice flies today's course and saves nothing." };
+}
+
+function refreshRecapPrimary(): void {
+  if (!flight) return;
+  const p = recapPrimary(flight, book.read(flight.date));
+  ui.setRecapPrimary(p.primaryLabel, p.primaryAria, p.hint);
+}
+
+/** The recap's main button, pressed: only ever what it showed. */
+function recapGo(): void {
+  if (state !== "recap" || !ready() || !flight) return;
+  if (recapMode === "home") {
+    goHome();
+    return;
+  }
+  if (launchAs(recapMode, flight.date)) return;
+  refreshRecapPrimary();
+  markScreen();
+}
+
+/** Keyboard on the recap with no button focused: only the same kind of run as the one just flown. */
+function recapKey(): void {
+  if (!flight) return;
+  const same: PrimaryMode = flight.attempt ? "scored" : "practice";
+  if (recapMode === same) recapGo();
+}
+
+/** Once a second: a new date or a moved countdown refreshes what is on screen. */
+function clockTick(): void {
+  if (uiTime - clockCheckAt < 1) return;
+  clockCheckAt = uiTime;
+  if (state === "menu") {
+    const today = patrolDateStr();
+    if (today !== homeDate) {
+      homeDate = today;
+      markScreen(); // the button just changed under the pointer: no press carries over
+    }
+    renderHome();
+  } else if (state === "recap" && flight && recapMode !== "home" && patrolDateStr() !== flight.date) {
+    refreshRecapPrimary();
+    markScreen();
+  }
 }
 
 // ---------------------------------------------------------------- input ---
 
-const heldKeys = new Set<string>();
-let heldAtRecap = new Set<string>();
+const isActivation = (code: string): boolean => code === "Space" || code === "Enter" || code === "NumpadEnter";
 
+/**
+ * Space and Enter outside a flight act once, on the key going down, through
+ * the same guarded handlers as a click: a key repeat never acts, a key held
+ * since before the screen appeared never acts (it would need a fresh
+ * keydown), and the browser's own keyup click is cancelled so nothing fires
+ * twice. With no button focused, home launches what its button shows and the
+ * recap only repeats the same kind of run.
+ */
 document.addEventListener(
   "keydown",
   (e) => {
-    const activation = e.code === "Space" || e.code === "Enter" || e.code === "NumpadEnter";
-    if (activation && e.repeat) {
-      // a held key never re-clicks Launch, Fly Again or Resume
+    if (!isActivation(e.code)) return;
+    if (e.repeat) {
       e.preventDefault();
       e.stopPropagation();
       return;
     }
-    if (state === "recap" && activation && document.activeElement !== ui.menuBtn) {
-      e.preventDefault();
-      e.stopPropagation();
-      if (!heldAtRecap.has(e.code)) flyAgain();
-    } else if (state === "menu" && activation && !isControlTarget(e.target)) {
-      e.preventDefault();
-      launch();
+    if (state === "playing") return;
+    e.preventDefault();
+    e.stopPropagation();
+    const t = (e.target ?? document.activeElement) as HTMLElement | null;
+    const btn = t && buttons.has(t) ? (t as HTMLButtonElement) : null;
+    if (btn) {
+      if (!btn.hidden) btn.click();
+    } else if (state === "menu") {
+      launchFromHome();
+    } else if (state === "recap") {
+      recapKey();
     }
-    heldKeys.add(e.code);
   },
   true,
 );
-document.addEventListener("keyup", (e) => {
-  heldKeys.delete(e.code);
-  heldAtRecap.delete(e.code);
-});
+document.addEventListener(
+  "keyup",
+  (e) => {
+    if (isActivation(e.code) && state !== "playing") e.preventDefault();
+  },
+  true,
+);
 window.addEventListener("blur", () => {
-  heldKeys.clear();
   if (state === "playing") pause();
 });
 
 input.base.onPause = () => {
   if (state === "playing") pause();
+  else if (state === "paused" && ui.confirming) keepFlying();
   else if (state === "paused") resume();
 };
 
@@ -640,21 +930,45 @@ const tap = (el: HTMLElement, fn: () => void): void => {
     fn();
   });
 };
-tap(ui.launchBtn, () => {
-  if (state === "menu") launch();
-});
+tap(ui.launchBtn, launchFromHome);
 tap(ui.pauseBtn, pause);
-tap(ui.resumeBtn, resume);
+tap(ui.resumeBtn, () => {
+  if (!ui.confirming) resume();
+});
+// practice only: a scored run's pause card hides these and offers a deliberate forfeit instead
 tap(ui.restartBtn, () => {
-  if (state === "paused") launch(); // an abandoned flight is never recorded
+  if (state !== "paused" || !flight || flight.attempt || !ready()) return;
+  const date = patrolDateStr();
+  if (date !== flight.date) {
+    goHome(); // a new day: the home shows it, nothing launches by itself
+    return;
+  }
+  if (!launchAs("practice", date)) goHome();
 });
 tap(ui.homeBtn, () => {
-  if (state === "paused") goMenu();
+  if (state === "paused" && flight && !flight.attempt) goHome();
 });
-tap(ui.againBtn, flyAgain);
+tap(ui.forfeitBtn, askForfeit);
+tap(ui.keepBtn, keepFlying);
+tap(ui.confirmBtn, confirmForfeit);
+tap(ui.againBtn, recapGo);
 tap(ui.menuBtn, () => {
-  if (state === "recap") goMenu();
+  if (state === "recap" && ready()) goHome();
 });
+const buttons = new Set<HTMLElement>([
+  ui.launchBtn,
+  ui.pauseBtn,
+  ui.resumeBtn,
+  ui.restartBtn,
+  ui.homeBtn,
+  ui.forfeitBtn,
+  ui.keepBtn,
+  ui.confirmBtn,
+  ui.againBtn,
+  ui.menuBtn,
+  ui.soundBtn,
+  ui.motionBtn,
+]);
 tap(ui.soundBtn, () => {
   prefs.sound = !prefs.sound;
   savePrefs();
@@ -775,7 +1089,7 @@ function frame(now: number): void {
       shakeEnabled: !reduced && state === "playing",
       showHud: flying,
       showShip: true,
-      bestScore: run ? bestScore(run.rival.day) : 0,
+      bestScore: run ? run.rival.prevBestScore : 0,
       daily: false,
       unranked: true,
       touch: state === "playing" ? input.stickView() : null,
@@ -787,14 +1101,16 @@ function frame(now: number): void {
     });
     const f = viewFrame(w, alpha);
     // the start-screen demo shows the graze pips and the FOCUS ring too (it teaches two shaves)
-    view.drawWorld(ctx2d, f, active.chargers, state === "recap" ? null : active.focus, w.ship, w.phase === "playing");
-    const target = flying && run ? run.rival.target(w.time) : null;
-    const marker = target
-      ? { label: target.kind === "best" ? "TODAY'S BEST" : "LAST FLIGHT", at: target.at, now: w.time, lead: cueLead(target.at) }
+    view.drawWorld(ctx2d, f, active.chargers, state === "recap" ? null : active.focus, w.ship, w.phase === "playing", w.drones);
+    // score target: today's best Daily score, shown once this flight is within reach of it
+    const target = flying && run ? run.rival.target(w.score) : null;
+    const marker: ScoreMarker | null = target
+      ? { text: `${run!.rival.practice ? "DAILY BEST" : "TODAY'S BEST"} ${fmtPts(target.best)}`, k: target.k }
       : null;
     view.drawScreen(ctx2d, canvas, f, flying ? active.focus : null, marker);
   }
 
+  clockTick();
   synth.update();
   requestAnimationFrame(frame);
 }
@@ -805,7 +1121,7 @@ measureSafeTop();
 ui.setControls(isTouch());
 ui.setSound(prefs.sound);
 ui.setReduced(reduced);
-refreshTarget();
+renderHome();
 ui.showStart();
 document.body.classList.remove("booting");
 requestAnimationFrame(frame);

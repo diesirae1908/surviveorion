@@ -4,6 +4,65 @@ Newest first. Every substantive change gets a dated entry here (what changed,
 why, commit hash, follow-ups), committed together with the work. See
 `AGENTS.md` -> "Recording your work".
 
+## 2026-12-21 PT | Flight Lab 03: a local Daily (three scored runs, best score), seeded flights, a fairer first minute
+
+This work is local only, on `sam/orion-flight-lab-dec21`, built on 375155a. It follows Sam's brief `reports/orion-flight-lab-2026-12-21/flight-lab-03.md`, and Lucas approved this iteration. The changes are confined to `src/flightLab/`, the lab build, the two lab test scripts and this entry. No shared game file, entry point, flag, server path or live score math changed.
+
+**Local Daily**
+- Three scored launches per Pacific patrol date. The best score wins, however long the run lasted.
+- A run is debited on takeoff under a stable attempt id, and the debit survives a reload, a quit or a restart; a reloaded run shows as "Unfinished".
+- A result attaches only to its own slot, and only while that run is still flying. A lower score never replaces a higher one.
+- A scored run ends early only through a deliberate FORFEIT RUN n with a confirm, and pausing never uses a run.
+- A fourth scored launch is refused by the book itself, from every button and from a second tab.
+- After three runs, PRACTICE · UNSCORED flies the same course and never writes anything.
+- The home screen shows the date, the course, the best score, three slots, the goal and a button labelled with the run number. The final shot has its own cue. A final summary shows the winning run and when the Daily resets.
+- The recap leads with the score and gives the gap to the best plus splits against the best run.
+- The labels LOCAL DAILY · OFFLINE and "Not Orion's ranked Daily Patrol" make clear this is not the ranked Daily.
+- Keys and presses are guarded:
+  - The next run needs a fresh press after a 0.35 s guard.
+  - Key repeat and held keys never fire.
+  - A date change or a mode change refreshes the screen and launches nothing.
+  - A flight that crosses midnight stays on its launch date.
+
+**Records**
+- Records live only under `orion.flightlab.v3.` keys. Older lab keys and live keys are never read or written.
+- Every write re-reads storage and merges in this page's own copy, so a refused or full storage shows SESSION ONLY and still allows only three runs.
+- The build sandbox now refuses non-v3 keys and reports failed writes. Its old UNRANKED assertion is replaced by checks for the LOCAL DAILY, PRACTICE · UNSCORED and OFFLINE labels.
+
+**Play**
+- Every simulation call runs on a lab generator seeded from the date and restored in `finally`, so the same input on the same date and size replays exactly under any ambient Math.random.
+- Tuning keeps the first visible aim near 12 s and the first lock at 1.05 s or more, and the teaching charger now dashes once.
+  - Locks ramp to 0.55 s only by 90 s, and one charger attacks at a time until 60 s.
+  - After a landed dash there is a 1.6 s breather (0.7 s after 60 s), with no ambient pop near the pilot.
+  - Ambient, formations and lab drones are slower through the first minute, staged waves are lighter, and a power drops at 22.6 s.
+  - The twin pair moved from 50 s to 64.5 s and every other cycle.
+  - THE NET now leaves a door, and drops ring points that fall outside the field. The repeated 36.53 s deaths came from those points being clamped onto a cornered pilot.
+- A locked charger shows "×N ON THE LINE" when a swarm sits on its path.
+- Survival for 02's demo pilot (normal cruise, same autopilot) on Sam's ten dates:
+
+  | Field | Reached 60 s in 02 | Reached 60 s in 03 |
+  |---|---|---|
+  | 16x10 | 1/10 | 7/10 |
+  | 10x16 | 3/10 | 9/10 |
+
+  Over 80 dates it reached 60 s in 51/80 (16x10) and 55/80 (10x16), against 14/80 in 02. Flights still end: median about 90 s, with many charger deaths.
+
+**Checks**
+All runs used Node 22.24.0, offline, TZ=UTC.
+- `tsc --noEmit` is clean.
+- `scripts/test-flight-lab.ts` passed 163/163 (was 125). It adds seeded replay, the Daily book, storage failure, risk and reward, the breather and survival.
+- The boot test passed 109/109 on `/private/tmp/Orion-Flight-Lab-03.html` (was 41). It covers three runs with a lower last score, a reload mid-run, forfeit, held and early keys, practice after the cap, a second tab, rollover, a flight across midnight, blocked and full storage, and isolation.
+- sim-test passed, no-em-dash passed, and `git diff --check` is clean.
+
+**Expectations that changed**
+- The late lock check moved to 95 s.
+- The solo attack limit is now 60 s.
+- The pair checks moved to 64.5 s and allow FOCUS-stretched lock timing.
+- The scripted pilot's first-charger bait check is 5/6 for any kill and 3/6 for 3+ kills, because the teaching charger dashes once.
+
+**Not run**
+No browser, device, audio or touch check was run, so layout fit is checked against the CSS only.
+
 ## 2026-12-21 PT | Flight Lab 02: gentler opening, twin chargers, two-graze FOCUS
 
 Local only on `sam/orion-flight-lab-dec21`, built on bac18eb (Sam, `reports/orion-flight-lab-2026-12-21/flight-lab-02.md`, Lucas approved the second iteration). Only `src/flightLab/`, the two lab test scripts and this entry changed. Controls, ship speed, the scoring engine, the red charger, the menu demo, retry and rivalry all stay as they were. The post-death credit fix is kept.

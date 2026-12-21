@@ -1,10 +1,10 @@
 import type { LabEvent } from "./events";
-import { FOCUS, LAB_KEY_PREFIX, LAB_STORAGE_KEY, RIVAL } from "./tuning";
+import { FOCUS, LAB_V3_PREFIX, RIVAL } from "./tuning";
 
 /**
- * Personal rivalry, isolated by patrol day and by a lab-only storage key.
- * Nothing here is ever sent anywhere, and nothing is invented: every cue
- * compares against a flight this device actually flew today.
+ * Personal rivalry for the local Daily, score first. Nothing here is ever sent
+ * anywhere, and nothing is invented: every cue compares against a scored run
+ * this device actually flew on this patrol date.
  */
 export interface FlightRecord {
   /** Survival seconds. */
@@ -20,16 +20,12 @@ export interface FlightRecord {
   at: number;
 }
 
+/** The scored runs a flight compares against (finished Daily runs of its date). */
 export interface DayRecords {
   date: string;
   flights: FlightRecord[];
   /** Pilot already baited a charger for 3+ kills: the hint can rest. */
   taught: boolean;
-}
-
-interface StoreShape {
-  v: 1;
-  days: Record<string, DayRecords>;
 }
 
 /** Minimal Storage surface (window.localStorage or a test double). */
@@ -38,14 +34,22 @@ export interface KeyValue {
   setItem(key: string, value: string): void;
 }
 
-/** Best-effort storage: lab keys only, memory fallback when storage is missing or refuses. */
+/**
+ * Best-effort storage for Flight Lab 03 keys only (`orion.flightlab.v3.`).
+ * `set` reports whether the browser kept the value; a refused or full storage
+ * keeps it in memory for this page and answers false.
+ */
 export class LabStore {
   private mem = new Map<string, string>();
 
   constructor(private kv: KeyValue | null) {}
 
+  static allowed(key: string): boolean {
+    return key.startsWith(LAB_V3_PREFIX);
+  }
+
   get(key: string): string | null {
-    if (!key.startsWith(LAB_KEY_PREFIX)) return null;
+    if (!LabStore.allowed(key)) return null;
     if (this.kv) {
       try {
         const v = this.kv.getItem(key);
@@ -57,14 +61,17 @@ export class LabStore {
     return this.mem.get(key) ?? null;
   }
 
-  set(key: string, value: string): void {
-    if (!key.startsWith(LAB_KEY_PREFIX)) return;
+  /** True when the browser's storage accepted the value (memory always keeps it). */
+  set(key: string, value: string): boolean {
+    if (!LabStore.allowed(key)) return false;
     this.mem.set(key, value);
-    if (!this.kv) return;
+    if (!this.kv) return false;
     try {
       this.kv.setItem(key, value);
+      return true;
     } catch {
-      // quota or privacy mode: memory keeps this session going
+      // quota, privacy mode or the page sandbox: memory keeps this session going
+      return false;
     }
   }
 }
@@ -80,126 +87,90 @@ export function defaultLabStore(): LabStore {
   return new LabStore(kv);
 }
 
-function readShape(store: LabStore): StoreShape {
-  try {
-    const raw = store.get(LAB_STORAGE_KEY);
-    if (raw) {
-      const j = JSON.parse(raw) as StoreShape;
-      if (j && j.v === 1 && j.days && typeof j.days === "object") return j;
-    }
-  } catch {
-    // unreadable: start clean
-  }
-  return { v: 1, days: {} };
-}
-
-function validFlight(f: unknown): f is FlightRecord {
-  const o = f as FlightRecord;
-  return !!o && typeof o.time === "number" && Number.isFinite(o.time) && typeof o.score === "number" && Array.isArray(o.splits);
-}
-
-export function loadDay(store: LabStore, date: string): DayRecords {
-  const day = readShape(store).days[date];
-  if (!day || !Array.isArray(day.flights)) return { date, flights: [], taught: false };
-  return { date, flights: day.flights.filter(validFlight), taught: day.taught === true };
-}
-
-export function saveDay(store: LabStore, day: DayRecords): void {
-  const shape = readShape(store);
-  shape.days[day.date] = { date: day.date, flights: day.flights.slice(-RIVAL.maxFlights), taught: day.taught };
-  const keep = Object.keys(shape.days).sort().slice(-RIVAL.maxDays);
-  const days: Record<string, DayRecords> = {};
-  for (const k of keep) days[k] = shape.days[k];
-  store.set(LAB_STORAGE_KEY, JSON.stringify({ v: 1, days }));
-}
-
-export function bestTime(day: DayRecords): number {
-  return day.flights.reduce((m, f) => Math.max(m, f.time), 0);
-}
-
 export function bestScore(day: DayRecords): number {
   return day.flights.reduce((m, f) => Math.max(m, f.score), 0);
 }
 
-export function lastFlight(day: DayRecords): FlightRecord | null {
-  return day.flights.length > 0 ? day.flights[day.flights.length - 1] : null;
+/** The highest-scoring run (the earliest one on a tie), or null. */
+export function bestFlight(day: DayRecords): FlightRecord | null {
+  let best: FlightRecord | null = null;
+  for (const f of day.flights) if (!best || f.score > best.score) best = f;
+  return best;
 }
 
-/** Most recent prior flight that reached split `k` (1 = 30 s). */
-export function comparableFor(day: DayRecords, k: number): FlightRecord | null {
-  for (let i = day.flights.length - 1; i >= 0; i--) {
-    if (day.flights[i].splits.length >= k) return day.flights[i];
-  }
-  return null;
-}
-
-/** Seconds of warning before reaching a prior time `at`. */
-export function cueLead(at: number): number {
-  return Math.max(RIVAL.leadMin, Math.min(RIVAL.leadMax, at * RIVAL.leadFraction));
+/** One split against the best run: score at a 30 s mark both runs reached. */
+export interface SplitDelta {
+  at: number;
+  score: number;
+  delta: number;
 }
 
 /**
- * Live comparison for one flight against the records as they stood at
- * launch (the flight in progress never compares against itself).
+ * Live comparison for one flight against the scored runs as they stood at
+ * launch (the flight in progress never compares against itself). Practice
+ * compares too, but can never claim a best.
  */
 export class RivalTracker {
   readonly splits: number[] = [];
-  readonly prevBestTime: number;
   readonly prevBestScore: number;
-  readonly lastTime: number;
-  private cued = { last: false, best: false };
-  private passed = { last: false, best: false };
-  newBestTime = false;
-  /** Latest split delta shown, for the HUD (null = none to show). */
-  lastSplit: { at: number; delta: number } | null = null;
+  /** The best run's splits (targets where comparable). */
+  readonly bestSplits: number[];
+  readonly practice: boolean;
+  /** Every split shared with the best run, in order. */
+  readonly vsBest: SplitDelta[] = [];
+  private cued = false;
+  private passed = false;
+  /** This flight's score passed a real earlier best (Daily runs only). */
+  newBest = false;
+  /** Practice passed the Daily best (never stored, never a best). */
+  aboveInPractice = false;
 
-  constructor(readonly day: DayRecords) {
-    this.prevBestTime = bestTime(day);
+  constructor(
+    readonly day: DayRecords,
+    opts: { practice?: boolean } = {},
+  ) {
+    this.practice = opts.practice === true;
     this.prevBestScore = bestScore(day);
-    this.lastTime = lastFlight(day)?.time ?? 0;
+    this.bestSplits = [...(bestFlight(day)?.splits ?? [])];
   }
 
-  /** Marker to draw now: the next prior time still ahead, if any. */
-  target(now: number): { kind: "last" | "best"; at: number } | null {
-    const opts: { kind: "last" | "best"; at: number }[] = [];
-    if (this.prevBestTime > 0 && now < this.prevBestTime) opts.push({ kind: "best", at: this.prevBestTime });
-    if (this.lastTime > 0 && now < this.lastTime && this.lastTime < this.prevBestTime) opts.push({ kind: "last", at: this.lastTime });
-    opts.sort((a, b) => a.at - b.at);
-    return opts[0] ?? null;
+  /** Score target to show now (today's best while it is still ahead), or null. */
+  target(score: number): { best: number; k: number } | null {
+    const best = this.prevBestScore;
+    if (best <= 0 || score >= best) return null;
+    const k = score / best;
+    return k >= RIVAL.cueAt ? { best, k } : null;
+  }
+
+  /** Next split target from the best run, if that run reached it. */
+  nextSplitTarget(): number | null {
+    const k = this.splits.length;
+    return k < this.bestSplits.length ? this.bestSplits[k] : null;
   }
 
   step(now: number, score: number, alive: boolean, events: LabEvent[]): void {
     if (!alive) return;
+    const s = Math.round(score);
     const k = this.splits.length + 1;
     if (now >= k * RIVAL.splitEvery) {
-      this.splits.push(Math.round(score));
-      const cmp = comparableFor(this.day, k);
-      if (cmp) {
-        const delta = Math.round(score) - cmp.splits[k - 1];
-        this.lastSplit = { at: k * RIVAL.splitEvery, delta };
+      this.splits.push(s);
+      if (this.bestSplits.length >= k) {
+        const delta = s - this.bestSplits[k - 1];
+        this.vsBest.push({ at: k * RIVAL.splitEvery, score: s, delta });
         events.push({ type: "split", at: k * RIVAL.splitEvery, delta });
       }
     }
-    const best = this.prevBestTime;
-    const last = this.lastTime;
-    // "last" only matters when it is a different, earlier mark than the best
-    const lastDistinct = last > 0 && last < best;
-    if (lastDistinct && !this.cued.last && now >= last - cueLead(last) && now < last) {
-      this.cued.last = true;
-      events.push({ type: "rivalCue", kind: "last", at: last });
+    const best = this.prevBestScore;
+    if (best <= 0) return;
+    if (!this.cued && s >= best * RIVAL.cueAt && s < best) {
+      this.cued = true;
+      events.push({ type: "rivalCue", best });
     }
-    if (lastDistinct && !this.passed.last && now > last) {
-      this.passed.last = true;
-      events.push({ type: "rivalPassed", kind: "last", at: last });
-    }
-    if (best > 0 && !this.cued.best && now >= best - cueLead(best) && now < best) {
-      this.cued.best = true;
-      events.push({ type: "rivalCue", kind: "best", at: best });
-    }
-    if (best > 0 && !this.passed.best && now > best) {
-      this.passed.best = true;
-      this.newBestTime = true;
-      events.push({ type: "rivalPassed", kind: "best", at: best });
+    if (!this.passed && s > best) {
+      this.passed = true;
+      if (this.practice) this.aboveInPractice = true;
+      else this.newBest = true;
+      events.push({ type: "rivalPassed", best, practice: this.practice });
     }
   }
 }
@@ -217,11 +188,13 @@ export interface RecapStats {
   chargersSeen: number;
   chargerDashes: number;
   diedToCharger: boolean;
-  newBestTime: boolean;
-  /** Today's best survival before this flight (0 = none). */
-  prevBestTime: number;
-  /** Delta at the last split shared with a prior flight, if any. */
-  lastSplit: { at: number; delta: number } | null;
+  /** Passed a real earlier Daily best in flight (practice never sets it). */
+  newBest: boolean;
+  practice: boolean;
+  /** Today's best Daily score before this flight (0 = none). */
+  prevBestScore: number;
+  /** Splits against the best run, where both reached the mark. */
+  vsBest: SplitDelta[];
 }
 
 export const fmtTime = (s: number): string => {
@@ -229,27 +202,25 @@ export const fmtTime = (s: number): string => {
   return `${Math.floor(t / 60)}:${String(t % 60).padStart(2, "0")}`;
 };
 
-/** Next 30 s mark after `t`. */
-export function nextMark(t: number): number {
-  return (Math.floor(t / RIVAL.splitEvery) + 1) * RIVAL.splitEvery;
-}
+export const fmtPts = (n: number): string => Math.round(n).toLocaleString("en-US");
 
 /** One truthful, actionable line for the recap. Every branch reads a real stat. */
 export function takeaway(s: RecapStats): string {
   if (s.diedToCharger) return "The charger only goes where its line points. Sidestep the moment the line turns solid.";
-  if (s.newBestTime) return `New best today at ${fmtTime(s.time)}. Next mark: ${fmtTime(nextMark(s.time))}.`;
-  if (s.chargerDashes > 0 && s.baitKills === 0) return "Lure the red charger through a swarm: its dash kills everything on the line.";
-  if (s.time < 12) return "Early drones are slow. Drift into open lanes instead of racing, and grab the first power.";
+  if (s.newBest && s.prevBestScore > 0) {
+    return `New best by ${fmtPts(s.score - s.prevBestScore)}. Bait earlier and the multiplier carries further.`;
+  }
+  if (s.chargerDashes > 0 && s.baitKills === 0) return "Stand behind a swarm when the charger aims: its dash clears the whole line for points.";
+  if (s.time < 12) return "Early drones are slow. Drift into open lanes, grab the first power, wait for the charger at 12 s.";
+  const behind = [...s.vsBest].reverse().find((v) => v.delta < 0);
+  if (behind) {
+    return `${fmtPts(-behind.delta)} behind your best run at ${fmtTime(behind.at)}. Line up a charger before that mark.`;
+  }
   if (s.focus === 0) {
     return s.bestStreak > 0
       ? `Best near-miss streak: ${s.bestStreak} of ${FOCUS.needed}. Shave a second, different drone within ${FOCUS.window} seconds for FOCUS.`
       : `Shave past two different drones within ${FOCUS.window} seconds to trigger FOCUS: the swarm slows to a crawl.`;
   }
-  if (s.lastSplit && s.lastSplit.delta < 0) {
-    return `You were ${Math.abs(s.lastSplit.delta).toLocaleString()} behind your last flight at ${fmtTime(s.lastSplit.at)}. Bait more charger kills early.`;
-  }
-  if (s.prevBestTime > 0 && s.time < s.prevBestTime) {
-    return `${fmtTime(s.prevBestTime - s.time)} short of today's best. The charger is your biggest scorer: ${s.bestBait} in one dash so far.`;
-  }
+  if (s.bestBait < 5) return `Best charger dash: ${s.bestBait} kills. A longer line behind you pays more, if you sidestep in time.`;
   return `Best chain ${s.maxChain}. Every 5 kills inside 2 seconds pays a chain bonus.`;
 }

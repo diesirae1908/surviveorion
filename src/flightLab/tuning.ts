@@ -4,7 +4,7 @@
  */
 
 /** Version cue shown on the start screen, HUD and recap. */
-export const LAB_VERSION = "FLIGHT LAB 02";
+export const LAB_VERSION = "FLIGHT LAB 03";
 
 /** Near misses as a skill: two distinct grazes in a short window. */
 export const FOCUS = {
@@ -45,16 +45,27 @@ export const CHARGER = {
   lockTime: 0.55,
   /** The first lock of every flight holds at least this long (sim seconds). */
   firstLockTime: 1.05,
-  /** Later locks ramp from lockRampFrom back to lockTime between these flight times. */
-  lockRampFrom: 0.85,
+  /**
+   * Later locks ramp from lockRampFrom back to lockTime between these flight
+   * times (Flight Lab 03: the simple escape stays forgiving through the first
+   * minute and only reaches the original 0.55 s in the late game).
+   */
+  lockRampFrom: 0.95,
   lockRampStart: 14,
-  lockRampEnd: 34,
+  lockRampEnd: 90,
   /** Chargers attacking (windup to dash) at once; extras hold at their post, never dropped. */
   maxAttackers: 2,
-  /** Before this flight time only one charger attacks at a time. */
-  soloUntil: 25,
+  /** Before this flight time only one charger attacks at a time (the pair arrives after it). */
+  soloUntil: 60,
   /** A held charger starts its windup no sooner than this after another's lock. */
   attackGap: 0.6,
+  /**
+   * Room to recover: after a dash lands, no other charger starts its windup
+   * for this long (sim seconds), so a second burst never stacks on the first.
+   */
+  restAfterDash: 1.6,
+  /** From the cycles on the rest shortens to this. */
+  restAfterDashLate: 0.7,
   /** Dash speed along the committed path (world units/s). */
   dashSpeed: 25,
   /** Path stops this far inside the wall. */
@@ -97,9 +108,45 @@ export const RHYTHM = {
   /** Inside a cycle: pressure, staged attack, relief. */
   cycleStagedAt: 10,
   cycleReliefAt: 19,
-  /** Engine ambient kept during the launch (0-10 s), easing back to full by learnEase. */
+  /** Engine ambient kept during the launch (0-10 s). */
   launchAmbient: 0.25,
+  /** The launch standoff for engine telegraphs ends here. */
   learnEase: 18,
+  /**
+   * Flight Lab 03: share of the engine's own ambient rate kept, by flight time
+   * (piecewise linear between the points, full from the last one). The
+   * first minute is where 02 lost most pilots, so it ramps instead of jumping.
+   */
+  ambientCurve: [
+    [10, 0.25],
+    [18, 0.26],
+    [30, 0.34],
+    [45, 0.46],
+    [60, 0.66],
+    [85, 1],
+  ] as readonly (readonly [number, number])[],
+  /** Speed scale for engine-placed drones (ambient, formations) by the time they appear. */
+  enginePaceCurve: [
+    [30, 0.85],
+    [60, 0.92],
+    [80, 1],
+  ] as readonly (readonly [number, number])[],
+  /** Speed of lab-placed drones (packs, bait lines) by flight time when a beat names none. */
+  labSpeedCurve: [
+    [20, 0.8],
+    [60, 0.9],
+    [80, 1],
+  ] as readonly (readonly [number, number])[],
+  /** Share of the engine's formation and evolution cadence kept, by flight time. */
+  formationCurve: [
+    [16, 0.4],
+    [45, 0.5],
+    [60, 0.7],
+    [85, 1],
+  ] as readonly (readonly [number, number])[],
+  /** After a charger dash lands: this long with no new arrivals and a wide standoff. */
+  recoverAfterDash: 2.0,
+  recoverStandoff: 3.2,
   /**
    * Launch standoff for engine ambient telegraphs: travel x (10 - t) + standoff
    * world units from the pilot, so nothing popping in the launch can reach an
@@ -110,34 +157,42 @@ export const RHYTHM = {
   /** No engine formation before this flight time (the first one waits, it is not dropped). */
   firstFormationAt: 16,
   /** Extra ambient spawns per second layered on the engine ramp. */
-  learnExtra: 0.5,
-  intenseExtra: 1.4,
-  cycleExtraBase: 1.2,
-  cycleExtraGrowth: 0.25,
+  learnExtra: 0,
+  intenseExtra: 0.5,
+  cycleExtraBase: 0.9,
+  cycleExtraGrowth: 0.3,
   /** Lab packs never telegraph closer than this to the pilot. */
   packMinDist: 2.8,
   /** Launch-window packs keep farther off. */
   openingMinDist: 4.2,
 };
 
-/** Rivalry cues. */
+/** Rivalry cues (score first). */
 export const RIVAL = {
   splitEvery: 30,
-  /** Cue lead before a prior time: 35% of it, clamped. */
-  leadFraction: 0.35,
-  leadMin: 1.5,
-  leadMax: 5,
-  /** Flights kept per patrol day, and days kept. */
-  maxFlights: 40,
+  /** The in-flight target cue shows once the score reaches this share of today's best. */
+  cueAt: 0.75,
+  /** Days of local Daily records kept. */
   maxDays: 7,
 };
 
+/** The local Daily: three scored launches per patrol date, best score wins. */
+export const DAILY = {
+  attempts: 3,
+  /** A fresh press is needed this long after a screen appears (seconds). */
+  pressGuard: 0.35,
+};
+
 /**
- * Lab-only storage key: never shared with the shipping game. Flight Lab 02
- * changed the balance, so its records live under v2 and the v1 records stay
- * exactly as they were (never read, never written).
+ * Lab-only storage. Flight Lab 03 keeps every record under its own v3
+ * namespace: the Daily book and its preferences. Older labs' keys (v1, v2 and
+ * prefs.v1) and the shipping game's storage are never read or written.
  */
-export const LAB_STORAGE_KEY = "orion.flightlab.v2";
-export const LAB_V1_STORAGE_KEY = "orion.flightlab.v1";
-export const LAB_PREFS_KEY = "orion.flightlab.prefs.v1";
+export const LAB_DAILY_KEY = "orion.flightlab.v3.daily";
+export const LAB_PREFS_KEY = "orion.flightlab.v3.prefs";
+/** A one-byte write at boot tells whether this browser keeps the Daily between visits. */
+export const LAB_PROBE_KEY = "orion.flightlab.v3.probe";
+export const LAB_V3_PREFIX = "orion.flightlab.v3.";
+/** Older labs, named only so the tests can prove they stay untouched. */
+export const LAB_OLDER_KEYS = ["orion.flightlab.v1", "orion.flightlab.v2", "orion.flightlab.prefs.v1"] as const;
 export const LAB_KEY_PREFIX = "orion.flightlab.";

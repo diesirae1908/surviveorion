@@ -6,25 +6,29 @@ import type { LabEvent, RhythmPhase } from "./events";
 import { RHYTHM } from "./tuning";
 
 /**
- * Rhythm director (Flight Lab 02): shapes the real engine run on SIM time.
+ * Rhythm director (Flight Lab 03): shapes the real engine run on SIM time.
  *
  *   0-10s   launch: a useful power beside the ship, light slow targets, a
- *           third of the engine's ambient and no formation, so a new pilot
+ *           quarter of the engine's ambient and no formation, so a new pilot
  *           learns to steer in the open
  *   10-25s  learn the charger: a short line of drones lines up in front of
- *           the first red charger, which aims near 12 s and holds its first
- *           lock a full second; a second charger from a new angle later
- *   25-45s  two staged waves, each followed by a short relief
- *   45-60s  intense: the swarm tide with one quick charger, the twin
- *           charger pair at 50 s, then a third staged pattern
- *   60s+    cycles of pressure, a staged attack, relief; escalating, with a
- *           twin pair every other cycle
+ *           the first red charger, which aims near 12 s, holds its first
+ *           lock a full second and dashes once; a second charger from a new
+ *           angle at 18 s, then a power drop to fly for
+ *   25-45s  two lighter staged waves, each followed by a short relief
+ *   45-60s  intense: the swarm tide with one quick charger and its bait
+ *           line, then the day's third staged pattern
+ *   60s+    cycles of pressure, a staged attack, relief; escalating, with
+ *           the twin charger pair from 64.5 s and every other cycle
  *
- * Layout is written along the field's long axis and short axis, so a
- * portrait phone (10 x 16+) gets the same script turned 90 degrees instead
- * of packs squeezed onto the ship. Every decision comes from the patrol date
- * (lab RNG, never the engine's seeded streams) and the clock, so a retry on
- * the same day replays the same script and a new day varies it.
+ * After every landed dash the field breathes (no ambient pop, no next
+ * windup for a moment), and the first minute's lab drones fly a little
+ * slower; the course's own beats never move. Layout is written along the
+ * field's long axis and short axis, so a portrait phone (10 x 16+) gets the
+ * same script turned 90 degrees instead of packs squeezed onto the ship.
+ * Every decision comes from the patrol date (lab RNG, never the engine's
+ * seeded streams) and the clock, so all three runs and practice on one day
+ * fly the same course and a new day varies it.
  */
 export type StagedKind = "crossfire" | "net" | "stampede";
 
@@ -42,7 +46,7 @@ export interface DayPlan {
   teachTilt: number;
   /** Second charger comes in on the + (1) or - (-1) half of the short axis. */
   secondVertical: 1 | -1;
-  /** The 50 s twin pair: first angle (long-axis frame) and the turn to the second. */
+  /** The first twin pair (64.5 s): first angle (long-axis frame) and the turn to the second. */
   pairAngle: number;
   pairTurn: number;
   /** The 45 s tide charger's angle (long-axis frame). */
@@ -119,14 +123,28 @@ export function cycleIndexAt(t: number): number {
   return t < RHYTHM.cyclesFrom ? -1 : Math.floor((t - RHYTHM.cyclesFrom) / RHYTHM.cycleLength);
 }
 
+/** Piecewise linear lookup: flat before the first point, flat after the last. */
+export function curveAt(curve: readonly (readonly [number, number])[], t: number): number {
+  if (t <= curve[0][0]) return curve[0][1];
+  for (let i = 1; i < curve.length; i++) {
+    const [t1, v1] = curve[i];
+    if (t <= t1) {
+      const [t0, v0] = curve[i - 1];
+      return v0 + (v1 - v0) * ((t - t0) / (t1 - t0));
+    }
+  }
+  return curve[curve.length - 1][1];
+}
+
 /** Share of the engine's own ambient rate kept (1 = untouched). */
 export function ambientScale(t: number): number {
   if (t < RHYTHM.learnFrom) return RHYTHM.launchAmbient;
-  if (t < RHYTHM.learnEase) {
-    const k = (t - RHYTHM.learnFrom) / (RHYTHM.learnEase - RHYTHM.learnFrom);
-    return RHYTHM.launchAmbient + (1 - RHYTHM.launchAmbient) * k;
-  }
-  return 1;
+  return curveAt(RHYTHM.ambientCurve, t);
+}
+
+/** Share of the engine's formation and evolution cadence kept (1 = untouched). */
+export function formationScale(t: number): number {
+  return curveAt(RHYTHM.formationCurve, t);
 }
 
 /** Extra ambient spawns per second the director adds (negative = thinned). */
@@ -174,6 +192,8 @@ export class Director {
   private slow: { x: number; y: number; speed: number }[] = [];
   /** Telegraphs already checked (the lab's own are added as they are placed). */
   private seenTelegraphs = new WeakSet<object>();
+  /** Drones that already took their pace (each one exactly once). */
+  private paced = new WeakSet<object>();
   phase: RhythmPhase = "launch";
   /** Patterns started this flight, for the recap and tests. */
   readonly log: { at: number; what: string; x?: number; y?: number }[] = [];
@@ -231,6 +251,19 @@ export class Director {
       w.assemblyTimer += dt;
       return;
     }
+    // formations and evolutions run on a slower clock through the first
+    // minute (the clock alone: the course stays the same whatever the pilot does)
+    const fk = formationScale(t);
+    if (fk < 1) {
+      w.formationTimer -= (1 - fk) * dt;
+      w.assemblyTimer += (1 - fk) * dt;
+    }
+    if (this.recovering) {
+      // a breather after a dash: ambient pops wait, the course's own beats run on
+      w.sustainedSpawnCooldown = Math.max(w.sustainedSpawnCooldown, dt * 2);
+      w.spawnAccumulator = Math.min(w.spawnAccumulator, 0.5);
+      return;
+    }
     // the engine adds its own rate this tick; hand back the share the
     // opening does not want (the engine's draws per spawn are unchanged)
     const keep = ambientScale(t);
@@ -255,10 +288,15 @@ export class Director {
     return 0;
   }
 
+  /** Room to recover right after a charger dash lands (no arrivals, wide standoff). */
+  get recovering(): boolean {
+    return this.world.time - this.host.chargerStats.lastImpactAt < RHYTHM.recoverAfterDash;
+  }
+
   /** Engine telegraphs that appeared this tick, moved off the pilot in the opening. */
   private spaceEngineTelegraphs(): void {
     const w = this.world;
-    const min = Director.ambientStandoff(w.time);
+    const min = Math.max(Director.ambientStandoff(w.time), this.recovering ? RHYTHM.recoverStandoff : 0);
     for (const t of w.spawnTelegraphs) {
       if (this.seenTelegraphs.has(t)) continue;
       this.seenTelegraphs.add(t);
@@ -289,9 +327,20 @@ export class Director {
         if (i < 0) continue;
         // popped this tick and already moved once: its previous spot is the telegraph
         const d = w.drones.find((dr) => dr.alive && dr.prevX === e.x && dr.prevY === e.y);
-        if (d) d.speedMultiplier *= this.slow[i].speed;
+        if (d) {
+          d.speedMultiplier *= this.slow[i].speed;
+          this.paced.add(d);
+        }
         this.slow.splice(i, 1);
       }
+    }
+    // every other new drone (engine ambient, formations) takes the first
+    // minute's pace once, when it first appears
+    const pace = curveAt(RHYTHM.enginePaceCurve, w.time);
+    for (const d of w.drones) {
+      if (this.paced.has(d)) continue;
+      this.paced.add(d);
+      if (pace !== 1) d.speedMultiplier *= pace;
     }
     if (w.phase !== "playing") return;
     const t = w.time;
@@ -329,55 +378,55 @@ export class Director {
       first.vy = 0;
     }
     // light, slow targets far from the ship: room to learn the stick
-    this.add(0.6, (d) => d.packAt(d.pt(-s * 5.4, -1.4), 4, 0.8, 1.3, "targets", { speed: 0.5, minDist: RHYTHM.openingMinDist }));
+    this.add(0.6, (d) => d.packAt(d.pt(-s * 5.4, -1.4), 3, 0.8, 1.3, "targets", { speed: 0.5, minDist: RHYTHM.openingMinDist }));
     this.add(4.2, (d) => d.packAt(d.pt(-s * 2.6, 3.6), 3, 0.6, 1.3, "targets", { speed: 0.5, minDist: RHYTHM.openingMinDist }));
     // the teaching moment: a short line of drones in front of the first
     // charger, so its dash clears them if the pilot keeps the line in between
     const teachAngle = (s > 0 ? 0 : Math.PI) + p.teachTilt;
     this.add(8.4, (d) => d.lineSwarm(teachAngle, 6, 0.95, 0.46, 1.3, "teach-swarm", 0.7));
-    this.add(10.0, (d) => d.charger(teachAngle, 2, 0.9, d.host.teachHint, "teach-charger"));
+    // one dash only: the second encounter waits its turn instead of stacking
+    this.add(10.0, (d) => d.charger(teachAngle, 1, 0.9, d.host.teachHint, "teach-charger"));
     // learn: a second charger from a new angle, with its own line to bait
     const second = s > 0 ? Math.PI - p.secondVertical * 0.62 : p.secondVertical * 0.62;
-    this.add(15.0, (d) => d.packAt(d.pt(s * 3.6, -p.secondVertical * 3.0), 5, 0.9, 1.3, "pack", { speed: 0.8 }));
-    this.add(17.2, (d) => d.lineSwarm(second, 6, 0.95, 0.46, 1.3, "second-swarm", 0.85));
-    this.add(18.6, (d) => d.charger(second, 2, 0.8, false, "second-charger"));
-    this.add(22.5, (d) => d.packAt(d.pt(-s * 4.2, p.secondVertical * 2.6), 6, 1.0, 1.2, "pack"));
+    this.add(17.0, (d) => d.lineSwarm(second, 5, 0.95, 0.46, 1.3, "second-swarm", 0.75));
+    this.add(18.0, (d) => d.charger(second, 1, 0.8, false, "second-charger"));
+    // a power to fly for before the first staged wave (the pilot still has to reach it)
+    this.add(22.6, (d) => d.powerDrop(p.firstPower === "shockwave" ? "pulse" : "shockwave"));
     // staged wave A, a short relief, staged wave B, a short relief
-    this.add(RHYTHM.stagedFrom, (d) => d.staged(p.staged, 1, true));
+    this.add(RHYTHM.stagedFrom, (d) => d.staged(p.staged, 0.7, true));
     this.add(RHYTHM.lullFrom, (d) => d.banner("BREATHE", "Three quiet seconds.", "lull"));
-    this.add(RHYTHM.staged2From, (d) => d.staged(p.staged2, 1.15, true));
+    this.add(RHYTHM.staged2From, (d) => d.staged(p.staged2, 0.8, true));
     this.add(RHYTHM.lull2From, (d) => {
       d.banner("BREATHE", "Grab the drop. The tide is next.", "lull");
       d.reliefDrop();
     });
-    // intense: a tide of packs with one quick charger, the twin pair (which
-    // gets both attack slots: the tide charger has burned out by then), then
-    // one more staged pattern
+    // intense: a tide of packs with one quick charger and its bait line, then
+    // the day's third staged pattern; the twin pair opens the cycles at 60 s
     this.add(RHYTHM.intenseFrom, (d) => {
-      d.banner("SWARM TIDE", "Fifteen seconds. Use every charger.", "big");
-      d.pack(-0.24, 0.22, 9, 1.1, 1.2, "tide-a");
-      d.pack(0.24, -0.22, 9, 1.1, 1.2, "tide-b");
-      d.lineSwarm(p.intenseAngle, 5, 1.0, 0.5, 1.2, "tide-swarm");
+      d.banner("SWARM TIDE", "Fifteen seconds. Line up the charger.", "big");
+      d.pack(-0.24, 0.22, 6, 1.1, 1.3, "tide-a", { speed: 0.9 });
+      d.pack(0.24, -0.22, 6, 1.1, 1.3, "tide-b", { speed: 0.9 });
+      d.lineSwarm(p.intenseAngle, 6, 1.0, 0.5, 1.2, "tide-swarm");
       d.charger(p.intenseAngle, 1, 1.0, false, "tide-charger");
     });
-    this.add(RHYTHM.intenseFrom + 5, (d) => d.pair(p.pairAngle, p.pairTurn, 1.2, true, "pair"));
-    this.add(RHYTHM.intenseFrom + 11, (d) => d.staged(p.intenseStaged, 1.35, false));
+    this.add(RHYTHM.intenseFrom + 7, (d) => d.staged(p.intenseStaged, 0.9, false));
   }
 
   private planCycle(i: number): void {
     const p = this.plan;
     const r = labRng(hashString(`orion-flightlab-${p.date}-cycle-${i}`));
     const t0 = RHYTHM.cyclesFrom + i * RHYTHM.cycleLength;
-    const grow = 1 + 0.25 * (i + 1);
+    const grow = 0.9 + 0.25 * i;
     const kind = STAGED_KINDS[(STAGED_KINDS.indexOf(p.staged) + 1 + i) % STAGED_KINDS.length];
     const ambush = Math.floor(r() * 8) * (Math.PI / 4) + (r() - 0.5) * 0.3;
     const fu = (r() < 0.5 ? -1 : 1) * (0.18 + r() * 0.16);
     const fv = (r() < 0.5 ? -1 : 1) * (0.12 + r() * 0.16);
-    const pr = pairAngles(r);
+    const pr = i === 0 ? { angle: p.pairAngle, turn: p.pairTurn } : pairAngles(r);
     const n = Math.round(8 * grow);
     this.add(t0 + 3, (d) => d.pack(fu, fv, n, 1.1, 1.1, "pack"));
-    // recurring late variety: a twin pair every other cycle, a lone ambush between
-    if (i % 2 === 1) this.add(t0 + 4.5, (d) => d.pair(pr.angle, pr.turn, 1.1, i === 1, "pair"));
+    // recurring late variety: the twin pair opens the cycles and returns every
+    // other cycle, a lone ambush in between
+    if (i % 2 === 0) this.add(t0 + 4.5, (d) => d.pair(pr.angle, pr.turn, 1.1, i === 0, "pair"));
     else this.add(t0 + 5, (d) => d.charger(ambush, 2, 0.6, false, "ambush"));
     this.add(t0 + 7, (d) => d.pack(-fu, -fv, n, 1.1, 1.1, "pack"));
     this.add(t0 + RHYTHM.cycleStagedAt, (d) => d.staged(kind, grow, true));
@@ -464,21 +513,35 @@ export class Director {
     const tg = { x: p.x, y: p.y, timer: warn, duration: warn };
     this.seenTelegraphs.add(tg);
     w.spawnTelegraphs.push(tg);
-    if (opts.speed !== undefined && opts.speed !== 1) this.slow.push({ x: p.x, y: p.y, speed: opts.speed });
+    // the first minute's lab drones fly a little slower unless a beat says otherwise
+    const speed = opts.speed ?? curveAt(RHYTHM.labSpeedCurve, w.time);
+    if (speed !== 1) this.slow.push({ x: p.x, y: p.y, speed });
   }
 
-  /** A ring of telegraphs around the ship (THE NET). */
-  ring(n: number, radius: number, warn: number): void {
+  /**
+   * A ring of telegraphs around the ship (THE NET). `gap` leaves an open arc
+   * (radians) facing the roomiest side of the field, so the escape is always
+   * there to find: through the gap, or out along the charger's cut. Points
+   * that would fall outside the field are dropped, never pushed back onto
+   * the wall: for a pilot near a wall or a corner the wall itself closes that
+   * side, and no drone can pop on top of the ship.
+   */
+  ring(n: number, radius: number, warn: number, gap = 0): void {
     const w = this.world;
     const hw = w.viewW / 2 - 0.8;
     const hh = w.viewH / 2 - 0.8;
+    const open = Math.atan2(-w.ship.y, -w.ship.x || 1);
     for (let i = 0; i < n; i++) {
-      const a = (i / n) * Math.PI * 2;
-      const x = Math.max(-hw, Math.min(hw, w.ship.x + Math.cos(a) * radius));
-      const y = Math.max(-hh, Math.min(hh, w.ship.y + Math.sin(a) * radius));
+      // gap: the first and last drone sit on the two edges of the open arc
+      const a = gap > 0 && n > 1 ? open + gap / 2 + (i / (n - 1)) * (Math.PI * 2 - gap) : open + (i / n) * Math.PI * 2;
+      const x = w.ship.x + Math.cos(a) * radius;
+      const y = w.ship.y + Math.sin(a) * radius;
+      if (Math.abs(x) > hw || Math.abs(y) > hh) continue;
       const tg = { x, y, timer: warn, duration: warn };
       this.seenTelegraphs.add(tg);
       w.spawnTelegraphs.push(tg);
+      const speed = curveAt(RHYTHM.labSpeedCurve, w.time);
+      if (speed !== 1) this.slow.push({ x, y, speed });
     }
     this.log.push({ at: w.time, what: "net-ring" });
   }
@@ -508,25 +571,49 @@ export class Director {
   staged(kind: StagedKind, scale: number, announce: boolean): void {
     const p = this.plan;
     const w = this.world;
+    // the first minute's lighter waves ask one dash less of each charger
+    const dashes = (k: number): number => (scale < 1 ? Math.max(1, k - 1) : k);
     if (kind === "crossfire") {
       if (announce) this.banner("CROSSFIRE", "Two chargers. Make each one clear a swarm.", "attack");
       this.pack(-0.22, 0.1, Math.round(7 * scale), 1.0, 1.2, "crossfire-left");
       this.pack(0.22, -0.1, Math.round(7 * scale), 1.0, 1.2, "crossfire-right");
-      this.charger(Math.PI, 2, 1.2, false, "crossfire-charger-left");
-      this.charger(0, 2, 2.1, false, "crossfire-charger-right");
+      this.charger(Math.PI, dashes(2), 1.2, false, "crossfire-charger-left");
+      this.charger(0, dashes(2), 2.1, false, "crossfire-charger-right");
     } else if (kind === "net") {
       if (announce) this.banner("THE NET", "A ring closes. Let the charger cut you out.", "attack");
-      this.ring(Math.round(14 * scale), Math.min(4.2, Math.min(w.viewW, w.viewH) * 0.4), 1.5);
-      this.charger(p.secondVertical > 0 ? -Math.PI / 2 : Math.PI / 2, 2, 1.6, false, "net-charger");
+      // the first minute's net leaves a wide door; later nets close it down
+      const gap = scale < 1 ? 1.4 : Math.max(0.6, 1.2 - 0.2 * scale);
+      this.ring(Math.round(14 * scale), Math.min(4.2, Math.min(w.viewW, w.viewH) * 0.4), 1.5, gap);
+      this.charger(p.secondVertical > 0 ? -Math.PI / 2 : Math.PI / 2, dashes(2), 1.6, false, "net-charger");
     } else {
       if (announce) this.banner("STAMPEDE", "Three packs, one charger behind them.", "attack");
       const s = -p.side;
       this.pack(s * 0.28, -0.28, Math.round(7 * scale), 0.9, 1.1, "stampede-a");
       this.pack(s * 0.28, 0, Math.round(7 * scale), 0.9, 1.1, "stampede-b");
       this.pack(s * 0.28, 0.28, Math.round(7 * scale), 0.9, 1.1, "stampede-c");
-      this.charger(s > 0 ? 0 : Math.PI, 3, 1.4, false, "stampede-charger");
+      this.charger(s > 0 ? 0 : Math.PI, dashes(3), 1.4, false, "stampede-charger");
     }
     this.log.push({ at: w.time, what: `staged-${kind}` });
+  }
+
+  /**
+   * A power orb toward the field centre, a few units from the pilot: worth
+   * flying for, never under the ship. No seeded draws.
+   */
+  powerDrop(power: PowerId): void {
+    const w = this.world;
+    const hw = w.viewW / 2 - PICKUPS.edgeInset;
+    const hh = w.viewH / 2 - PICKUPS.edgeInset;
+    const toCx = -w.ship.x;
+    const toCy = -w.ship.y;
+    const len = Math.hypot(toCx, toCy);
+    const ux = len > 0.5 ? toCx / len : 1;
+    const uy = len > 0.5 ? toCy / len : 0;
+    const x = Math.max(-hw, Math.min(hw, w.ship.x + ux * 3));
+    const y = Math.max(-hh, Math.min(hh, w.ship.y + uy * 3));
+    w.pickups.push({ x, y, power, age: 0, vx: 0, vy: 0 });
+    this.host.events.push({ type: "reliefDrop", x, y });
+    this.log.push({ at: w.time, what: "power" });
   }
 
   /** Relief: a shield (or a shockwave if one is banked) near the ship, no seeded draws. */

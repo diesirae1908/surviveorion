@@ -23,8 +23,11 @@ export type LabEvent =
   | { type: "phase"; name: RhythmPhase }
   | { type: "reliefDrop"; x: number; y: number }
   | { type: "hitStop"; ms: number; kills: number }
+  /** Score at a 30 s mark against the best run at the same mark. */
   | { type: "split"; at: number; delta: number }
-  | { type: "rivalCue"; kind: "last" | "best"; at: number }
-  | { type: "rivalPassed"; kind: "last" | "best"; at: number };
+  /** The score is closing on today's best. */
+  | { type: "rivalCue"; best: number }
+  /** The score passed today's best (a practice flight only says so, it never sets a best). */
+  | { type: "rivalPassed"; best: number; practice: boolean };
 
 export type RhythmPhase = "launch" | "learn" | "staged" | "lull" | "intense" | "pressure" | "relief";

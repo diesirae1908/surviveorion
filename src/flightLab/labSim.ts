@@ -5,7 +5,7 @@ import type { InputState } from "../input";
 import { hashString, setRunSeed } from "../math";
 import type { Assembly, Drone, World } from "../types";
 import { createChargerStats, updateChargers, type Charger, type ChargerStats } from "./charger";
-import { Director } from "./director";
+import { Director, labRng } from "./director";
 import type { LabEvent } from "./events";
 import { createFocus, focusOnGraze, hostileScale, updateFocus, type FocusState } from "./focus";
 import { RivalTracker, type DayRecords, type FlightRecord, type RecapStats } from "./rivalry";
@@ -21,6 +21,29 @@ export function labSeed(date: string): number {
   return hashString(`orion-flightlab-engine-${date}`);
 }
 
+/** Seed for the stray engine randomness inside one flight's sim calls. */
+export function labSimSeed(date: string): number {
+  return hashString(`orion-flightlab-sim-${date}`);
+}
+
+/**
+ * Run `fn` with `Math.random` swapped for this flight's own seeded generator
+ * and put the ambient one back in `finally`. The engine still draws drone
+ * wobble, power targeting and crowd evolutions from Math.random; inside a
+ * lab flight those draws now repeat for the same date and the same inputs.
+ * Presentation (particles, popups, audio) runs outside these calls and keeps
+ * the page's own randomness.
+ */
+function withSimRandom<T>(rng: () => number, fn: () => T): T {
+  const ambient = Math.random;
+  Math.random = rng;
+  try {
+    return fn();
+  } finally {
+    Math.random = ambient;
+  }
+}
+
 export interface LabRunOptions {
   viewW: number;
   viewH: number;
@@ -30,6 +53,8 @@ export interface LabRunOptions {
   teachHint?: boolean;
   /** No director, no spawner: tests place everything themselves. */
   sandbox?: boolean;
+  /** Unscored practice: compares with the Daily best but can never claim one. */
+  practice?: boolean;
 }
 
 /**
@@ -53,17 +78,23 @@ export class LabRun {
   private lastMove = new WeakMap<Drone, { dx: number; dy: number }>();
   private lastAnchor = new WeakMap<Assembly, { dx: number; dy: number }>();
 
+  /** This flight's seeded stand-in for Math.random inside sim calls. */
+  private readonly simRandom: () => number;
+
   constructor(readonly opts: LabRunOptions) {
     setRunSeed(labSeed(opts.date));
+    this.simRandom = labRng(labSimSeed(opts.date));
     this.teachHint = opts.teachHint ?? !opts.records.taught;
     // `daily: true` is the engine's patrol-script mode (the live front door
     // flies it): pickups and mines follow the seeded day script instead of
     // pilot-dependent refills, so every retry on a patrol day gets the same
     // drops and formations. No mutator is ever activated here, and nothing
     // ranked, stored or submitted is derived from this flag.
-    this.world = createWorld(opts.viewW, opts.viewH, opts.sandbox === true, 0, "classic", true, false, labRules());
-    this.director = opts.sandbox ? null : new Director(this, opts.date);
-    this.rival = new RivalTracker(opts.records);
+    this.world = withSimRandom(this.simRandom, () =>
+      createWorld(opts.viewW, opts.viewH, opts.sandbox === true, 0, "classic", true, false, labRules()),
+    );
+    this.director = opts.sandbox ? null : withSimRandom(this.simRandom, () => new Director(this, opts.date));
+    this.rival = new RivalTracker(opts.records, { practice: opts.practice === true });
   }
 
   /** Current hostile movement scale (FOCUS). */
@@ -72,6 +103,10 @@ export class LabRun {
   }
 
   step(input: InputState, dt: number = FIXED_DT): void {
+    withSimRandom(this.simRandom, () => this.stepSim(input, dt));
+  }
+
+  private stepSim(input: InputState, dt: number): void {
     const w = this.world;
     const k = w.phase === "playing" ? hostileScale(this.focus) : 1;
 
@@ -171,13 +206,14 @@ export class LabRun {
       chargersSeen: this.chargerStats.seen,
       chargerDashes: this.chargerStats.dashes,
       diedToCharger: w.deathCause?.detail === "charger",
-      newBestTime: this.rival.newBestTime,
-      prevBestTime: this.rival.prevBestTime,
-      lastSplit: this.rival.lastSplit,
+      newBest: this.rival.newBest,
+      practice: this.rival.practice,
+      prevBestScore: this.rival.prevBestScore,
+      vsBest: [...this.rival.vsBest],
     };
   }
 
-  /** The record this flight adds to today's list (call once, after death). */
+  /** The record a finished Daily run attaches to its slot (call once, after death). */
   record(atMs: number): FlightRecord {
     const s = this.recap();
     return {

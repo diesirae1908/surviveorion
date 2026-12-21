@@ -3,9 +3,10 @@
  *   npx tsx scripts/test-flight-lab.ts
  * No DOM, no storage, no network. Prints a pass/fail line per check.
  *
- * The engine gives each drone a cosmetic wobble seed from Math.random, so
- * long flights would differ run to run. Every scenario below seeds
- * Math.random first (test harness only), so each number here reproduces.
+ * Flight Lab 03 runs every simulation call on a lab-only generator seeded
+ * from the patrol date (restored in `finally`), so a flight no longer
+ * depends on ambient Math.random. Scenarios still seed it (harness only) to
+ * prove exactly that: different ambient streams, same flight.
  */
 import fs from "node:fs";
 import path from "node:path";
@@ -19,10 +20,12 @@ import {
   createChargerStats,
   isAttacking,
   lockTimeAt,
+  restAfterDashAt,
   spawnCharger,
   updateChargers,
   type Charger,
 } from "../src/flightLab/charger";
+import { DailyBook, bestDailyScore, counted, launchesLeft, recordsFor, resetIn, winningRun } from "../src/flightLab/daily";
 import { Director, arrivalsSuppressed, labRng, planForDay, rhythmPhaseAt } from "../src/flightLab/director";
 import type { LabEvent, RhythmPhase } from "../src/flightLab/events";
 import { createFocus, focusDepth, focusOnGraze } from "../src/flightLab/focus";
@@ -30,16 +33,25 @@ import { LabRun } from "../src/flightLab/labSim";
 import {
   LabStore,
   RivalTracker,
-  cueLead,
-  loadDay,
-  saveDay,
   takeaway,
   type DayRecords,
   type FlightRecord,
   type KeyValue,
   type RecapStats,
 } from "../src/flightLab/rivalry";
-import { BURST, CHARGER, FOCUS, LAB_STORAGE_KEY, LAB_V1_STORAGE_KEY, LAB_VERSION, RHYTHM } from "../src/flightLab/tuning";
+import {
+  BURST,
+  CHARGER,
+  DAILY,
+  FOCUS,
+  LAB_DAILY_KEY,
+  LAB_OLDER_KEYS,
+  LAB_PREFS_KEY,
+  LAB_PROBE_KEY,
+  LAB_V3_PREFIX,
+  LAB_VERSION,
+  RHYTHM,
+} from "../src/flightLab/tuning";
 
 const ROOT = path.resolve(new URL(".", import.meta.url).pathname, "..");
 let failures = 0;
@@ -88,7 +100,7 @@ function parked(lab: LabRun, x: number, y: number, speed = 0.01): Drone {
 const CONTACT = SHIP.radius + 0.28 * 0.9;
 
 // ---------------------------------------------------------------- FOCUS
-check("version cue reads FLIGHT LAB 02", LAB_VERSION === "FLIGHT LAB 02");
+check("version cue reads FLIGHT LAB 03", LAB_VERSION === "FLIGHT LAB 03");
 check("FOCUS needs two distinct grazes inside 2.6 s and lasts 4 s", FOCUS.needed === 2 && FOCUS.window === 2.6 && FOCUS.duration === 4);
 {
   const lab = sandbox();
@@ -268,7 +280,8 @@ function stepUntil(lab: LabRun, c: Charger, phase: Charger["phase"], input: Inpu
 }
 {
   // lock lengths: the flight's first lock holds a full second (measured in
-  // steps, lock event to dash event); later locks ramp back to 0.55 s
+  // steps, lock event to dash event); later locks ramp slowly back to 0.55 s
+  // (the first minute keeps them long and readable, 0.55 s only after 90 s)
   const measure = (time: number, priorLocks: number): number => {
     const lab = sandbox();
     lab.world.time = time;
@@ -289,12 +302,13 @@ function stepUntil(lab: LabRun, c: Charger, phase: Charger["phase"], input: Inpu
   };
   const first = measure(12, 0);
   const second = measure(15, 1);
-  const late = measure(50, 7);
+  const late = measure(95, 7);
   check("first lock of a flight holds at least a full second", first >= 1.0 && lockTimeAt(12, true) >= 1.0, `${first.toFixed(3)} s`);
   check("later locks ramp down from the first", second < first && second >= CHARGER.lockTime, `${second.toFixed(3)} s`);
-  check("late locks are back to the original 0.55 s", Math.abs(late - CHARGER.lockTime) <= FIXED_DT * 1.5 && lockTimeAt(CHARGER.lockRampEnd, false) === CHARGER.lockTime, `${late.toFixed(3)} s`);
-  const ramp = [14, 18, 22, 26, 30, 34, 40].map((t) => lockTimeAt(t, false));
+  check("late locks are back to the original 0.55 s after 90 s", Math.abs(late - CHARGER.lockTime) <= FIXED_DT * 1.5 && lockTimeAt(CHARGER.lockRampEnd, false) === CHARGER.lockTime && CHARGER.lockRampEnd === 90, `${late.toFixed(3)} s`);
+  const ramp = [14, 18, 22, 26, 30, 34, 40, 60, 80, 90].map((t) => lockTimeAt(t, false));
   check("lock ramp never lengthens with time", ramp.every((v, i) => i === 0 || v <= ramp[i - 1]), ramp.map((v) => v.toFixed(2)).join(" "));
+  check("the first minute keeps locks readable (>= 0.7 s up to 60 s)", lockTimeAt(60, false) >= 0.7, lockTimeAt(60, false).toFixed(2));
 }
 {
   const lab = sandbox();
@@ -355,7 +369,7 @@ function stepUntil(lab: LabRun, c: Charger, phase: Charger["phase"], input: Inpu
   // attack slots: a third charger holds at its post, it is never dropped,
   // and two locks never land inside the attack gap
   const lab = sandbox();
-  lab.world.time = 50;
+  lab.world.time = 65;
   lab.world.ship.shieldIFrames = 1e9;
   const cs = [0, Math.PI / 2, Math.PI].map((a) => chargerAt(lab, a));
   const locks: number[] = [];
@@ -389,7 +403,33 @@ function stepUntil(lab: LabRun, c: Charger, phase: Charger["phase"], input: Inpu
     early.events.length = 0;
     early.world.events.length = 0;
   }
-  check("before 25 s only one charger attacks at a time", earlyMax === 1 && early.chargerStats.seen === 2);
+  check("before 60 s only one charger attacks at a time", earlyMax === 1 && early.chargerStats.seen === 2 && CHARGER.soloUntil === 60);
+}
+{
+  // the simple escape is forgiving: after a dash hits the wall the next
+  // charger rests before it may wind up (longer in the first minute)
+  const restAfter = (t: number): number => {
+    const lab = sandbox();
+    lab.world.time = t;
+    lab.world.ship.shieldIFrames = 1e9;
+    chargerAt(lab, 0);
+    chargerAt(lab, Math.PI);
+    let impactAt = -1;
+    let nextWindup = -1;
+    for (let i = 0; i < Math.round(10 / FIXED_DT) && nextWindup < 0; i++) {
+      lab.step(STILL);
+      for (const e of lab.events) {
+        if (e.type === "chargerImpact" && impactAt < 0) impactAt = lab.world.time;
+        else if (e.type === "chargerWindup" && impactAt > 0) nextWindup = lab.world.time;
+      }
+      lab.events.length = 0;
+      lab.world.events.length = 0;
+    }
+    return nextWindup - impactAt;
+  };
+  const early = restAfter(20);
+  check("first minute: a breather of at least 1.6 s after each dash", early >= CHARGER.restAfterDash - FIXED_DT && restAfterDashAt(20) === 1.6, `${early.toFixed(2)} s`);
+  check("after 60 s the breather shortens (escalation)", restAfterDashAt(70) < restAfterDashAt(20) && restAfterDashAt(70) >= 0.5);
 }
 
 // ---------------------------------------------------------------- MULTI-KILL
@@ -548,7 +588,9 @@ const TITLES = { crossfire: "CROSSFIRE", net: "THE NET", stampede: "STAMPEDE" } 
     "a short relief, staged wave B, another short relief",
     titles[1] === "BREATHE" && titles[2] === TITLES[plan.staged2] && titles[3] === "BREATHE" && plan.staged2 !== plan.staged,
   );
-  check("intense opens with the tide, then the twin chargers", titles[4] === "SWARM TIDE" && titles[5] === "TWIN CHARGERS");
+  const pairBanner = r.ev.find((e) => e.type === "banner" && e.title === "TWIN CHARGERS");
+  const firstPairAt = r.lab.director!.log.find((l) => l.what === "pair-a")?.at ?? -1;
+  check("intense opens with the tide; the twin pair waits until after 60 s", titles[4] === "SWARM TIDE" && !!pairBanner && titles.indexOf("TWIN CHARGERS") > 4 && firstPairAt > 60, `pair at ${firstPairAt.toFixed(1)} s`);
   check("cycles keep announcing after 60 s", titles.length >= 10, `${titles.length} banners`);
   for (const [from, to] of [[RHYTHM.lullFrom, RHYTHM.staged2From], [RHYTHM.lull2From, RHYTHM.intenseFrom]]) {
     const n = r.arrivals.filter((t) => t > from + 0.05 && t < to).length;
@@ -576,7 +618,7 @@ const TITLES = { crossfire: "CROSSFIRE", net: "THE NET", stampede: "STAMPEDE" } 
   // the twin pair: different angles, both spawned, both attack, staggered
   const pairs = r.ev.filter((e) => e.type === "pair");
   const seps = pairs.map((e) => (e.type === "pair" ? degBetween(e.angleA, e.angleB) : 0));
-  check("twin pairs recur late (50 s and in later cycles)", pairs.length >= 3, `${pairs.length} pairs`);
+  check("twin pairs recur late (from 64.5 s, every other cycle)", pairs.length >= 2, `${pairs.length} pairs`);
   check("each pair comes from visibly different angles (100-145 deg)", seps.every((d) => d >= 100 && d <= 145), seps.map((d) => d.toFixed(0)).join(" "));
   const log = r.lab.director!.log;
   const requested = log.filter((l) => /charger|ambush|^pair-[ab]$/.test(l.what)).length;
@@ -589,7 +631,7 @@ const TITLES = { crossfire: "CROSSFIRE", net: "THE NET", stampede: "STAMPEDE" } 
   const pairIds = new Set(r.pairIds);
   const pairLocks = r.locks.filter((l) => pairIds.has(l.id)).slice(0, 2);
   const stagger = pairLocks.length === 2 ? pairLocks[1].t - pairLocks[0].t : -1;
-  check("the 50 s pair: both chargers lock, staggered by at least the gap", pairIds.size === 2 && stagger >= CHARGER.attackGap - FIXED_DT, `locks ${pairLocks.map((l) => l.t.toFixed(2)).join(", ")}`);
+  check("the first pair: both chargers lock, staggered by at least the gap", pairIds.size === 2 && stagger >= CHARGER.attackGap - FIXED_DT, `locks ${pairLocks.map((l) => l.t.toFixed(2)).join(", ")}`);
 }
 {
   // Same patrol day: the lab beats (times, packs, charger posts) and the
@@ -606,6 +648,46 @@ const TITLES = { crossfire: "CROSSFIRE", net: "THE NET", stampede: "STAMPEDE" } 
   const variety = new Set(plans.map((p) => `${p.staged}/${p.side}/${p.firstPower}`)).size;
   check("patrol days vary the plan", variety >= 3, `${variety} distinct of 6`);
   check("each day flies all three staged patterns", plans.every((p) => new Set([p.staged, p.staged2, p.intenseStaged]).size === 3));
+}
+{
+  // Determinism of the whole flight (not only the script): the same input on
+  // the same date and size replays the same map, timings, drops and score
+  // whatever the ambient Math.random does, and the lab hands Math.random
+  // back untouched after every call. Player choices still change the flight.
+  const fly = (date: string, ambientSeed: number, steer: (t: number) => InputState, vw = 16, vh = 10, taught = false) => {
+    const ambient = labRng(0xabc000 + ambientSeed);
+    Math.random = ambient;
+    let leaked = false;
+    const lab = new LabRun({ viewW: vw, viewH: vh, date, records: { date, flights: [], taught } });
+    leaked ||= Math.random !== ambient;
+    const frames: string[] = [];
+    const drops: string[] = [];
+    for (let i = 0; i < Math.round(45 / FIXED_DT) && lab.world.phase === "playing"; i++) {
+      lab.step(steer(lab.world.time));
+      leaked ||= Math.random !== ambient;
+      Math.random(); // ambient code keeps drawing between frames
+      for (const e of lab.world.events) if (e.type === "pickup" || e.type === "droneSpawn") drops.push(`${lab.world.time.toFixed(3)}:${e.type}`);
+      if (i % 30 === 0) frames.push(lab.world.drones.map((d) => `${d.x.toFixed(4)},${d.y.toFixed(4)}`).join(";") + `|${lab.world.pickups.map((p) => `${p.power}@${p.x.toFixed(3)},${p.y.toFixed(3)}`).join(";")}`);
+      lab.events.length = 0;
+      lab.world.events.length = 0;
+    }
+    const sig = JSON.stringify({ t: lab.world.time.toFixed(3), score: lab.world.score, kills: lab.world.kills, frames, drops });
+    return { sig, leaked, score: lab.world.score, time: lab.world.time };
+  };
+  const steerA = (t: number) => move(Math.cos(t * 0.9), Math.sin(t * 1.3));
+  const a1 = fly(DATE, 1, steerA);
+  const a2 = fly(DATE, 2, steerA);
+  const a3 = fly(DATE, 3, steerA, 16, 10, true);
+  check("same input, same date, any ambient Math.random: identical flight", a1.sig === a2.sig && a2.sig === a3.sig, `t=${a1.time.toFixed(2)} score=${a1.score}`);
+  check("Math.random is always handed back (never leaks out of the lab)", !a1.leaked && !a2.leaked && !a3.leaked);
+  const p1 = fly(DATE, 4, steerA, 10, 16);
+  const p2 = fly(DATE, 5, steerA, 10, 16);
+  check("portrait replays identically too", p1.sig === p2.sig);
+  const b = fly(DATE, 1, (t) => move(-Math.sin(t * 1.7), Math.cos(t * 0.4)));
+  check("different choices make a different flight", b.sig !== a1.sig);
+  const c = fly("2026-12-22", 1, steerA);
+  check("another date makes a different flight", c.sig !== a1.sig);
+  seedRandom(0);
 }
 {
   // portrait phones run the same script turned 90 degrees: the first charger
@@ -689,74 +771,151 @@ const flight = (time: number, splits: number[], score = 0): FlightRecord => ({
 {
   const kv = new SpyKV();
   const v1 = JSON.stringify({ v: 1, days: { "2026-12-21": { date: "2026-12-21", flights: [flight(77, [900], 4321)], taught: true } } });
-  kv.map.set(LAB_V1_STORAGE_KEY, v1);
+  const v2 = JSON.stringify({ v: 2, days: { "2026-12-21": { date: "2026-12-21", flights: [flight(66, [800], 5432)], taught: true } } });
+  kv.map.set("orion.flightlab.v1", v1);
+  kv.map.set("orion.flightlab.v2", v2);
+  kv.map.set("orion.flightlab.prefs.v1", "{}");
   const store = new LabStore(kv);
-  store.set("orion.settings", "x");
-  check("lab store refuses non-lab keys", store.get("orion.settings") === null && !kv.touched.has("orion.settings"));
-  check("Flight Lab 02 records live under their own v2 key", LAB_STORAGE_KEY === "orion.flightlab.v2" && LAB_STORAGE_KEY !== LAB_V1_STORAGE_KEY);
-  check("v1 records are not read as today's (changed balance)", loadDay(store, "2026-12-21").flights.length === 0);
-  const a = loadDay(store, "2026-12-20");
-  a.flights.push(flight(20, []));
-  saveDay(store, a);
-  const b = loadDay(store, "2026-12-21");
-  check("records are isolated by patrol day", b.flights.length === 0 && loadDay(store, "2026-12-20").flights.length === 1);
-  check("only the v2 lab key is touched", [...kv.touched].every((k) => k === LAB_STORAGE_KEY), [...kv.touched].join(","));
-  check("v1 records stay byte for byte", kv.map.get(LAB_V1_STORAGE_KEY) === v1);
-  for (let i = 0; i < 10; i++) saveDay(store, { date: `2026-12-${String(10 + i).padStart(2, "0")}`, flights: [flight(5, [])], taught: false });
-  const shape = JSON.parse(kv.map.get(LAB_STORAGE_KEY)!) as { days: Record<string, unknown> };
+  check("lab store refuses non-v3 keys, older labs included", store.set("orion.settings", "x") === false && store.get("orion.settings") === null && store.get("orion.flightlab.v2") === null && !kv.touched.has("orion.settings") && !kv.touched.has("orion.flightlab.v2"));
+  check("Flight Lab 03 keys live in their own v3 namespace", [LAB_DAILY_KEY, LAB_PREFS_KEY, LAB_PROBE_KEY].every((k) => k.startsWith(LAB_V3_PREFIX)) && LAB_OLDER_KEYS.every((k) => !k.startsWith(LAB_V3_PREFIX)));
+  const book = new DailyBook(store, () => 1000);
+  check("older lab scores are never read as today's", book.read(DATE).attempts.length === 0 && bestDailyScore(book.read(DATE)) === 0);
+  const a = book.launch("2026-12-20");
+  check("records are isolated by patrol day", a.ok && book.read(DATE).attempts.length === 0 && book.read("2026-12-20").attempts.length === 1);
+  check("only v3 keys are touched", [...kv.touched].every((k) => k.startsWith(LAB_V3_PREFIX)), [...kv.touched].join(","));
+  check("older lab records stay byte for byte", kv.map.get("orion.flightlab.v1") === v1 && kv.map.get("orion.flightlab.v2") === v2 && kv.map.get("orion.flightlab.prefs.v1") === "{}");
+  for (let i = 0; i < 10; i++) book.launch(`2026-12-${String(10 + i).padStart(2, "0")}`);
+  const shape = JSON.parse(kv.map.get(LAB_DAILY_KEY)!) as { days: Record<string, unknown> };
   check("old days are pruned", Object.keys(shape.days).length <= 7);
-  const broken = new LabStore({
-    getItem: () => {
-      throw new Error("denied");
-    },
-    setItem: () => {
-      throw new Error("denied");
-    },
-  });
-  const d = loadDay(broken, DATE);
-  d.flights.push(flight(9, []));
-  saveDay(broken, d);
-  check("storage refusal falls back to memory", loadDay(broken, DATE).flights.length === 1);
 }
 {
-  // a retry starts from the records as they stood at launch, on the same timing
-  const store = new LabStore(new SpyKV());
-  const day = loadDay(store, DATE);
+  // THE LOCAL DAILY BOOK: three launches per date, debited on takeoff, best score wins
+  let clock = 5000;
+  const kv = new SpyKV();
+  const book = new DailyBook(new LabStore(kv), () => clock++);
+  check("storage that works is persistent", book.persistent);
+  const r1 = book.launch(DATE);
+  check("launch 1 is debited at once (flying, slot 1)", r1.ok && r1.attempt.n === 1 && book.read(DATE).attempts[0].status === "flying" && launchesLeft(book.read(DATE)) === 2);
+  if (!r1.ok) throw new Error("launch 1");
+  const f1 = book.finish(DATE, r1.attempt.id, flight(40, [300], 600));
+  check("finish attaches the result to its own slot", f1.applied && f1.day.attempts[0].result?.score === 600);
+  const again = book.finish(DATE, r1.attempt.id, flight(90, [999], 99999));
+  check("a repeated or stale finish never rewrites a slot", !again.applied && book.read(DATE).attempts[0].result?.score === 600);
+  const r2 = book.launch(DATE);
+  if (!r2.ok) throw new Error("launch 2");
+  book.finish(DATE, r2.attempt.id, flight(70, [500, 1400], 1500));
+  const r3 = book.launch(DATE);
+  if (!r3.ok) throw new Error("launch 3");
+  book.finish(DATE, r3.attempt.id, flight(30, [200], 300), true);
+  const day = book.read(DATE);
+  check("best score wins, whatever the time (and a lower last run keeps it)", bestDailyScore(day) === 1500 && winningRun(day)?.n === 2);
+  check("three launches used", launchesLeft(day) === 0 && counted(day).length === 3);
+  const r4 = book.launch(DATE);
+  check("a fourth launch is refused", !r4.ok && book.read(DATE).attempts.length === 3);
+  check("a forfeit after finishing changes nothing", !book.forfeit(DATE, r3.attempt.id).applied);
+  check("taught flag is kept for the hint", day.taught === true);
+  const rec = recordsFor(day, r3.attempt.id);
+  check("records for a flight exclude itself", rec.flights.length === 2 && rec.flights.every((f) => f.score !== 300));
+
+  // reload mid-run: a second book on the same storage sees the debit
+  const kv2 = new SpyKV();
+  const b1 = new DailyBook(new LabStore(kv2), () => clock++);
+  const x = b1.launch(DATE);
+  const b2 = new DailyBook(new LabStore(kv2), () => clock++);
+  check("reload keeps the debit (the run stays used, unfinished)", x.ok && b2.read(DATE).attempts.length === 1 && b2.read(DATE).attempts[0].status === "flying" && launchesLeft(b2.read(DATE)) === 2);
+  check("deliberate forfeit: slot used, no score", x.ok && b2.forfeit(DATE, x.attempt.id).applied && b2.read(DATE).attempts[0].status === "forfeit" && bestDailyScore(b2.read(DATE)) === 0);
+  // two tabs racing for the last launch: only three ever count
+  b1.launch(DATE);
+  const t1 = b1.launch(DATE);
+  const t2 = b2.launch(DATE);
+  const raced = b2.read(DATE);
+  check("two tabs: never more than three counted launches", t1.ok && !t2.ok && counted(raced).length === 3 && launchesLeft(raced) === 0);
+  check("time to reset is a short countdown", /^\d+h \d\dm$/.test(resetIn(Date.UTC(2026, 11, 21, 18))) && resetIn(Date.UTC(2026, 11, 22, 7, 59, 30)) === "under a minute");
+}
+{
+  // refused and full storage: the page keeps going on its own copy, never a fourth launch
+  const blocked = new DailyBook(
+    new LabStore({
+      getItem: () => {
+        throw new Error("denied");
+      },
+      setItem: () => {
+        throw new Error("denied");
+      },
+    }),
+  );
+  check("refused storage is reported (session only)", !blocked.persistent);
+  for (let i = 0; i < 5; i++) blocked.launch(DATE);
+  check("refused storage: still exactly three launches", blocked.read(DATE).attempts.length === 3 && launchesLeft(blocked.read(DATE)) === 0);
+
+  // writes fail after the first launch, and the store keeps answering its old copy
+  const kv = new SpyKV();
+  let allow = 2;
+  const stale: KeyValue = {
+    getItem: (k) => kv.getItem(k),
+    setItem: (k, v) => {
+      if (allow-- <= 0) throw new Error("QuotaExceededError");
+      kv.setItem(k, v);
+    },
+  };
+  const book = new DailyBook(new LabStore(stale));
+  const s1 = book.launch(DATE);
+  const s2 = book.launch(DATE);
+  check("full storage flips to session only", s1.ok && s2.ok && !book.persistent);
+  book.launch(DATE);
+  const s4 = book.launch(DATE);
+  const storedCount = (JSON.parse(kv.map.get(LAB_DAILY_KEY)!) as { days: Record<string, { attempts: unknown[] }> }).days[DATE].attempts.length;
+  check("a stale stored copy never reopens a slot", !s4.ok && book.read(DATE).attempts.length === 3 && storedCount === 1, `stored ${storedCount}`);
+}
+{
+  // a retry starts from the scored runs as they stood at launch, on the same timing
+  const book = new DailyBook(new LabStore(new SpyKV()));
+  const l1 = book.launch(DATE);
+  if (!l1.ok) throw new Error("launch");
   seedRandom(3);
-  const first = new LabRun({ viewW: 17.8, viewH: 10, date: DATE, records: day });
+  const first = new LabRun({ viewW: 17.8, viewH: 10, date: DATE, records: recordsFor(l1.day, l1.attempt.id) });
   run(first, 3, STILL);
   first.world.phase = "dead";
-  day.flights.push(first.record(1));
-  saveDay(store, day);
-  const again = new LabRun({ viewW: 17.8, viewH: 10, date: DATE, records: loadDay(store, DATE) });
-  check("retry sees the previous flight as its rival", again.rival.lastTime > 2.9 && again.rival.prevBestTime > 2.9);
+  first.world.score = 420;
+  book.finish(DATE, l1.attempt.id, first.record(1));
+  const l2 = book.launch(DATE);
+  if (!l2.ok) throw new Error("launch");
+  const again = new LabRun({ viewW: 17.8, viewH: 10, date: DATE, records: recordsFor(l2.day, l2.attempt.id) });
+  check("run 2 sees run 1's score as today's best", again.rival.prevBestScore === 420);
   check("retry starts clean (time, score, chargers)", again.world.time === 0 && again.world.score === 0 && again.chargers.length === 0);
   check("retry keeps the day's plan (same opening timing)", JSON.stringify(again.director!.plan) === JSON.stringify(first.director!.plan));
+  const practice = new LabRun({ viewW: 17.8, viewH: 10, date: DATE, records: recordsFor(book.read(DATE)), practice: true });
+  check("practice flies the same course as the scored runs", JSON.stringify(practice.director!.plan) === JSON.stringify(first.director!.plan) && practice.rival.practice);
 }
 {
   const none = new RivalTracker(emptyDay());
   const ev: LabEvent[] = [];
   for (let t = 0; t <= 61; t += 0.5) none.step(t, t * 10, true, ev);
-  check("no prior flights: no splits, cues or bests", ev.length === 0 && none.target(10) === null && !none.newBestTime);
+  check("no prior runs: no splits, cues or bests", ev.length === 0 && none.target(10) === null && !none.newBest);
 
+  // best run: 600 points, 300 at 0:30; another run 200 (no split)
   const day: DayRecords = { date: DATE, flights: [flight(40, [300], 600), flight(22, [], 200)], taught: false };
   const tr = new RivalTracker(day);
   const ev2: LabEvent[] = [];
   for (let t = 0; t <= 50; t += FIXED_DT) tr.step(t, t < 30 ? t * 15 : 450 + (t - 30) * 20, true, ev2);
   const split = ev2.find((e) => e.type === "split");
-  check("30 s split compares with the last flight that reached it", split?.type === "split" && split.delta === 150, JSON.stringify(split));
-  const lastCue = ev2.find((e) => e.type === "rivalCue" && e.kind === "last");
-  check("advance cue before the last flight's time", lastCue?.type === "rivalCue" && lastCue.at === 22);
-  check("cue lead scales for short runs", cueLead(8) < 3 && cueLead(8) >= 1.5 && cueLead(60) === 5);
-  const passedBest = ev2.filter((e) => e.type === "rivalPassed" && e.kind === "best");
-  check("new survival best celebrated once, only when passed", passedBest.length === 1 && tr.newBestTime);
+  check("30 s split compares with the best run's score there", split?.type === "split" && split.delta === 150, JSON.stringify(split));
+  const cue = ev2.find((e) => e.type === "rivalCue");
+  check("score cue fires once within reach of the best (75%)", cue?.type === "rivalCue" && cue.best === 600 && ev2.filter((e) => e.type === "rivalCue").length === 1);
+  check("target shows only once within reach, until passed", tr.target(400) === null && tr.target(500)?.best === 600 && tr.target(601) === null);
+  const passed = ev2.filter((e) => e.type === "rivalPassed");
+  check("new best score celebrated once, only when passed", passed.length === 1 && tr.newBest && passed[0].type === "rivalPassed" && !passed[0].practice);
   const ev3: LabEvent[] = [];
   const tr2 = new RivalTracker(day);
-  for (let t = 0; t <= 39; t += FIXED_DT) tr2.step(t, 0, true, ev3);
-  check("no best claimed short of the real best", !tr2.newBestTime && !ev3.some((e) => e.type === "rivalPassed" && e.kind === "best"));
-  const tr3 = new RivalTracker({ date: DATE, flights: [flight(30.5, [100])], taught: false });
+  for (let t = 0; t <= 39; t += FIXED_DT) tr2.step(t, 590, true, ev3);
+  check("no best claimed short of the real best", !tr2.newBest && !ev3.some((e) => e.type === "rivalPassed"));
+  const prac = new RivalTracker(day, { practice: true });
+  const ev4: LabEvent[] = [];
+  prac.step(10, 700, true, ev4);
+  check("practice can never set a best (a muted note only)", !prac.newBest && prac.aboveInPractice && ev4.some((e) => e.type === "rivalPassed" && e.practice));
+  const tr3 = new RivalTracker({ date: DATE, flights: [flight(30.5, [100], 100)], taught: false });
   const e: LabEvent[] = [];
-  tr3.step(31, 0, false, e);
+  tr3.step(31, 500, false, e);
   check("dead flight stops comparing", e.length === 0);
 }
 {
@@ -773,24 +932,48 @@ const flight = (time: number, splits: number[], score = 0): FlightRecord => ({
     chargersSeen: 1,
     chargerDashes: 2,
     diedToCharger: false,
-    newBestTime: false,
-    prevBestTime: 0,
-    lastSplit: null,
+    newBest: false,
+    practice: false,
+    prevBestScore: 0,
+    vsBest: [],
   };
   const lines = [
     takeaway({ ...base, diedToCharger: true }),
-    takeaway({ ...base, newBestTime: true, time: 47 }),
+    takeaway({ ...base, newBest: true, prevBestScore: 120, score: 300 }),
     takeaway(base),
     takeaway({ ...base, chargerDashes: 0, time: 6 }),
     takeaway({ ...base, baitKills: 6, bestBait: 6 }),
     takeaway({ ...base, baitKills: 6, bestBait: 6, bestStreak: 0 }),
+    takeaway({ ...base, baitKills: 6, bestBait: 6, prevBestScore: 900, vsBest: [{ at: 30, score: 250, delta: -180 }] }),
   ];
   check("takeaway: charger death names the dodge", lines[0].includes("Sidestep"));
-  check("takeaway: new best names the next mark", lines[1].includes("1:00"));
-  check("takeaway: unbaited charger teaches the bait", lines[2].includes("Lure"));
+  check("takeaway: new best names the real margin", lines[1].includes("New best by 180"), lines[1]);
+  check("takeaway: unbaited charger teaches the bait", lines[2].includes("Stand behind a swarm"), lines[2]);
   check("takeaway: quick death is still useful", lines[3].length > 20);
   check("takeaway: focus progress uses the real streak (1 of 2)", lines[4].includes("1 of 2") && lines[4].includes("second"), lines[4]);
   check("takeaway: no streak yet teaches two shaves", lines[5].includes("two different drones"), lines[5]);
+  check("takeaway: a split behind the best run names the gap and the mark", lines[6] === "180 behind your best run at 0:30. Line up a charger before that mark.", lines[6]);
+}
+{
+  // RISK AND REWARD: the same charger, two choices. A safe dodge lane (no
+  // drones on the line) costs nothing and pays nothing; baiting it through
+  // a lined-up swarm pays every kill with ordinary chain credit.
+  const choice = (bait: boolean) => {
+    const lab = sandbox();
+    const w = lab.world;
+    w.ship.x = -5;
+    if (bait) for (let i = 0; i < 6; i++) parked(lab, -2 + i * 0.9, 0, 0);
+    else for (let i = 0; i < 6; i++) parked(lab, -2 + i * 0.9, 3.6, 0); // the same swarm, off the line
+    const c = chargerAt(lab, 0);
+    const ev: LabEvent[] = [];
+    stepUntil(lab, c, "locked", STILL, ev);
+    for (let i = 0; i < 200 && c.alive && c.phase !== "recover"; i++) run(lab, FIXED_DT, move(0, -1), ev);
+    return { alive: w.phase === "playing", score: w.score, kills: lab.chargerStats.baitKills, chain: lab.maxChain };
+  };
+  const safe = choice(false);
+  const rich = choice(true);
+  check("safe lane: the dodge survives and earns no kills", safe.alive && safe.kills === 0, `score ${safe.score.toFixed(0)}`);
+  check("rich bait: the same dodge clears the line for many times the points", rich.alive && rich.kills === 6 && rich.score > safe.score * 5 && rich.chain >= 5, `score ${rich.score.toFixed(0)} vs ${safe.score.toFixed(0)}, kills ${rich.kills}, chain ${rich.chain}`);
 }
 
 // ---------------------------------------------------------------- PLAYTHROUGH
@@ -802,6 +985,7 @@ const flight = (time: number, splits: number[], score = 0): FlightRecord => ({
 function playthrough(vw: number, vh: number, dates: string[], seconds = 90) {
   const rows: string[] = [];
   let baited = 0;
+  let baitedAny = 0;
   let pastFirstDash = 0;
   let bestT = 0;
   let focusTotal = 0;
@@ -832,11 +1016,12 @@ function playthrough(vw: number, vh: number, dates: string[], seconds = 90) {
     bestT = Math.max(bestT, t);
     focusTotal += focusOn;
     if (earlyBait >= 3) baited++;
+    if (earlyBait >= 1) baitedAny++;
     if (t > 15) pastFirstDash++;
     const cause = lab.world.deathCause ? (lab.world.deathCause.detail ?? lab.world.deathCause.kind) : "alive";
     rows.push(`${vw}x${vh} ${date}: firstBait=${earlyBait} bait=${lab.chargerStats.baitKills} focus=${focusOn} t=${t.toFixed(1)} end=${cause}`);
   }
-  return { rows, baited, pastFirstDash, bestT, focusTotal, frozenOk };
+  return { rows, baited, baitedAny, pastFirstDash, bestT, focusTotal, frozenOk };
 }
 {
   const dates = ["2026-12-21", "2026-12-22", "2026-12-23", "2026-12-24", "2026-12-25", "2026-12-26"];
@@ -844,7 +1029,9 @@ function playthrough(vw: number, vh: number, dates: string[], seconds = 90) {
   const phone = playthrough(10, 17.8, dates);
   for (const r of [...land.rows, ...phone.rows]) console.log(`      ${r}`);
   for (const [name, p] of [["landscape", land], ["phone 10x17.8", phone]] as const) {
-    check(`${name}: scripted pilot baits the first charger for 3+ kills`, p.baited >= 5, `${p.baited}/${dates.length}`);
+    // 03's teaching charger dashes once (no second burst stacked on the first),
+    // so this pilot gets one chance at it instead of two
+    check(`${name}: scripted pilot baits the first charger`, p.baitedAny >= 5 && p.baited >= 3, `${p.baitedAny}/${dates.length} any, ${p.baited}/${dates.length} for 3+`);
     check(`${name}: scripted pilot dodges the first dash and flies on`, p.pastFirstDash >= 5, `${p.pastFirstDash}/${dates.length}`);
     check(`${name}: a scripted flight reaches the intense window`, p.bestT > RHYTHM.intenseFrom, `${p.bestT.toFixed(1)} s`);
     check(`${name}: scripted flights earn FOCUS (two shaves)`, p.focusTotal >= dates.length, `${p.focusTotal} activations`);
@@ -853,7 +1040,7 @@ function playthrough(vw: number, vh: number, dates: string[], seconds = 90) {
 }
 {
   // The real twin pair in a real flight: the scripted pilot flies untouchable
-  // to 49.9 s, then fully vulnerable through both staggered dashes, in
+  // to 64.4 s, then fully vulnerable through both staggered dashes, in
   // landscape and on phone proportions. Counts flights that dodge both.
   const results: string[] = [];
   let pairDodged = 0;
@@ -866,8 +1053,8 @@ function playthrough(vw: number, vh: number, dates: string[], seconds = 90) {
       let pairIds: number[] = [];
       const dashes = new Set<number>();
       let impacts = 0;
-      for (let i = 0; i < 58 / FIXED_DT && lab.world.phase === "playing"; i++) {
-        if (lab.world.time < 49.9) lab.world.ship.shieldIFrames = 0.05;
+      for (let i = 0; i < 73 / FIXED_DT && lab.world.phase === "playing"; i++) {
+        if (lab.world.time < 64.4) lab.world.ship.shieldIFrames = 0.05;
         lab.step(autopilot(lab));
         for (const e of lab.events) {
           if (e.type === "pair") pairIds = lab.chargers.slice(-2).map((c) => c.id);
@@ -888,7 +1075,7 @@ function playthrough(vw: number, vh: number, dates: string[], seconds = 90) {
   check("scripted pilot dodges both staggered pair dashes in real flights", pairDodged >= pairTried * 0.6 && pairDodged >= 5, `${pairDodged}/${pairTried} that met the pair`);
 }
 {
-  // A clean late encounter: the real Director.pair at 50 s with its two
+  // A clean late encounter: the real Director.pair at 64.5 s with its two
   // bait lines popped as drones, no ambient, no invulnerability. A scripted
   // legal dodge clears both lines on every angle pair, landscape and phone.
   const rows: string[] = [];
@@ -898,7 +1085,7 @@ function playthrough(vw: number, vh: number, dates: string[], seconds = 90) {
     for (const [angle, turn] of [[0, 0.62 * Math.PI], [Math.PI / 4, -0.7 * Math.PI], [Math.PI, 0.56 * Math.PI], [-Math.PI / 2, -0.8 * Math.PI]]) {
       const lab = sandbox(vw, vh);
       const w = lab.world;
-      w.time = 50;
+      w.time = 64.5;
       const d = new Director(lab, DATE);
       d.pair(angle, turn, 1.2, false, "pair");
       for (const t of w.spawnTelegraphs) spawnDroneDirect(w, t.x, t.y, 0.9, 1.0);
@@ -911,12 +1098,13 @@ function playthrough(vw: number, vh: number, dates: string[], seconds = 90) {
         w.events.length = 0;
       }
       tried++;
-      // both attack within ~3 s of arriving, slightly staggered (0.6 to 1 s)
+      // both attack soon after arriving (FOCUS from grazing the bait lines may
+      // stretch charger time), slightly staggered (0.6 to 1 s)
       const good =
         w.phase === "playing" &&
         lab.chargerStats.dashes === 2 &&
         locks.length === 2 &&
-        locks[0] - 50 <= 3 &&
+        locks[0] - 64.5 <= 6 &&
         locks[1] - locks[0] >= CHARGER.attackGap - FIXED_DT &&
         locks[1] - locks[0] <= 1.0;
       if (good) ok++;
@@ -925,6 +1113,41 @@ function playthrough(vw: number, vh: number, dates: string[], seconds = 90) {
   }
   for (const r of rows) console.log(`      ${r}`);
   check("late pair: a scripted legal dodge clears both lines on every setup", ok === tried, `${ok}/${tried}`);
+}
+
+{
+  // SURVIVAL: 02's demo pilot (this same autopilot, normal cruise, no
+  // invulnerability, no change to steering, speed, time or scoring) reached
+  // 60 s on 1 of Sam's ten dates in 16x10 and 3 of 10 in 10x16. The 03 course
+  // must clear that materially in both orientations, keep the charger a
+  // real killer and still end flights after the first minute.
+  const BASE_02 = { "16x10": 1, "10x16": 3 };
+  let chargerDeaths = 0;
+  let ended = 0;
+  for (const [vw, vh] of [[16, 10], [10, 16]] as const) {
+    let reached = 0;
+    const secs: string[] = [];
+    for (let k = 0; k < 10; k++) {
+      const date = `2026-12-${21 + k}`;
+      const lab = new LabRun({ viewW: vw, viewH: vh, date, records: emptyDay(date) });
+      while (lab.world.phase === "playing" && lab.world.time < 150) {
+        lab.step(autopilot(lab, DIRECT_CRUISE.med));
+        lab.events.length = 0;
+        lab.world.events.length = 0;
+      }
+      const t = lab.world.deathCause?.time ?? lab.world.time;
+      if (t >= 60) reached++;
+      if (lab.world.deathCause?.detail === "charger") chargerDeaths++;
+      if (lab.world.phase !== "playing") ended++;
+      secs.push(t.toFixed(1));
+    }
+    const key = `${vw}x${vh}` as keyof typeof BASE_02;
+    console.log(`      ${key} life: ${secs.join(" ")}`);
+    check(`${key}: the demo pilot reaches 60 s far more often than in 02`, reached >= BASE_02[key] + 3, `${reached}/10 vs 02 ${BASE_02[key]}/10`);
+  }
+  check("the charger stays a real threat (kills some of these flights)", chargerDeaths >= 4, `${chargerDeaths}/20 charger deaths`);
+  check("play escalates after 60 s: most flights still end before 150 s", ended >= 15, `${ended}/20 ended`);
+  check("three scored runs a day, with a press guard", DAILY.attempts === 3 && DAILY.pressGuard >= 0.3);
 }
 
 // ---------------------------------------------------------------- STATIC
@@ -955,8 +1178,13 @@ function playthrough(vw: number, vh: number, dates: string[], seconds = 90) {
   const bad = files.filter((f) => fs.existsSync(f) && fs.readFileSync(f, "utf8").includes("\u2014"));
   check("no em dash in Flight Lab sources", bad.length === 0, bad.join(","));
   const html = fs.readFileSync(path.join(dir, "lab.html"), "utf8");
-  check("start screen and title carry the Flight Lab 02 cue", /<span>FLIGHT LAB 02<\/span>/.test(html) && /<title>[^<]*Flight Lab 02/.test(html));
+  check("start screen and title carry the Flight Lab 03 cue", /<span>FLIGHT LAB 03<\/span>/.test(html) && /<title>[^<]*Flight Lab 03/.test(html));
   check("start screen teaches two shaves for FOCUS", /Two close shaves/.test(html));
+  check("the page says LOCAL and OFFLINE, and not ranked", /LOCAL DAILY · OFFLINE/.test(html) && /Not Orion's ranked Daily Patrol/.test(html));
+  const main = fs.readFileSync(path.join(dir, "main.ts"), "utf8");
+  check("practice is labelled unscored in the flow", main.includes('"PRACTICE · UNSCORED"'));
+  const sim = fs.readFileSync(path.join(dir, "labSim.ts"), "utf8");
+  check("the lab's seeded Math.random swap is restored in finally", /Math\.random = rng;[\s\S]{0,80}finally \{\s*Math\.random = ambient;/.test(sim));
 }
 
 console.log(`\n${passes} passed, ${failures} failed`);

@@ -1,22 +1,55 @@
-import { fmtTime, type RecapStats } from "./rivalry";
+import { fmtPts, fmtTime, type RecapStats } from "./rivalry";
 
-/** DOM side of the Flight Lab: start screen, HUD chrome, pause and recap. */
+/** DOM side of the Flight Lab: home (the local Daily), HUD chrome, pause, forfeit and recap. */
 const $ = <T extends HTMLElement = HTMLElement>(id: string): T => {
   const el = document.getElementById(id);
   if (!el) throw new Error(`flight lab: missing #${id}`);
   return el as T;
 };
 
-export interface RecapView {
-  stats: RecapStats;
-  /** Today's best survival after this flight (includes it), 0 = none. */
-  bestTime: number;
-  /** This flight beat a real earlier best today. */
-  newBest: boolean;
-  /** First flight of the day on this device. */
-  firstOfDay: boolean;
-  takeaway: string;
+export type SlotState = "open" | "next" | "flying" | "done" | "forfeit";
+
+export interface SlotView {
+  n: number;
+  state: SlotState;
+  /** Score, "Forfeit", "Unfinished" or "Open". */
+  text: string;
+  /** The winning run so far. */
+  best: boolean;
+  /** The run this recap is about. */
+  current: boolean;
 }
+
+export interface HomeView {
+  title: string;
+  best: string | null;
+  course: string;
+  slots: SlotView[];
+  goal: string;
+  launchLabel: string;
+  launchAria: string;
+  final: string | null;
+  sessionOnly: boolean;
+}
+
+export interface RecapView {
+  kicker: string;
+  tone: "daily" | "best" | "practice" | "final";
+  stats: RecapStats;
+  gap: string;
+  gapUp: boolean;
+  splits: string | null;
+  slots: SlotView[];
+  takeaway: string;
+  final: string | null;
+  primaryLabel: string;
+  primaryAria: string;
+  /** Which button takes the keyboard focus (never a mode change by accident). */
+  focus: "primary" | "home";
+  hint: string;
+}
+
+export type HudTone = "daily" | "last-shot" | "practice";
 
 export class LabUi {
   readonly start = $("start");
@@ -28,10 +61,15 @@ export class LabUi {
   readonly resumeBtn = $<HTMLButtonElement>("resume");
   readonly restartBtn = $<HTMLButtonElement>("restart");
   readonly homeBtn = $<HTMLButtonElement>("home");
+  readonly forfeitBtn = $<HTMLButtonElement>("forfeit");
+  readonly keepBtn = $<HTMLButtonElement>("keep");
+  readonly confirmBtn = $<HTMLButtonElement>("confirm-forfeit");
   readonly againBtn = $<HTMLButtonElement>("again");
   readonly menuBtn = $<HTMLButtonElement>("menu");
   readonly soundBtn = $<HTMLButtonElement>("snd");
   readonly motionBtn = $<HTMLButtonElement>("rm");
+  private pauseCard = $("pause-card");
+  private confirmCard = $("confirm-card");
   private banner = $("banner");
   private toastEl = $("toast");
   private bannerTimer = 0;
@@ -59,12 +97,6 @@ export class LabUi {
     }
   }
 
-  setTarget(text: string | null): void {
-    const el = $("target");
-    el.hidden = text === null;
-    el.textContent = text ?? "";
-  }
-
   setSound(on: boolean): void {
     this.soundBtn.setAttribute("aria-pressed", String(on));
     this.soundBtn.querySelector(".lbl")!.textContent = on ? "Sound" : "Muted";
@@ -77,25 +109,82 @@ export class LabUi {
     document.body.classList.toggle("reduced", on);
   }
 
+  private slots(prefix: string, slots: SlotView[]): void {
+    for (const s of slots) {
+      const li = $(`${prefix}-${s.n}`);
+      li.className = `slot ${s.state}${s.best ? " best" : ""}${s.current ? " current" : ""}`;
+      $(`${prefix}-${s.n}-v`).textContent = s.text;
+      const what = s.best ? `${s.text}, today's best` : s.text;
+      li.setAttribute("aria-label", `Run ${s.n}: ${what}`);
+    }
+  }
+
+  /** Fill the home screen with today's Daily (no focus change). */
+  renderHome(v: HomeView): void {
+    $("day-title").textContent = v.title;
+    const best = $("day-best");
+    best.textContent = v.best ?? "No score yet";
+    best.classList.toggle("none", v.best === null);
+    $("day-course").textContent = v.course;
+    this.slots("slot", v.slots);
+    $("goal").textContent = v.goal;
+    this.launchBtn.textContent = v.launchLabel;
+    this.launchBtn.setAttribute("aria-label", v.launchAria);
+    const final = $("final");
+    final.hidden = v.final === null;
+    final.textContent = v.final ?? "";
+    $("session-note").hidden = !v.sessionOnly;
+  }
+
   showStart(): void {
     this.hideAll();
     this.start.hidden = false;
     this.launchBtn.focus({ preventScroll: true });
   }
 
-  showHud(): void {
+  showHud(mode: string, tone: HudTone, sessionOnly: boolean): void {
     this.hideAll();
     this.hud.hidden = false;
+    const tag = $("hud-mode");
+    tag.textContent = mode;
+    tag.className = `hud-tag ${tone}`;
+    $("session-chip").hidden = !sessionOnly;
     (document.activeElement as HTMLElement | null)?.blur?.();
   }
 
-  showPause(): void {
+  /** Pause card: a scored run offers only Resume and a deliberate forfeit; practice keeps Restart and Menu. */
+  showPause(sub: string, scored: boolean, n: number): void {
     this.pause.hidden = false;
+    this.pauseCard.hidden = false;
+    this.confirmCard.hidden = true;
+    $("pause-sub").textContent = sub;
+    $("practice-row").hidden = scored;
+    this.forfeitBtn.hidden = !scored;
+    this.forfeitBtn.textContent = `FORFEIT RUN ${n}`;
     this.resumeBtn.focus({ preventScroll: true });
+  }
+
+  showConfirm(n: number): void {
+    this.pauseCard.hidden = true;
+    this.confirmCard.hidden = false;
+    $("confirm-title").textContent = `FORFEIT RUN ${n}?`;
+    $("confirm-body").textContent = `Run ${n} stays used and scores nothing. Your other runs are kept.`;
+    this.keepBtn.focus({ preventScroll: true });
+  }
+
+  hideConfirm(): void {
+    this.confirmCard.hidden = true;
+    this.pauseCard.hidden = false;
+    this.resumeBtn.focus({ preventScroll: true });
+  }
+
+  get confirming(): boolean {
+    return !this.pause.hidden && !this.confirmCard.hidden;
   }
 
   hidePause(): void {
     this.pause.hidden = true;
+    this.confirmCard.hidden = true;
     (document.activeElement as HTMLElement | null)?.blur?.();
   }
 
@@ -103,6 +192,7 @@ export class LabUi {
     this.start.hidden = true;
     this.hud.hidden = true;
     this.pause.hidden = true;
+    this.confirmCard.hidden = true;
     this.recap.hidden = true;
     this.banner.classList.remove("on");
     this.toastEl.classList.remove("on");
@@ -114,25 +204,33 @@ export class LabUi {
     this.hud.hidden = true;
     this.recap.hidden = false;
     const kicker = $("recap-kicker");
-    kicker.textContent = v.newBest ? "NEW BEST TODAY · UNRANKED" : "FLIGHT OVER · UNRANKED";
-    kicker.classList.toggle("best", v.newBest);
+    kicker.textContent = v.kicker;
+    kicker.className = `kicker-sm ${v.tone}`;
+    $("recap-score").textContent = fmtPts(s.score);
     $("recap-time").textContent = fmtTime(s.time);
-    $("recap-score").textContent = s.score.toLocaleString();
+    const gap = $("recap-gap");
+    gap.textContent = v.gap;
+    gap.classList.toggle("up", v.gapUp);
+    const splits = $("recap-splits");
+    splits.hidden = v.splits === null;
+    splits.textContent = v.splits ?? "";
     $("st-kills").textContent = String(s.kills);
     $("st-bait").textContent = String(s.baitKills);
     $("st-focus").textContent = String(s.focus);
+    this.slots("rslot", v.slots);
     $("recap-take").textContent = v.takeaway;
-    const rival = $("recap-rival");
-    if (v.firstOfDay) {
-      rival.hidden = false;
-      rival.textContent = "First flight today. Your next one races this time.";
-    } else if (v.bestTime > 0 && !v.newBest) {
-      rival.hidden = false;
-      rival.textContent = `Today's best ${fmtTime(v.bestTime)}`;
-    } else {
-      rival.hidden = true;
-    }
-    this.againBtn.focus({ preventScroll: true });
+    const final = $("recap-final");
+    final.hidden = v.final === null;
+    final.textContent = v.final ?? "";
+    this.setRecapPrimary(v.primaryLabel, v.primaryAria, v.hint);
+    (v.focus === "home" ? this.menuBtn : this.againBtn).focus({ preventScroll: true });
+  }
+
+  /** Relabel the recap's main button in place (a date change turns it into Home). */
+  setRecapPrimary(label: string, aria: string, hint: string): void {
+    this.againBtn.textContent = label;
+    this.againBtn.setAttribute("aria-label", aria);
+    $("again-hint").textContent = hint;
   }
 
   /** Beat name: big, brief, never in the way (pointer-events: none). */

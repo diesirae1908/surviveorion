@@ -77,10 +77,17 @@ export interface ChargerStats {
   lastLockAt: number;
   /** Most chargers attacking at once this flight. */
   maxAttacking: number;
+  /** World time the latest dash landed (the rest before the next windup). */
+  lastImpactAt: number;
 }
 
 export function createChargerStats(): ChargerStats {
-  return { dashes: 0, baitKills: 0, bestBait: 0, destroyed: 0, seen: 0, locks: 0, lastLockAt: -99, maxAttacking: 0 };
+  return { dashes: 0, baitKills: 0, bestBait: 0, destroyed: 0, seen: 0, locks: 0, lastLockAt: -99, maxAttacking: 0, lastImpactAt: -99 };
+}
+
+/** Rest after a landed dash before another charger may wind up, at flight time `t`. */
+export function restAfterDashAt(t: number): number {
+  return t < CHARGER.soloUntil ? CHARGER.restAfterDash : CHARGER.restAfterDashLate;
 }
 
 /** Lock length for a lock starting at flight time `t` (`first` = the flight's first lock). */
@@ -348,7 +355,9 @@ export function updateChargers(list: Charger[], world: World, dt: number, events
       case "hold": {
         turnToward(c, s.x, s.y, CHARGER.turnRate * dt);
         const busy = list.filter((o) => o !== c && isAttacking(o)).length;
-        if (busy < slots) {
+        // the breather protects a live pilot; after death the clock stops and chargers just finish on screen
+        const rested = world.phase !== "playing" || world.time - stats.lastImpactAt >= restAfterDashAt(world.time);
+        if (busy < slots && rested) {
           c.phase = "windup";
           c.t = 0;
           events.push({ type: "chargerWindup", id: c.id, x: c.x, y: c.y });
@@ -412,6 +421,7 @@ export function updateChargers(list: Charger[], world: World, dt: number, events
         }
         if (shipContact(world, c, ax, ay, events, stats)) break;
         if (done) {
+          stats.lastImpactAt = world.time;
           world.shake = Math.max(world.shake, 0.25);
           events.push({ type: "chargerImpact", id: c.id, x: c.x, y: c.y, kills: c.dashKills });
           if (c.dashKills > 0 && world.phase === "playing") {
