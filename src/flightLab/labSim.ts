@@ -1,4 +1,4 @@
-import { FIXED_DT } from "../config";
+import { DRONE, FIXED_DT, POWERS } from "../config";
 import { rulesFromDefaults } from "../flags";
 import { createWorld, tick } from "../gameState";
 import type { InputState } from "../input";
@@ -9,7 +9,7 @@ import { Director, labRng } from "./director";
 import type { LabEvent } from "./events";
 import { createFocus, focusOnGraze, hostileScale, updateFocus, type FocusState } from "./focus";
 import { RivalTracker, type DayRecords, type FlightRecord, type RecapStats } from "./rivalry";
-import { BURST } from "./tuning";
+import { BURST, RAM } from "./tuning";
 
 /** Rules the lab flies: bundled defaults with Overdrive on, in memory only. */
 export function labRules(): ReturnType<typeof rulesFromDefaults> {
@@ -71,6 +71,8 @@ export class LabRun {
   readonly rival: RivalTracker;
   readonly teachHint: boolean;
   maxChain = 0;
+  /** The current (or last) Ram shell: its real full length and the hits it landed. */
+  readonly ram = { full: 0, hits: 0 };
   /** Sim time of recent kills, for burst detection. */
   private killTimes: number[] = [];
   private lastHitStopAt = -99;
@@ -139,6 +141,8 @@ export class LabRun {
     // drone grazed and then killed in the same step is still matched
     const rosterBefore = w.drones.slice();
 
+    const shellBefore = w.phase === "playing" ? Math.max(0, w.powers.starshellTimer) : 0;
+
     this.director?.before(dt);
     tick(w, input, dt);
 
@@ -154,9 +158,21 @@ export class LabRun {
       if (d) focusOnGraze(this.focus, d, now, this.events);
     }
 
+    // Ram: what the gold bubble did in the engine tick (presentation events only)
+    this.trackRamOn(shellBefore);
+    this.trackRamHits(shellBefore);
+
     // chargers run on hostile time; their sweeps land in this step's events
     const firstLabEvent = this.events.length;
     updateChargers(this.chargers, w, dt * k, this.events, this.chargerStats);
+    for (let i = firstLabEvent, n = this.events.length; i < n; i++) {
+      const e = this.events[i];
+      if (e.type === "chargerDown" && e.by === "ram" && w.powers.starshellTimer > 0) {
+        this.ram.hits += 1;
+        this.events.push({ type: "ramHit", x: e.x, y: e.y, n: this.ram.hits, charger: true });
+      }
+    }
+    this.trackRamEnd(shellBefore);
     // Only credited kills feed the hit stop: the engine's own kills after the
     // pilot dies (a lingering blast) carry no points and earn nothing.
     const killsNow = w.events.filter((e) => e.type === "droneKilled" && e.points > 0).length;
@@ -171,6 +187,54 @@ export class LabRun {
     this.maxChain = Math.max(this.maxChain, w.chainCount);
     this.rival.step(now, w.score, w.phase === "playing", this.events);
     this.detectBurst(killsNow, combo);
+  }
+
+  /** Seconds of Ram left (the engine's own Starshell timer; 0 when down). */
+  get ramLeft(): number {
+    return this.world.phase === "playing" ? Math.max(0, this.world.powers.starshellTimer) : 0;
+  }
+
+  /** A shell came up this step (pickup) or grew (Overdrive extension, a second pickup). */
+  private trackRamOn(before: number): void {
+    const w = this.world;
+    const left = w.powers.starshellTimer;
+    if (w.phase !== "playing" || left <= 0) return;
+    if (before <= 0) {
+      this.ram.full = left;
+      this.ram.hits = 0;
+      this.events.push({ type: "ramOn", full: left });
+    } else if (left > before) {
+      this.ram.full = Math.max(this.ram.full, left);
+    }
+  }
+
+  /**
+   * Engine ram kills this step: credited drone kills with no power source,
+   * inside the bubble's contact reach of the pilot, while the shell was up.
+   * The engine already killed and paid them; this only names them.
+   */
+  private trackRamHits(before: number): void {
+    const w = this.world;
+    if (before <= 0 && w.powers.starshellTimer <= 0) return;
+    const s = w.ship;
+    for (const e of w.events) {
+      if (e.type !== "droneKilled" || e.points <= 0 || e.source !== undefined) continue;
+      const r = POWERS.starshell.killRadius + DRONE.radius * e.scale * (e.wasFrozen ? DRONE.frozenScale : 1);
+      if (Math.hypot(e.x - s.x, e.y - s.y) > r + 1e-6) continue;
+      this.ram.hits += 1;
+      this.events.push({ type: "ramHit", x: e.x, y: e.y, n: this.ram.hits, charger: false });
+    }
+  }
+
+  /** The end of a shell: ticks inside the warning, then the moment it is gone. */
+  private trackRamEnd(before: number): void {
+    const w = this.world;
+    if (w.phase !== "playing" || before <= 0) return;
+    const left = Math.max(0, w.powers.starshellTimer);
+    for (let b = RAM.warnFrom; b > 1e-6; b -= RAM.tickEvery) {
+      if (before > b && left <= b && left > 0) this.events.push({ type: "ramTick", left: b });
+    }
+    if (left <= 0) this.events.push({ type: "ramOff", hits: this.ram.hits });
   }
 
   /**

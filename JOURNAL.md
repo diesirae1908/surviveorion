@@ -4,6 +4,51 @@ Newest first. Every substantive change gets a dated entry here (what changed,
 why, commit hash, follow-ups), committed together with the work. See
 `AGENTS.md` -> "Recording your work".
 
+## 2026-12-21 PT | Flight Lab 04: Orion's real score, a Ram that hits, a one-action start screen
+
+This work is local only, on `sam/orion-flight-lab-dec21`, built on 93278e8. It follows Sam's brief `reports/orion-flight-lab-2026-12-21/flight-lab-04.md`. The changes are confined to `src/flightLab/`, the lab build, the two lab test scripts and this entry. No shared game file, entry point, flag, server path or live score math changed. Records moved to a fresh `orion.flightlab.v4.` namespace. The 01, 02 and 03 keys and the live keys are never read or written.
+
+**Score**
+- The lab now plays the shipping tracks from `public/music`, with the same volumes as `src/audio.ts`:
+  - `empire-of-the-stars.mp3` on the home after a real gesture
+  - `empire-of-the-stars-battle.mp3` from the launch press
+  - `imperial-procession.mp3` on the recap after a crash
+- The build embeds the full bytes as `data:audio/mpeg;base64`. It checks that each track round-trips exactly, and the CSP adds only `media-src data:`. The page is about 19.7 MB.
+- One media element carries every track, so two tracks never play at once. The score holds on pause and when the tab is hidden, then resumes where it was. It mutes and unmutes with Sound, and ducks to 0.6 during FOCUS.
+- A refused or failed play never throws or waits. Only the next real gesture retries it.
+- The synth music bed is removed. Synth cues remain.
+
+**Ram (Starshell)**
+- Cause: `shipContact` returned early for an entering charger because it was not yet "lethal". The charger slid through the gold bubble untouched, and it killed the pilot when the shell ran out. Ram reach also used the 0.34 hit radius rather than the 0.42 drawn body, so a visible touch at a centre gap of 1.16 to 1.2 did nothing.
+- Fix, in the lab only:
+  - Ram destroys an entering charger once any of its body is inside the field, and reaches the drawn body.
+  - A warning ghost and a burning-out charger stay intangible.
+  - Ordinary contact keeps the old hit radius and the point check.
+  - Ram is checked before the banked shield, so the shield is kept.
+- Feedback is tied to the engine's own timer:
+  - A draining gold ring with a white blink and a tick at 1.5, 1.0 and 0.5 s left
+  - A RAM chip with a bar
+  - A hit flare and sound, with a short hit stop on a charger
+  - An end wave, and "RAM ×N" after 3 or more hits
+- Drone ram contact is the engine's own, at the ring centreline (0.8). It is unchanged.
+
+**Start screen**
+- The start screen shows the logo, one date line (`DEC 21 · LOCAL DAILY`), three slots with dashes for open runs and the best highlighted, and one gold action: `LAUNCH · 1/3`, `FINAL SHOT · 3/3` or `PRACTICE`.
+- A small SESSION ONLY chip appears only when storage is blocked.
+- Round Sound and Help buttons sit in the corners. Help holds how to play, the course, the local limits and reduced motion.
+- Help closes with Back or Esc, and Space or Enter never launch a run through it.
+
+**Checks**
+All runs used Node 22.24.0, offline, TZ=UTC.
+- `tsc --noEmit` is clean.
+- `scripts/test-flight-lab.ts` passed 222/222 (was 163). It adds Ram reproductions and controls, plus music transitions on a stub that includes denied, throwing, aborted and undecodable playback.
+  - Three of the Ram reproductions fail on 93278e8: first touch while entering, a fading shell with the pilot surviving, and reach to the drawn body.
+- The boot test passed 143/143 on `/private/tmp/Orion-Flight-Lab-04.html` (was 109). It checks the embedded tracks against `public/music` by sha256 and the score on every screen, and it flies with denied and throwing playback.
+- sim-test passed, no-em-dash passed, and `git diff --check` is clean.
+
+**Not run**
+No browser, device, audio or touch check was run, so layout fit (including 535x855) is checked against the CSS only. iOS ignores element volume, so the FOCUS duck applies on desktop and Android only.
+
 ## 2026-12-21 PT | Flight Lab 03: a local Daily (three scored runs, best score), seeded flights, a fairer first minute
 
 This work is local only, on `sam/orion-flight-lab-dec21`, built on 375155a. It follows Sam's brief `reports/orion-flight-lab-2026-12-21/flight-lab-03.md`, and Lucas approved this iteration. The changes are confined to `src/flightLab/`, the lab build, the two lab test scripts and this entry. No shared game file, entry point, flag, server path or live score math changed.

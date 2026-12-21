@@ -1,5 +1,5 @@
 import type { LabEvent } from "./events";
-import { FOCUS, LAB_V3_PREFIX, RIVAL } from "./tuning";
+import { FOCUS, LAB_V4_PREFIX, RIVAL } from "./tuning";
 
 /**
  * Personal rivalry for the local Daily, score first. Nothing here is ever sent
@@ -35,7 +35,7 @@ export interface KeyValue {
 }
 
 /**
- * Best-effort storage for Flight Lab 03 keys only (`orion.flightlab.v3.`).
+ * Best-effort storage for Flight Lab 04 keys only (`orion.flightlab.v4.`).
  * `set` reports whether the browser kept the value; a refused or full storage
  * keeps it in memory for this page and answers false.
  */
@@ -45,7 +45,7 @@ export class LabStore {
   constructor(private kv: KeyValue | null) {}
 
   static allowed(key: string): boolean {
-    return key.startsWith(LAB_V3_PREFIX);
+    return key.startsWith(LAB_V4_PREFIX);
   }
 
   get(key: string): string | null {

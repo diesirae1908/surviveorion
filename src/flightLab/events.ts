@@ -28,6 +28,18 @@ export type LabEvent =
   /** The score is closing on today's best. */
   | { type: "rivalCue"; best: number }
   /** The score passed today's best (a practice flight only says so, it never sets a best). */
-  | { type: "rivalPassed"; best: number; practice: boolean };
+  | { type: "rivalPassed"; best: number; practice: boolean }
+  /** Ram (the Starshell gold bubble) came up; `full` is its real length in seconds. */
+  | { type: "ramOn"; full: number }
+  /**
+   * The bubble destroyed something by contact this step (presentation only:
+   * the kill and its points already happened in the engine or the charger).
+   * `n` counts hits in this shell, `charger` marks a rammed charger.
+   */
+  | { type: "ramHit"; x: number; y: number; n: number; charger: boolean }
+  /** The shell is about to end: one tick per RAM.tickEvery inside RAM.warnFrom. */
+  | { type: "ramTick"; left: number }
+  /** The shell ran out while the pilot was flying; `hits` landed in it. */
+  | { type: "ramOff"; hits: number };
 
 export type RhythmPhase = "launch" | "learn" | "staged" | "lull" | "intense" | "pressure" | "relief";

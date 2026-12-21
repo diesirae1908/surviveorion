@@ -1,6 +1,6 @@
 import { fmtPts, fmtTime, type RecapStats } from "./rivalry";
 
-/** DOM side of the Flight Lab: home (the local Daily), HUD chrome, pause, forfeit and recap. */
+/** DOM side of the Flight Lab: home (the local Daily), help, HUD chrome, pause, forfeit and recap. */
 const $ = <T extends HTMLElement = HTMLElement>(id: string): T => {
   const el = document.getElementById(id);
   if (!el) throw new Error(`flight lab: missing #${id}`);
@@ -12,7 +12,7 @@ export type SlotState = "open" | "next" | "flying" | "done" | "forfeit";
 export interface SlotView {
   n: number;
   state: SlotState;
-  /** Score, "Forfeit", "Unfinished" or "Open". */
+  /** Score, "Forfeit", "Unfinished" or OPEN_SLOT (a dash). */
   text: string;
   /** The winning run so far. */
   best: boolean;
@@ -20,16 +20,24 @@ export interface SlotView {
   current: boolean;
 }
 
+/** What an open slot shows: a dash, no words. */
+export const OPEN_SLOT = "–";
+
+/**
+ * The first view (Flight Lab 04): the logo, one date line, three score slots
+ * and one gold button. Everything else (controls, FOCUS, the charger, Ram,
+ * the local limits, today's course, the reset) lives in Help.
+ */
 export interface HomeView {
-  title: string;
-  best: string | null;
-  course: string;
+  /** "DEC 21 · LOCAL DAILY". */
+  day: string;
   slots: SlotView[];
-  goal: string;
   launchLabel: string;
   launchAria: string;
-  final: string | null;
   sessionOnly: boolean;
+  /** Help panel: today's course and, after three runs, when the next Daily starts. */
+  course: string;
+  reset: string | null;
 }
 
 export interface RecapView {
@@ -68,6 +76,9 @@ export class LabUi {
   readonly menuBtn = $<HTMLButtonElement>("menu");
   readonly soundBtn = $<HTMLButtonElement>("snd");
   readonly motionBtn = $<HTMLButtonElement>("rm");
+  readonly helpBtn = $<HTMLButtonElement>("help-btn");
+  readonly helpCloseBtn = $<HTMLButtonElement>("help-close");
+  readonly help = $("help");
   private pauseCard = $("pause-card");
   private confirmCard = $("confirm-card");
   private banner = $("banner");
@@ -99,8 +110,8 @@ export class LabUi {
 
   setSound(on: boolean): void {
     this.soundBtn.setAttribute("aria-pressed", String(on));
-    this.soundBtn.querySelector(".lbl")!.textContent = on ? "Sound" : "Muted";
     this.soundBtn.setAttribute("aria-label", on ? "Sound on" : "Sound off");
+    this.soundBtn.classList.toggle("off", !on);
   }
 
   setReduced(on: boolean): void {
@@ -114,32 +125,43 @@ export class LabUi {
       const li = $(`${prefix}-${s.n}`);
       li.className = `slot ${s.state}${s.best ? " best" : ""}${s.current ? " current" : ""}`;
       $(`${prefix}-${s.n}-v`).textContent = s.text;
-      const what = s.best ? `${s.text}, today's best` : s.text;
+      const said = s.text === OPEN_SLOT ? "open" : s.text;
+      const what = s.best ? `${said}, today's best` : said;
       li.setAttribute("aria-label", `Run ${s.n}: ${what}`);
     }
   }
 
   /** Fill the home screen with today's Daily (no focus change). */
   renderHome(v: HomeView): void {
-    $("day-title").textContent = v.title;
-    const best = $("day-best");
-    best.textContent = v.best ?? "No score yet";
-    best.classList.toggle("none", v.best === null);
-    $("day-course").textContent = v.course;
+    $("day-title").textContent = v.day;
     this.slots("slot", v.slots);
-    $("goal").textContent = v.goal;
     this.launchBtn.textContent = v.launchLabel;
     this.launchBtn.setAttribute("aria-label", v.launchAria);
-    const final = $("final");
-    final.hidden = v.final === null;
-    final.textContent = v.final ?? "";
     $("session-note").hidden = !v.sessionOnly;
+    $("help-session").hidden = !v.sessionOnly;
+    $("help-course").textContent = v.reset ? `${v.course}. ${v.reset}` : `${v.course}.`;
   }
 
   showStart(): void {
     this.hideAll();
     this.start.hidden = false;
     this.launchBtn.focus({ preventScroll: true });
+  }
+
+  get helpOpen(): boolean {
+    return !this.help.hidden;
+  }
+
+  /** Help over the home: how to fly, the local limits and settings. */
+  showHelp(): void {
+    this.help.hidden = false;
+    this.helpCloseBtn.focus({ preventScroll: true });
+  }
+
+  /** Back to the home, focus on its one action. */
+  hideHelp(): void {
+    this.help.hidden = true;
+    if (!this.start.hidden) this.launchBtn.focus({ preventScroll: true });
   }
 
   showHud(mode: string, tone: HudTone, sessionOnly: boolean): void {
@@ -190,6 +212,7 @@ export class LabUi {
 
   hideAll(): void {
     this.start.hidden = true;
+    this.help.hidden = true;
     this.hud.hidden = true;
     this.pause.hidden = true;
     this.confirmCard.hidden = true;

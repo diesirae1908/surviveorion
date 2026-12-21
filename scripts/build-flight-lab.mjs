@@ -8,17 +8,25 @@
  *   classic IIFE with the esbuild that tsx already ships (no install, no
  *   Vite, nothing written into dist/ or the repo).
  * - Inlines the lab CSS, the brand logo SVG and both Rajdhani weights as
- *   data: URIs. No CDN, no ES-module imports, no fetch, no media files.
+ *   data: URIs. No CDN, no ES-module imports, no fetch.
+ * - Embeds Orion's original score (Flight Lab 04): the full bytes of three
+ *   public/music files, exactly the ones src/audio.ts plays (menu, game bed,
+ *   game over), as data:audio/mpeg;base64 strings in place of the
+ *   __ORION_TRACK_*__ placeholders in src/flightLab/labMusic.ts. The CSP
+ *   allows media from data: only. The page is verified BEFORE the audio goes
+ *   in, so no regex ever scans the base64; the audio is then checked byte for
+ *   byte against its source file.
  * - Sandboxes the page at build time: storage reads and writes outside the
- *   Flight Lab 03 prefix "orion.flightlab.v3." are refused (older lab records
+ *   Flight Lab 04 prefix "orion.flightlab.v4." are refused (older lab records
  *   and live game keys are never read or written); a write the browser
  *   refuses is kept in memory for the page and still reported as a failure
- *   (the lab shows SESSION ONLY), network APIs are inert, file-based music is
- *   compiled out, and
+ *   (the lab shows SESSION ONLY), network APIs are inert, the engine's
+ *   file-based music is compiled out (the lab plays the embedded score), and
  *   src/native.ts and src/share.ts are swapped for tiny lab stubs.
  * - Verifies the result (no remote URL, no network call, no module import,
  *   no node_modules input) and refuses to write when a check fails.
  */
+import { createHash } from "node:crypto";
 import { readFileSync, writeFileSync } from "node:fs";
 import { createRequire } from "node:module";
 import path from "node:path";
@@ -27,7 +35,7 @@ import { fileURLToPath } from "node:url";
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 const SRC = path.join(ROOT, "src");
 const LAB = path.join(SRC, "flightLab");
-const DEFAULT_OUT = "/private/tmp/Orion-Flight-Lab-03.html";
+const DEFAULT_OUT = "/private/tmp/Orion-Flight-Lab-04.html";
 
 const argOut = process.argv.indexOf("--out");
 const OUT = argOut > 0 ? path.resolve(process.argv[argOut + 1] ?? "") : DEFAULT_OUT;
@@ -35,12 +43,25 @@ if (OUT.startsWith(ROOT + path.sep)) {
   console.error(`refusing to write inside the repo: ${OUT}`);
   process.exit(1);
 }
+// earlier labs are records: never overwrite them
+if (/Orion-Flight-Lab-0[123](?:[^0-9]|$)/.test(path.basename(OUT)) || /Orion-Flight-Lab-verified\.html$/.test(OUT)) {
+  console.error(`refusing to overwrite an earlier Flight Lab build: ${OUT}`);
+  process.exit(1);
+}
+
+/** Placeholder in labMusic.ts -> the shipping file it stands for (src/audio.ts, src/mutators.ts). */
+const TRACKS = [
+  { token: "__ORION_TRACK_MENU__", file: "empire-of-the-stars.mp3" },
+  { token: "__ORION_TRACK_FLIGHT__", file: "empire-of-the-stars-battle.mp3" },
+  { token: "__ORION_TRACK_DEAD__", file: "imperial-procession.mp3" },
+];
+const AUDIO_PREFIX = "data:audio/mpeg;base64,";
 
 // esbuild exactly as tsx resolves it (offline, already installed)
 const requireHere = createRequire(path.join(ROOT, "package.json"));
 const esbuild = createRequire(requireHere.resolve("tsx/cjs"))("esbuild");
 
-const KEY_PREFIX = "orion.flightlab.v3.";
+const KEY_PREFIX = "orion.flightlab.v4.";
 
 /** Prepended to the bundle: the only storage and network the page can touch. */
 const SANDBOX = `
@@ -56,7 +77,7 @@ var __flightLabStorage = (function () {
       try { return real ? real.getItem(k) : null; } catch (e) { return null; }
     },
     setItem: function (k, v) {
-      if (!ok(k)) throw new Error("ORION Flight Lab writes only its own v3 keys");
+      if (!ok(k)) throw new Error("ORION Flight Lab writes only its own v4 keys");
       try { if (real) { real.setItem(k, String(v)); delete mem[k]; return; } } catch (e) {}
       // refused, full or blocked: this page keeps the value, and the caller hears it failed
       mem[k] = String(v);
@@ -99,7 +120,8 @@ const DEFINE = {
   WebSocket: "undefined",
   EventSource: "undefined",
   "navigator.sendBeacon": "undefined",
-  // the lab's score is synthesized; the engine's file music is compiled out
+  // the engine's file music (new Audio(url)) is compiled out; the lab plays
+  // the embedded score through one element of its own (labMusic.ts)
   Audio: "undefined",
 };
 
@@ -165,6 +187,7 @@ const logo = readFileSync(path.join(ROOT, "brand", "assets", "logo", "orion-logo
 // script text may never close its own tag or open an HTML comment
 js = js.replace(/<\/script/gi, "<\\/script").replace(/<!--/g, "<\\!--");
 
+// the page without its audio: every check below scans this, never the base64
 const html = readFileSync(path.join(LAB, "lab.html"), "utf8")
   .replace("/*@@CSS@@*/", () => css)
   .replace("<!--@@LOGO@@-->", () => logo)
@@ -172,6 +195,22 @@ const html = readFileSync(path.join(LAB, "lab.html"), "utf8")
 
 // ---- verify: offline, self-contained, sandboxed ------------------------------
 const problems = [];
+// Content Security Policy: media from embedded data only, nothing remote at all
+const csp = /<meta http-equiv="Content-Security-Policy" content="([^"]*)">/.exec(html)?.[1] ?? "";
+const directives = new Map(csp.split(";").map((d) => d.trim().split(/\s+/)).filter((d) => d[0]).map(([k, ...v]) => [k, v.join(" ")]));
+const wantCsp = { "default-src": "'none'", "media-src": "data:", "connect-src": "'none'", "worker-src": "'none'", "frame-src": "'none'", "object-src": "'none'", "base-uri": "'none'" };
+for (const [k, v] of Object.entries(wantCsp)) if (directives.get(k) !== v) problems.push(`CSP ${k} must be ${v} (is ${directives.get(k) ?? "missing"})`);
+// before the embed, "data:audio" may only be the bare prefix labMusic.ts checks sources against
+let prefixOnly = 0;
+for (let i = html.indexOf("data:audio"); i >= 0; i = html.indexOf("data:audio", i + 1)) {
+  if (['"', "'", "`"].some((q) => html.startsWith(AUDIO_PREFIX + q, i))) prefixOnly++;
+  else problems.push("audio data before the embed step");
+}
+for (const t of TRACKS) {
+  const at = html.indexOf(t.token);
+  if (at < 0 || html.indexOf(t.token, at + 1) >= 0) problems.push(`track placeholder ${t.token} must appear exactly once`);
+  else if (at < html.lastIndexOf("<script>")) problems.push(`track placeholder ${t.token} outside the script`);
+}
 const allowedUrls = new Set(["http://www.w3.org/2000/svg", "http://www.w3.org/1999/xlink"]);
 for (const m of html.matchAll(/(?:https?|wss?|ftp):\/\/[^\s"'`)<>\\]*/gi)) {
   if (!allowedUrls.has(m[0])) problems.push(`remote URL: ${m[0].slice(0, 80)}`);
@@ -221,12 +260,38 @@ if (problems.length) {
   process.exit(1);
 }
 
-writeFileSync(OUT, html);
+// ---- embed the original score (after every check above; plain string splices) ----
+const sha = (buf) => createHash("sha256").update(buf).digest("hex");
+let page = html;
+const embedded = [];
+for (const t of TRACKS) {
+  const bytes = readFileSync(path.join(ROOT, "public", "music", t.file));
+  const b64 = bytes.toString("base64");
+  // integrity: the text decodes back to exactly the source file
+  if (!Buffer.from(b64, "base64").equals(bytes)) problems.push(`base64 round trip failed for ${t.file}`);
+  const at = page.indexOf(t.token);
+  page = page.slice(0, at) + AUDIO_PREFIX + b64 + page.slice(at + t.token.length);
+  embedded.push({ ...t, bytes: bytes.length, b64: b64.length, sha256: sha(bytes) });
+}
+const expected = Buffer.byteLength(html) + embedded.reduce((n, e) => n + AUDIO_PREFIX.length + e.b64 - e.token.length, 0);
+if (Buffer.byteLength(page) !== expected) problems.push("page size after the embed does not add up");
+let audioCount = 0;
+for (let i = page.indexOf(AUDIO_PREFIX); i >= 0; i = page.indexOf(AUDIO_PREFIX, i + 1)) audioCount++;
+if (audioCount !== TRACKS.length + prefixOnly) problems.push(`expected ${TRACKS.length} embedded tracks, found ${audioCount - prefixOnly}`);
+for (const t of TRACKS) if (page.includes(t.token)) problems.push(`placeholder left: ${t.token}`);
+if (problems.length) {
+  console.error("flight lab build refused:\n  " + problems.join("\n  "));
+  process.exit(1);
+}
+
+writeFileSync(OUT, page);
 const kb = (n) => `${(n / 1024).toFixed(0)} KB`;
 console.log(
   [
     `wrote ${OUT}`,
-    `  size ${kb(Buffer.byteLength(html))} (js ${kb(Buffer.byteLength(js))}, css+fonts ${kb(Buffer.byteLength(css))})`,
+    `  size ${kb(Buffer.byteLength(page))} (js ${kb(Buffer.byteLength(js))}, css+fonts ${kb(Buffer.byteLength(css))}, score ${kb(embedded.reduce((n, e) => n + e.b64, 0))})`,
+    ...embedded.map((e) => `  ${e.file}: ${e.bytes} bytes, sha256 ${e.sha256}`),
+    `  sha256 ${sha(page)}`,
     `  ${inputs.length} source modules, 0 packages, offline checks passed`,
   ].join("\n"),
 );

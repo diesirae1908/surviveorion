@@ -1,11 +1,12 @@
 /**
- * ORION Flight Lab 03 entry: an offline build of the real game with the lab
+ * ORION Flight Lab 04 entry: an offline build of the real game with the lab
  * mechanics on top and a local Daily (three scored runs per Pacific date,
  * best score wins, then unlimited unscored practice). It boots only from the
  * lab's own page (scripts/build-flight-lab.mjs), shares no code path with the
  * shipping entry, and never reaches the network, accounts, boards or the
- * game's own saved settings. Its records live under `orion.flightlab.v3.`
- * keys on this device only: not Orion's ranked Daily Patrol.
+ * game's own saved settings. Its records live under `orion.flightlab.v4.`
+ * keys on this device only: not Orion's ranked Daily Patrol. Its score is
+ * Orion's original music, embedded in the page (labMusic.ts).
  */
 import registry from "../../server/flags-registry.json";
 import { AudioSystem } from "../audio";
@@ -33,12 +34,13 @@ import {
 } from "./daily";
 import { Demo } from "./demo";
 import { type StagedKind, planForDay } from "./director";
-import type { LabEvent, RhythmPhase } from "./events";
-import { LabSynth, type MusicIntensity } from "./labAudio";
+import type { LabEvent } from "./events";
+import { LabSynth } from "./labAudio";
 import { LabInput } from "./labInput";
+import { LabMusic, type MediaLike } from "./labMusic";
 import { LabRun } from "./labSim";
-import { type HomeView, LabUi, type RecapView, type SlotView } from "./labUi";
-import { LabView, type ScoreMarker, type ViewFrame } from "./labView";
+import { type HomeView, LabUi, OPEN_SLOT, type RecapView, type SlotView } from "./labUi";
+import { LabView, type RamView, type ScoreMarker, type ViewFrame } from "./labView";
 import { type RecapStats, defaultLabStore, fmtPts, fmtTime, takeaway } from "./rivalry";
 import { CHARGER, DAILY, FOCUS, LAB_PREFS_KEY } from "./tuning";
 
@@ -83,9 +85,10 @@ const renderer = new Renderer(canvas);
 const particles = new Particles();
 const popups = new Popups();
 const audio = new AudioSystem();
-audio.musicEnabled = false; // the lab plays only its own synthesized score
+audio.musicEnabled = false; // the engine never loads music files here: LabMusic plays the embedded score
 audio.setAudioParams(LAB_FLAGS.audio);
 const synth = new LabSynth();
+const music = new LabMusic(() => document.createElement("audio") as unknown as MediaLike);
 const input = new LabInput(canvas);
 const view = new LabView();
 const ui = new LabUi();
@@ -191,6 +194,7 @@ function ensureAudio(): void {
 function applySound(): void {
   audio.setSound(prefs.sound);
   synth.setMuted(!prefs.sound);
+  music.setMuted(!prefs.sound);
 }
 
 function suspendAudio(): void {
@@ -202,15 +206,32 @@ function resumeAudio(): void {
   if (audioCtx && audioCtx.state !== "running") void audioCtx.resume().catch(() => {});
 }
 
-const INTENSITY: Record<RhythmPhase, MusicIntensity> = {
-  launch: 1,
-  learn: 2,
-  staged: 3,
-  lull: 0,
-  intense: 3,
-  pressure: 2,
-  relief: 0,
-};
+/** Buttons whose press starts a flight: they choose the flight track themselves. */
+const launchesFlight = (el: Element | null): boolean => el === ui.launchBtn || el === ui.againBtn || el === ui.restartBtn;
+
+/**
+ * A real gesture (pointer, touch or key) lets the score start: the menu
+ * theme on the home, or a track a refused play left waiting. A press that
+ * launches a flight is left to the launch, which starts the battle theme in
+ * the same gesture (no menu blip first). Registered before every other
+ * listener so it always runs inside the gesture.
+ */
+function onGesture(e: Event): void {
+  if (e.type === "keydown") {
+    const k = e as KeyboardEvent;
+    if (k.repeat || k.code === "Escape") return;
+    if (isActivation(k.code) && state !== "playing") {
+      const t = document.activeElement;
+      if (!t || !buttons.has(t as HTMLElement) || launchesFlight(t)) return;
+    }
+  } else {
+    const t = e.target as Element | null;
+    const b = t && typeof t.closest === "function" ? t.closest("button") : null;
+    if (b && launchesFlight(b)) return;
+  }
+  music.gesture();
+}
+for (const type of ["pointerdown", "touchend", "keydown"]) document.addEventListener(type, onGesture, true);
 
 // ------------------------------------------------------------- presenting ---
 
@@ -511,6 +532,26 @@ function presentLabEvent(e: LabEvent, r: LabRun, f: ViewFrame, say: boolean): vo
     case "rivalCue":
       if (say) synth.rivalCue();
       break;
+    case "ramOn":
+      break; // the engine's starshellUp already shows RAM THEM! with its own sound
+    case "ramHit":
+      // short, bright, at the contact point: the ram landed
+      particles.burst(e.x, e.y, [PALETTE.starshell, PALETTE.white, PALETTE.goldPale], e.charger ? 30 : 12, e.charger ? 7 : 5, 0.45, 0.1);
+      particles.impactFlash(e.x, e.y, e.charger ? 1 : 0.6, PALETTE.white);
+      view.ramHit(f, e.x, e.y, e.charger);
+      if (say) {
+        synth.ramHit(e.n, e.charger);
+        if (e.charger) holdSim(50);
+      }
+      break;
+    case "ramTick":
+      if (say) synth.ramTick(e.left);
+      break;
+    case "ramOff":
+      view.ramOff(f, w.ship.x, w.ship.y);
+      if (e.hits >= 3) popups.spawn(w.ship.x, w.ship.y + 1.2, `RAM ×${e.hits}`, PALETTE.starshell, 0.46, 1.1);
+      if (say) synth.ramOff();
+      break;
     case "rivalPassed":
       if (!e.practice) {
         popups.spawn(w.ship.x, w.ship.y + 1.4, "NEW BEST TODAY", PALETTE.gold, 0.6, 1.6);
@@ -532,13 +573,13 @@ const RUNS = DAILY.attempts;
 const STAGED_TITLE: Record<StagedKind, string> = { crossfire: "CROSSFIRE", net: "THE NET", stampede: "STAMPEDE" };
 const plural = (n: number, one: string, many: string): string => `${n} ${n === 1 ? one : many}`;
 
-/** Today's course identity: the three staged attacks of the date, in flying order. */
+/** Today's course identity: the three staged attacks of the date, in flying order (Help). */
 function courseLine(date: string): string {
   const p = planForDay(date);
-  return `Course: ${[p.staged, p.staged2, p.intenseStaged].map((k) => STAGED_TITLE[k]).join(" · ")}`;
+  return `Today's course: ${[p.staged, p.staged2, p.intenseStaged].map((k) => STAGED_TITLE[k]).join(" · ")}`;
 }
 
-/** Slot labels of a date: scores, forfeits, an unfinished (reloaded or quit) run, open slots. */
+/** Slot labels of a date: scores, forfeits, an unfinished (reloaded or quit) run, open slots (a dash). */
 function slotViews(day: DailyDay, currentId: string | null): SlotView[] {
   const used = counted(day);
   const win = winningRun(day);
@@ -546,7 +587,7 @@ function slotViews(day: DailyDay, currentId: string | null): SlotView[] {
   for (let n = 1; n <= RUNS; n++) {
     const a = used[n - 1];
     if (!a) {
-      out.push({ n, state: n === used.length + 1 ? "next" : "open", text: "Open", best: false, current: false });
+      out.push({ n, state: n === used.length + 1 ? "next" : "open", text: OPEN_SLOT, best: false, current: false });
       continue;
     }
     const text = a.status === "done" ? fmtPts(a.result!.score) : a.status === "forfeit" ? "Forfeit" : "Unfinished";
@@ -555,38 +596,29 @@ function slotViews(day: DailyDay, currentId: string | null): SlotView[] {
   return out;
 }
 
-const scoredLabel = (n: number): string => (n === RUNS ? `FINAL SHOT · RUN ${n} OF ${RUNS}` : `LAUNCH · RUN ${n} OF ${RUNS}`);
-const scoredAria = (n: number): string => `Launch scored run ${n} of ${RUNS}${n === RUNS ? ", your final shot today" : ""}`;
-const PRACTICE_LABEL = "PRACTICE · UNSCORED";
+const scoredLabel = (n: number): string => (n === RUNS ? `FINAL SHOT · ${n}/${RUNS}` : `LAUNCH · ${n}/${RUNS}`);
+const PRACTICE_LABEL = "PRACTICE";
 const PRACTICE_ARIA = "Fly unscored practice on today's course. Nothing is saved.";
 
-function goalLine(day: DailyDay): string {
-  const used = counted(day).length;
+/** The main button's spoken name: the run, the target to beat, what practice means. */
+function scoredAria(n: number, day: DailyDay): string {
   const win = winningRun(day);
-  if (used >= RUNS) {
-    return win ? `Daily complete. Best ${fmtPts(win.result!.score)} from run ${win.n}.` : "Daily complete. No score today.";
-  }
-  const n = used + 1;
-  if (n === 1) return "Run 1: learn today's course.";
-  if (n < RUNS) return `Run ${n}: bait the charger for points.`;
-  return win ? `Final shot: beat ${fmtPts(win.result!.score)}.` : "Final shot: put a score on the board.";
+  const target = win ? ` Best so far ${fmtPts(win.result!.score)}.` : "";
+  return `Launch scored run ${n} of ${RUNS}${n === RUNS ? ", your final shot today" : ""}.${target}`;
 }
 
 function homeView(date: string): HomeView {
   const day = book.read(date);
   const left = launchesLeft(day);
   const n = RUNS - left + 1;
-  const win = winningRun(day);
   return {
-    title: `DAILY · ${dayLabel(date).toUpperCase()}`,
-    best: win ? `Best ${fmtPts(win.result!.score)} · run ${win.n}` : null,
-    course: courseLine(date),
+    day: `${dayLabel(date).toUpperCase()} · LOCAL DAILY`,
     slots: slotViews(day, null),
-    goal: goalLine(day),
     launchLabel: left > 0 ? scoredLabel(n) : PRACTICE_LABEL,
-    launchAria: left > 0 ? scoredAria(n) : PRACTICE_ARIA,
-    final: left > 0 ? null : `Next daily in ${resetIn(Date.now())}. Practice flies the same course and saves nothing.`,
+    launchAria: left > 0 ? scoredAria(n, day) : PRACTICE_ARIA,
     sessionOnly: !book.persistent,
+    course: courseLine(date),
+    reset: left > 0 ? null : `Next daily in ${resetIn(Date.now())}.`,
   };
 }
 
@@ -605,7 +637,12 @@ const markScreen = (): void => {
 /** Start a flight that is already debited (scored) or unscored practice. */
 function startFlight(date: string, attempt: Attempt | null, day: DailyDay): void {
   ensureAudio();
+  synth.hush();
   synth.uiTap();
+  // the battle theme from its first bar, inside the launch gesture
+  music.setHeld(false);
+  music.play("flight");
+  music.gesture();
   flight = { date, attempt };
   run = new LabRun({
     viewW: renderer.viewW,
@@ -632,9 +669,6 @@ function startFlight(date: string, attempt: Attempt | null, day: DailyDay): void
   input.release();
   input.enabled = true;
   resumeAudio();
-  synth.setPaused(false);
-  synth.setPlaying(true);
-  synth.setState(INTENSITY.launch, false, false);
   last = performance.now();
 }
 
@@ -661,8 +695,13 @@ function launchAs(expected: PrimaryMode, shownDate: string): boolean {
 }
 
 function launchFromHome(): void {
-  if (state !== "menu" || !ready()) return;
+  if (state !== "menu" || ui.helpOpen) return;
+  if (!ready()) {
+    music.gesture(); // too early to launch, but a real press: the home theme may start
+    return;
+  }
   if (launchAs(homeMode, homeDate)) return;
+  music.gesture();
   // the Daily moved under this screen: show it as it is now, launch nothing
   homeDate = patrolDateStr();
   renderHome();
@@ -675,7 +714,7 @@ function pause(): void {
   state = "paused";
   input.enabled = false;
   input.release();
-  synth.setPaused(true);
+  music.setHeld(true);
   audio.setThrustLevel(0);
   const a = flight?.attempt ?? null;
   ui.showPause(a ? `RUN ${a.n} OF ${RUNS} · PAUSING NEVER USES A RUN` : "PRACTICE · UNSCORED", a !== null, a?.n ?? 0);
@@ -689,7 +728,7 @@ function resume(): void {
   input.release();
   input.enabled = true;
   resumeAudio();
-  synth.setPaused(false);
+  music.setHeld(false);
   accumulator = 0;
   last = performance.now();
 }
@@ -724,9 +763,10 @@ function goHome(): void {
   particles.clear();
   popups.clear();
   view.clear();
-  synth.setPlaying(false);
-  synth.setPaused(false);
+  synth.hush();
   audio.setThrustLevel(0);
+  music.setHeld(false);
+  music.play("menu");
   demo = new Demo(renderer.viewW, renderer.viewH);
   homeDate = patrolDateStr();
   renderHome();
@@ -761,7 +801,8 @@ function endFlight(r: LabRun): void {
   input.enabled = false;
   input.release();
   audio.setThrustLevel(0);
-  synth.setState(0, false, false);
+  music.setDuck(false);
+  music.play("dead"); // the game's own game-over theme, from its start
   const stats = r.recap();
   let day: DailyDay;
   let closedElsewhere = false;
@@ -820,7 +861,7 @@ function recapPrimary(f: Flight, day: DailyDay): Pick<RecapView, "primaryLabel" 
   if (left > 0) {
     const n = RUNS - left + 1;
     recapMode = "scored";
-    return { primaryLabel: scoredLabel(n), primaryAria: scoredAria(n), focus: "primary", hint: "Space or Enter: next run" };
+    return { primaryLabel: scoredLabel(n), primaryAria: scoredAria(n, day), focus: "primary", hint: "Space or Enter: next run" };
   }
   recapMode = "practice";
   if (!f.attempt) {
@@ -837,12 +878,17 @@ function refreshRecapPrimary(): void {
 
 /** The recap's main button, pressed: only ever what it showed. */
 function recapGo(): void {
-  if (state !== "recap" || !ready() || !flight) return;
+  if (state !== "recap" || !flight) return;
+  if (!ready()) {
+    music.gesture(); // a real press: a refused recap theme may start
+    return;
+  }
   if (recapMode === "home") {
     goHome();
     return;
   }
   if (launchAs(recapMode, flight.date)) return;
+  music.gesture();
   refreshRecapPrimary();
   markScreen();
 }
@@ -900,7 +946,7 @@ document.addEventListener(
     if (btn) {
       if (!btn.hidden) btn.click();
     } else if (state === "menu") {
-      launchFromHome();
+      if (!ui.helpOpen) launchFromHome(); // with Help open only its focused buttons act
     } else if (state === "recap") {
       recapKey();
     }
@@ -919,7 +965,8 @@ window.addEventListener("blur", () => {
 });
 
 input.base.onPause = () => {
-  if (state === "playing") pause();
+  if (state === "menu" && ui.helpOpen) closeHelp();
+  else if (state === "playing") pause();
   else if (state === "paused" && ui.confirming) keepFlying();
   else if (state === "paused") resume();
 };
@@ -955,7 +1002,23 @@ tap(ui.againBtn, recapGo);
 tap(ui.menuBtn, () => {
   if (state === "recap" && ready()) goHome();
 });
+function openHelp(): void {
+  if (state !== "menu" || ui.helpOpen) return;
+  renderHome();
+  ui.showHelp();
+}
+
+function closeHelp(): void {
+  if (!ui.helpOpen) return;
+  ui.hideHelp();
+  markScreen(); // the key or tap that closed Help never launches as well
+}
+tap(ui.helpBtn, openHelp);
+tap(ui.helpCloseBtn, closeHelp);
+
 const buttons = new Set<HTMLElement>([
+  ui.helpBtn,
+  ui.helpCloseBtn,
   ui.launchBtn,
   ui.pauseBtn,
   ui.resumeBtn,
@@ -997,8 +1060,10 @@ document.addEventListener("visibilitychange", () => {
   if (document.hidden) {
     if (state === "playing") pause();
     suspendAudio();
+    music.setHidden(true);
   } else {
     resumeAudio();
+    music.setHidden(false); // a paused flight stays held until Resume
     last = performance.now();
   }
 });
@@ -1066,8 +1131,7 @@ function frame(now: number): void {
     }
     const w = run.world;
     audio.setThrustLevel(w.phase === "playing" ? w.ship.thrusting : 0);
-    const phase = run.director?.phase ?? "launch";
-    synth.setState(INTENSITY[phase], run.focus.phase === "active", w.overdrive.hot);
+    music.setDuck(run.focus.phase === "active" && w.phase === "playing");
     if (w.phase === "dead") endFlight(run);
   }
 
@@ -1100,18 +1164,20 @@ function frame(now: number): void {
       cosmetics: { trail: null },
     });
     const f = viewFrame(w, alpha);
+    // Ram: the real Starshell timer, drawn on the pilot and under the clock while flying
+    const ram: RamView | null = flying && run && run.ramLeft > 0 ? { left: run.ramLeft, full: run.ram.full } : null;
     // the start-screen demo shows the graze pips and the FOCUS ring too (it teaches two shaves)
-    view.drawWorld(ctx2d, f, active.chargers, state === "recap" ? null : active.focus, w.ship, w.phase === "playing", w.drones);
+    view.drawWorld(ctx2d, f, active.chargers, state === "recap" ? null : active.focus, w.ship, w.phase === "playing", w.drones, ram);
     // score target: today's best Daily score, shown once this flight is within reach of it
     const target = flying && run ? run.rival.target(w.score) : null;
     const marker: ScoreMarker | null = target
       ? { text: `${run!.rival.practice ? "DAILY BEST" : "TODAY'S BEST"} ${fmtPts(target.best)}`, k: target.k }
       : null;
-    view.drawScreen(ctx2d, canvas, f, flying ? active.focus : null, marker);
+    view.drawScreen(ctx2d, canvas, f, flying ? active.focus : null, marker, ram);
   }
 
   clockTick();
-  synth.update();
+  music.update(dt);
   requestAnimationFrame(frame);
 }
 
@@ -1121,6 +1187,8 @@ measureSafeTop();
 ui.setControls(isTouch());
 ui.setSound(prefs.sound);
 ui.setReduced(reduced);
+music.setMuted(!prefs.sound);
+music.play("menu"); // waits for the first real gesture: no autoplay assumption
 renderHome();
 ui.showStart();
 document.body.classList.remove("booting");

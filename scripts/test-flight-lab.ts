@@ -10,7 +10,7 @@
  */
 import fs from "node:fs";
 import path from "node:path";
-import { DIRECT_CRUISE, FIXED_DT, SHIP } from "../src/config";
+import { DIRECT_CRUISE, FIXED_DT, POWERS, SHIP } from "../src/config";
 import { killDrone, spawnDroneDirect } from "../src/enemies";
 import type { InputState } from "../src/input";
 import type { Drone } from "../src/types";
@@ -48,10 +48,12 @@ import {
   LAB_OLDER_KEYS,
   LAB_PREFS_KEY,
   LAB_PROBE_KEY,
-  LAB_V3_PREFIX,
+  LAB_V4_PREFIX,
   LAB_VERSION,
+  RAM,
   RHYTHM,
 } from "../src/flightLab/tuning";
+import { FOCUS_DUCK, LabMusic, TRACK_FILES, TRACK_SOURCES, TRACK_VOLUME, isEmbedded, type MediaLike, type Track } from "../src/flightLab/labMusic";
 
 const ROOT = path.resolve(new URL(".", import.meta.url).pathname, "..");
 let failures = 0;
@@ -100,7 +102,7 @@ function parked(lab: LabRun, x: number, y: number, speed = 0.01): Drone {
 const CONTACT = SHIP.radius + 0.28 * 0.9;
 
 // ---------------------------------------------------------------- FOCUS
-check("version cue reads FLIGHT LAB 03", LAB_VERSION === "FLIGHT LAB 03");
+check("version cue reads FLIGHT LAB 04", LAB_VERSION === "FLIGHT LAB 04");
 check("FOCUS needs two distinct grazes inside 2.6 s and lasts 4 s", FOCUS.needed === 2 && FOCUS.window === 2.6 && FOCUS.duration === 4);
 {
   const lab = sandbox();
@@ -431,6 +433,427 @@ function stepUntil(lab: LabRun, c: Charger, phase: Charger["phase"], input: Inpu
   check("first minute: a breather of at least 1.6 s after each dash", early >= CHARGER.restAfterDash - FIXED_DT && restAfterDashAt(20) === 1.6, `${early.toFixed(2)} s`);
   check("after 60 s the breather shortens (escalation)", restAfterDashAt(70) < restAfterDashAt(20) && restAfterDashAt(70) >= 0.5);
 }
+
+// ---------------------------------------------------------------- RAM
+// Flight Lab 03 (93278e8) let an entering charger slide through the gold
+// bubble (it was not "lethal" yet, so the ram check skipped it) and kill the
+// pilot the moment the shell ran out; a holding charger whose drawn body
+// touched the bubble also survived (reach used the smaller hit radius).
+// The first three checks below were red on 93278e8 (diagnostic runs A, A3, B).
+const SHELL_REACH = 0.8 + CHARGER.bodyRadius;
+type RamRun = { lab: LabRun; c: Charger; ev: LabEvent[]; downPhase: Charger["phase"] | null; postGap: number };
+function ramEnter(shipX: number, shell: number, opts: { focus?: boolean; seconds?: number } = {}): RamRun {
+  const lab = sandbox();
+  const w = lab.world;
+  w.powers.starshellTimer = shell;
+  w.ship.x = w.ship.prevX = shipX;
+  w.ship.y = w.ship.prevY = 0;
+  if (opts.focus) {
+    lab.focus.phase = "active";
+    lab.focus.elapsed = 1;
+  }
+  const c = chargerAt(lab, 0);
+  const ev: LabEvent[] = [];
+  let downPhase: Charger["phase"] | null = null;
+  let postGap = -1;
+  for (let i = 0; i < Math.round((opts.seconds ?? 1.6) / FIXED_DT); i++) {
+    const phase = c.phase;
+    const alive = c.alive;
+    run(lab, FIXED_DT, STILL, ev);
+    if (alive && !c.alive && downPhase === null) {
+      downPhase = phase;
+      postGap = Math.hypot(c.x - c.postX, c.y - c.postY);
+    }
+  }
+  return { lab, c, ev, downPhase, postGap };
+}
+function ramHolding(gap: number, shell: number): { lab: LabRun; c: Charger; ev: LabEvent[] } {
+  const lab = sandbox();
+  const w = lab.world;
+  w.powers.starshellTimer = shell;
+  const c = chargerAt(lab, 0);
+  c.phase = "hold";
+  c.t = 0;
+  c.x = c.prevX = c.postX;
+  c.y = c.prevY = c.postY;
+  w.ship.x = w.ship.prevX = c.x - gap;
+  w.ship.y = w.ship.prevY = c.y;
+  w.ship.vx = w.ship.vy = 0;
+  const ev = run(lab, FIXED_DT, STILL);
+  return { lab, c, ev };
+}
+const downs = (ev: LabEvent[]) => ev.filter((e) => e.type === "chargerDown");
+const ramHits = (ev: LabEvent[]) => ev.filter((e): e is Extract<LabEvent, { type: "ramHit" }> => e.type === "ramHit");
+check("Ram tuning: warning from 1.5 s, ticks every 0.5 s, ring drawn outside the 0.8 contact", RAM.warnFrom === 1.5 && RAM.tickEvery === 0.5 && RAM.ringRadius > 0.8);
+{
+  // 03 red: an entering charger passed through the bubble untouched
+  const r = ramEnter(6.5, 5);
+  const d = downs(r.ev);
+  // 03 only met it once it stopped at its post (gap 0); 04 meets it on first touch
+  check(
+    "Ram destroys a charger on first touch while it is still entering",
+    d.length === 1 && d[0].type === "chargerDown" && d[0].by === "ram" && r.downPhase === "enter" && r.postGap > 0.5,
+    `phase=${r.downPhase} ${r.postGap.toFixed(2)} short of its post`,
+  );
+  check("that Ram kill pays and is named once (ramHit, charger)", d[0]?.type === "chargerDown" && d[0].points > 0 && ramHits(r.ev).filter((e) => e.charger).length === 1);
+  check("the pilot flies on", r.lab.world.phase === "playing");
+}
+{
+  // 03 red: the shell ran out with the charger inside it, the pilot died
+  const r = ramEnter(6.3, 0.9, { seconds: 2.5 });
+  check("a charger entering onto a fading shell is destroyed, the pilot survives the expiry", r.lab.world.phase === "playing" && downs(r.ev).length === 1, `phase=${r.lab.world.phase} cause=${r.lab.world.deathCause?.detail ?? "none"}`);
+}
+{
+  // 03 red at 1.16-1.2: the drawn body touched the bubble, nothing happened
+  const touch = ramHolding(SHELL_REACH - 0.04, 5);
+  const apart = ramHolding(SHELL_REACH + 0.04, 5);
+  check("Ram reaches the drawn charger body (bubble 0.8 + body 0.42)", downs(touch.ev).length === 1 && !touch.c.alive, `gap ${(SHELL_REACH - 0.04).toFixed(2)}`);
+  check("control: a gap the drawn shapes do not close is no hit", downs(apart.ev).length === 0 && apart.c.alive && apart.lab.world.phase === "playing");
+}
+{
+  // control: no power. The entering charger stays harmless and untouchable,
+  // and ordinary contact keeps the old forgiving hit radius exactly.
+  const lab = sandbox();
+  const w = lab.world;
+  w.ship.x = w.ship.prevX = 6.3;
+  const c = chargerAt(lab, 0);
+  const ev: LabEvent[] = [];
+  let sawEnter = false;
+  let diedEntering = false;
+  for (let i = 0; i < 300 && c.alive && (c.phase === "warn" || c.phase === "enter"); i++) {
+    sawEnter ||= c.phase === "enter";
+    run(lab, FIXED_DT, STILL, ev);
+    diedEntering ||= w.phase !== "playing" && c.phase === "enter";
+  }
+  check("control, no power: an entering charger neither kills nor is destroyed", sawEnter && !diedEntering && c.alive && downs(ev).length === 0, c.phase);
+  const reach = SHIP.radius + CHARGER.hitRadius;
+  const graze = ramHolding(reach + 0.03, 0);
+  const hit = ramHolding(reach - 0.03, 0);
+  check("control, no power: ordinary contact still uses the hit radius (just outside lives)", graze.lab.world.phase === "playing" && graze.c.alive);
+  check("control, no power: ordinary contact still uses the hit radius (just inside dies)", hit.lab.world.deathCause?.detail === "charger" && hit.c.alive);
+}
+{
+  // control: expiry. Once the shell is gone a charger kills as before.
+  const lab = sandbox();
+  const w = lab.world;
+  w.powers.starshellTimer = 0.05;
+  const ev = run(lab, 0.2, STILL);
+  const c = chargerAt(lab, 0);
+  c.phase = "hold";
+  c.x = c.prevX = c.postX;
+  c.y = c.prevY = c.postY;
+  w.ship.x = w.ship.prevX = c.x - 0.3;
+  w.ship.y = w.ship.prevY = c.y;
+  run(lab, FIXED_DT, STILL, ev);
+  check("control, expired shell: the charger kills, no ram kill, no award", w.deathCause?.detail === "charger" && c.alive && downs(ev).length === 0 && ramHits(ev).length === 0);
+  check("expiry is announced once (ramOff, 0 hits)", ev.filter((e) => e.type === "ramOff").length === 1 && ev.some((e) => e.type === "ramOff" && e.hits === 0));
+}
+{
+  // warn ghosts and spent (burnout) chargers are not tangible: no ram, no score
+  for (const phase of ["warn", "burnout"] as const) {
+    const lab = sandbox();
+    const w = lab.world;
+    w.powers.starshellTimer = 5;
+    const c = chargerAt(lab, 0);
+    c.phase = phase;
+    c.t = 0;
+    c.warnTime = 5;
+    c.x = c.prevX = w.ship.x + 0.2;
+    c.y = c.prevY = w.ship.y;
+    const kills = w.kills;
+    const ev = run(lab, FIXED_DT, STILL);
+    check(`Ram ignores a ${phase === "warn" ? "warning ghost" : "burning-out charger"} (no kill, no award)`, c.alive && downs(ev).length === 0 && w.kills === kills && ramHits(ev).length === 0);
+  }
+}
+{
+  // one ram kill only, even with a blast on the same spot the same step
+  const lab = sandbox();
+  const w = lab.world;
+  w.powers.starshellTimer = 5;
+  const c = chargerAt(lab, 0);
+  c.phase = "hold";
+  c.x = c.prevX = w.ship.x + 0.5;
+  c.y = c.prevY = w.ship.y;
+  w.powers.blasts.push({ x: c.x, y: c.y, elapsed: 0, expandTime: 0, holdTime: 0.3, maxRadius: 2, color: "#fff" });
+  const destroyed = lab.chargerStats.destroyed;
+  const ev = run(lab, 0.3, STILL);
+  check("a charger is destroyed exactly once (no double kill)", downs(ev).length === 1 && lab.chargerStats.destroyed - destroyed === 1);
+}
+{
+  // Ram comes before the banked shield: the shield is kept
+  const r = (() => {
+    const lab = sandbox();
+    lab.world.powers.starshellTimer = 5;
+    lab.world.powers.shieldActive = true;
+    const c = chargerAt(lab, 0);
+    const ev: LabEvent[] = [];
+    stepUntil(lab, c, "recover", STILL, ev);
+    return { lab, ev };
+  })();
+  const d = downs(r.ev);
+  check("Ram destroys the dashing charger and keeps the banked shield", d.length === 1 && d[0].type === "chargerDown" && d[0].by === "ram" && r.lab.world.powers.shieldActive);
+}
+{
+  // after death: nothing rams and nothing is awarded
+  const lab = sandbox();
+  const w = lab.world;
+  const c = chargerAt(lab, 0);
+  c.phase = "hold";
+  c.x = c.prevX = c.postX;
+  c.y = c.prevY = c.postY;
+  w.ship.x = w.ship.prevX = c.x - 0.2;
+  w.ship.y = w.ship.prevY = c.y;
+  const ev = run(lab, FIXED_DT, STILL);
+  const dead = w.phase !== "playing";
+  w.powers.starshellTimer = 5;
+  const drone = parked(lab, w.ship.x, w.ship.y + 0.3, 0);
+  const score = w.score;
+  run(lab, 0.5, STILL, ev);
+  check(
+    "post-death: a shell set on a dead pilot rams nothing and names nothing",
+    dead && c.alive && downs(ev).length === 0 && ramHits(ev).length === 0 && !ev.some((e) => e.type === "ramOn") && w.score === score && drone !== undefined,
+  );
+}
+{
+  // drones: bubble edge, a fresh spawn, a fast pass; ramHit names exactly the ram kills
+  const lab = sandbox();
+  const w = lab.world;
+  w.powers.starshellTimer = 5;
+  w.ship.x = w.ship.prevX = 0;
+  w.ship.y = w.ship.prevY = 0;
+  const edge = parked(lab, 0.8 + CONTACT - SHIP.radius - 0.05, 0, 0);
+  const ev = run(lab, FIXED_DT, STILL);
+  check("Ram kills a drone at the bubble edge and names it", !edge.alive && ramHits(ev).length === 1 && ramHits(ev)[0].n === 1 && !ramHits(ev)[0].charger);
+  const fresh = parked(lab, 0.2, 0.2, 0);
+  run(lab, FIXED_DT, STILL, ev);
+  check("Ram kills a drone that spawns inside the bubble", !fresh.alive && ramHits(ev).length === 2 && ramHits(ev)[1].n === 2);
+  const line: Drone[] = [];
+  for (let i = 0; i < 8; i++) line.push(parked(lab, 1.6 + i * 0.7, 0.5 - (i % 3) * 0.4, 0));
+  const kills = w.kills;
+  run(lab, 1.4, move(1, 0), ev);
+  check("a fast pass rams every drone in reach", line.every((d) => !d.alive), `${line.filter((d) => !d.alive).length}/8`);
+  check("ramHit count equals the ram kills (no phantom awards)", ramHits(ev).length === 2 + (w.kills - kills), `hits=${ramHits(ev).length} kills=${w.kills - kills + 2}`);
+}
+{
+  // FOCUS slows the entering charger; Ram still meets it
+  const r = ramEnter(6.5, 5, { focus: true, seconds: 3 });
+  check("Ram meets an entering charger during FOCUS", downs(r.ev).length === 1 && r.downPhase === "enter" && r.postGap > 0.5, `phase=${r.downPhase} ${r.postGap.toFixed(2)} short of its post`);
+}
+{
+  // the shell's life cycle: one ramOn with the real length, warning ticks, one ramOff
+  const lab = sandbox();
+  const w = lab.world;
+  w.drones.length = 0;
+  const ev: LabEvent[] = [];
+  run(lab, 0.1, STILL, ev);
+  // a real pickup: the engine grants the shell inside its own tick
+  w.pickups.push({ x: w.ship.x, y: w.ship.y, power: "starshell", age: 0 });
+  run(lab, POWERS.starshell.duration + 0.5, STILL, ev);
+  const on = ev.filter((e) => e.type === "ramOn");
+  const ticks = ev.flatMap((e) => (e.type === "ramTick" ? [e.left] : []));
+  const off = ev.filter((e) => e.type === "ramOff");
+  check("ramOn fires once with the shell's real length", on.length === 1 && on[0].type === "ramOn" && Math.abs(on[0].full - POWERS.starshell.duration) < 0.05, JSON.stringify(on));
+  check("warning ticks at 1.5, 1.0 and 0.5 s left, in order", ticks.join(",") === "1.5,1,0.5", ticks.join(","));
+  check("ramOff fires once; an empty shell awards nothing", off.length === 1 && off[0].type === "ramOff" && off[0].hits === 0 && ramHits(ev).length === 0);
+  check("the lab reports Ram time from the engine's own timer", lab.ramLeft === 0 && lab.ram.full >= POWERS.starshell.duration - 0.05);
+}
+{
+  // a charger dash that sweeps drones while the pilot is shelled elsewhere
+  // credits the dash, not the Ram
+  const lab = sandbox();
+  const w = lab.world;
+  w.powers.starshellTimer = 5;
+  w.ship.x = w.ship.prevX = -6;
+  w.ship.y = w.ship.prevY = -4;
+  const band: Drone[] = [];
+  for (let i = 0; i < 5; i++) band.push(parked(lab, -2 + i, 0, 0));
+  const c = chargerAt(lab, 0);
+  const ev: LabEvent[] = [];
+  stepUntil(lab, c, "locked", move(0, 0), ev);
+  c.aimX = -1;
+  c.aimY = 0;
+  for (let i = 0; i < 200 && c.alive && c.phase !== "recover"; i++) run(lab, FIXED_DT, STILL, ev);
+  const swept = band.filter((d) => !d.alive).length;
+  check("charger sweeps are not named as Ram hits", ramHits(ev).length === 0, `swept=${swept} ramHits=${ramHits(ev).length}`);
+}
+
+// ---------------------------------------------------------------- MUSIC
+class StubMedia implements MediaLike {
+  private source = "";
+  /** Like a real element: a new source loads from its start. */
+  get src(): string {
+    return this.source;
+  }
+  set src(v: string) {
+    this.source = v;
+    this.currentTime = 0;
+    this.paused = true;
+  }
+  loop = false;
+  volume = 1;
+  muted = false;
+  currentTime = 0;
+  preload = "";
+  paused = true;
+  plays: string[] = [];
+  listeners = new Map<string, () => void>();
+  constructor(public policy: "allow" | "deny" | "throw" | "abort" | "unsupported" = "allow") {}
+  play(): Promise<void> {
+    if (this.policy === "throw") throw new Error("play threw");
+    this.plays.push(this.src);
+    if (this.policy === "allow") {
+      this.paused = false;
+      return Promise.resolve();
+    }
+    const name = this.policy === "deny" ? "NotAllowedError" : this.policy === "abort" ? "AbortError" : "NotSupportedError";
+    return Promise.reject(Object.assign(new Error(name), { name }));
+  }
+  pause(): void {
+    this.paused = true;
+  }
+  addEventListener(type: string, fn: () => void): void {
+    this.listeners.set(type, fn);
+  }
+}
+const FAKE: Record<Track, string> = {
+  menu: "data:audio/mpeg;base64,TUVOVQ==",
+  flight: "data:audio/mpeg;base64,RkxJR0hU",
+  dead: "data:audio/mpeg;base64,REVBRA==",
+};
+const settle = () => new Promise<void>((r) => setTimeout(r, 0));
+{
+  const shipped = fs.readFileSync(path.join(ROOT, "src/audio.ts"), "utf8");
+  const mut = fs.readFileSync(path.join(ROOT, "src/mutators.ts"), "utf8");
+  check(
+    "lab tracks are the shipping files (menu, game bed, game over)",
+    shipped.includes(`loadAudio("${TRACK_FILES.menu}", ${TRACK_VOLUME.menu})`) &&
+      mut.includes(`DEFAULT_GAME_TRACK = "${TRACK_FILES.flight}"`) &&
+      shipped.includes(`GAMEOVER_TRACK = "${TRACK_FILES.dead}"`),
+  );
+  check("the three track files exist in public/music", (Object.values(TRACK_FILES) as string[]).every((f) => fs.existsSync(path.join(ROOT, "public/music", f))));
+  check("unbuilt sources are placeholders, never played", (Object.values(TRACK_SOURCES) as string[]).every((s) => !isEmbedded(s)) && isEmbedded(FAKE.menu) && !isEmbedded("data:audio/mpeg;base64,"));
+  check("FOCUS ducks, never cuts", FOCUS_DUCK > 0.3 && FOCUS_DUCK < 1);
+}
+{
+  // unbuilt page: no element is ever made and nothing throws
+  let made = 0;
+  const m = new LabMusic(() => {
+    made++;
+    return new StubMedia();
+  });
+  m.gesture();
+  m.play("flight");
+  m.update(1);
+  check("unbuilt sources: no media element, the game runs silent", made === 0);
+}
+await (async () => {
+  const els: StubMedia[] = [];
+  const m = new LabMusic(() => {
+    const e = new StubMedia();
+    els.push(e);
+    return e;
+  }, FAKE);
+  m.play("menu");
+  check("no sound before a real gesture (no autoplay assumption)", els.length === 0 || els[0].plays.length === 0);
+  m.gesture();
+  const el = els[0];
+  check("the menu score starts on the first gesture, looping at 0.45", el?.src === FAKE.menu && !el.paused && el.loop && Math.abs(el.volume - TRACK_VOLUME.menu) < 1e-9);
+  m.play("flight");
+  check("launch swaps to the battle track from 0 at 0.35", el.src === FAKE.flight && el.currentTime === 0 && !el.paused && Math.abs(el.volume - TRACK_VOLUME.flight) < 1e-9);
+  el.currentTime = 42;
+  m.setHeld(true);
+  check("pause holds the score", el.paused && m.state.active === false);
+  m.setHeld(false);
+  check("resume continues where it was (no restart)", !el.paused && el.currentTime === 42 && el.src === FAKE.flight);
+  m.setHidden(true);
+  check("a hidden tab holds the score", el.paused);
+  m.setHidden(false);
+  check("the tab coming back resumes it", !el.paused && el.currentTime === 42);
+  m.setMuted(true);
+  check("sound off pauses and mutes", el.paused && el.muted);
+  m.play("dead");
+  check("a crash while muted stays silent", el.paused);
+  m.setMuted(false);
+  check("sound on plays the screen's current track (recap)", !el.paused && el.src === FAKE.dead && !el.muted && Math.abs(el.volume - TRACK_VOLUME.dead) < 1e-9);
+  m.play("flight");
+  check("retry starts the battle track again from 0", el.src === FAKE.flight && el.currentTime === 0 && !el.paused);
+  el.currentTime = 9;
+  m.play("flight");
+  check("a second launch restarts it, never layers it", el.currentTime === 0 && els.length === 1);
+  m.setDuck(true);
+  for (let i = 0; i < 120; i++) m.update(1 / 60);
+  check("FOCUS ducks the battle track", Math.abs(el.volume - TRACK_VOLUME.flight * FOCUS_DUCK) < 0.01, el.volume.toFixed(3));
+  m.setDuck(false);
+  for (let i = 0; i < 300; i++) m.update(1 / 60);
+  check("and it comes back after FOCUS", Math.abs(el.volume - TRACK_VOLUME.flight) < 0.01, el.volume.toFixed(3));
+  m.play("menu");
+  check("home plays the menu theme", el.src === FAKE.menu && !el.paused);
+  check("one media element for every track (no overlap)", els.length === 1, `${els.length}`);
+  await settle();
+})();
+await (async () => {
+  // denied playback: never stalls, retried only on the next gesture
+  const el = new StubMedia("deny");
+  const m = new LabMusic(() => el, FAKE);
+  m.gesture();
+  m.play("flight");
+  await settle();
+  check("denied playback marks the score blocked, without throwing", m.state.blocked && !m.state.active);
+  const tries = el.plays.length;
+  m.play("dead");
+  m.update(1);
+  check("no retry loop while blocked", el.plays.length === tries);
+  el.policy = "allow";
+  m.gesture();
+  check("the next real gesture retries the screen's track", el.plays.length === tries + 1 && el.src === FAKE.dead && !el.paused && !m.state.blocked);
+  const t = new StubMedia("throw");
+  const mt = new LabMusic(() => t, FAKE);
+  let threw = false;
+  try {
+    mt.gesture();
+    mt.play("flight");
+    mt.setHeld(true);
+    mt.setHeld(false);
+  } catch {
+    threw = true;
+  }
+  check("a play() that throws never reaches the game", !threw && mt.state.blocked);
+  const a = new StubMedia("abort");
+  const ma = new LabMusic(() => a, FAKE);
+  ma.gesture();
+  ma.play("menu");
+  await settle();
+  check("an AbortError (a newer load) is not a refusal", !ma.state.blocked);
+  const u = new StubMedia("unsupported");
+  const mu = new LabMusic(() => u, FAKE);
+  mu.gesture();
+  mu.play("flight");
+  await settle();
+  const before = u.plays.length;
+  mu.gesture();
+  mu.play("flight");
+  check("an undecodable track is dropped, never retried", u.plays.length === before && !mu.state.blocked);
+  const e = new StubMedia();
+  const me = new LabMusic(() => e, FAKE);
+  me.gesture();
+  me.play("dead");
+  e.listeners.get("error")?.();
+  const n = e.plays.length;
+  me.play("dead");
+  me.play("menu");
+  check("a media error drops only that track", e.plays.length === n + 1 && e.src === FAKE.menu);
+  const late = new StubMedia("deny");
+  let resolveLate: (() => void) | null = null;
+  late.play = () => new Promise<void>((_, rej) => (resolveLate = () => rej(Object.assign(new Error("late"), { name: "NotAllowedError" }))));
+  const ml = new LabMusic(() => late, FAKE);
+  ml.gesture();
+  ml.play("menu");
+  late.play = () => Promise.resolve();
+  ml.play("flight");
+  (resolveLate as (() => void) | null)?.();
+  await settle();
+  check("a stale refusal from an older request is ignored", !ml.state.blocked && ml.state.active);
+})();
 
 // ---------------------------------------------------------------- MULTI-KILL
 {
@@ -772,18 +1195,21 @@ const flight = (time: number, splits: number[], score = 0): FlightRecord => ({
   const kv = new SpyKV();
   const v1 = JSON.stringify({ v: 1, days: { "2026-12-21": { date: "2026-12-21", flights: [flight(77, [900], 4321)], taught: true } } });
   const v2 = JSON.stringify({ v: 2, days: { "2026-12-21": { date: "2026-12-21", flights: [flight(66, [800], 5432)], taught: true } } });
+  const v3 = JSON.stringify({ v: 3, days: { "2026-12-21": { date: "2026-12-21", attempts: [{ id: "x", n: 1, status: "done", launchedAt: 1, result: flight(55, [700], 7777) }] } } });
   kv.map.set("orion.flightlab.v1", v1);
   kv.map.set("orion.flightlab.v2", v2);
   kv.map.set("orion.flightlab.prefs.v1", "{}");
+  kv.map.set("orion.flightlab.v3.daily", v3);
+  kv.map.set("orion.flightlab.v3.prefs", '{"sound":false}');
   const store = new LabStore(kv);
-  check("lab store refuses non-v3 keys, older labs included", store.set("orion.settings", "x") === false && store.get("orion.settings") === null && store.get("orion.flightlab.v2") === null && !kv.touched.has("orion.settings") && !kv.touched.has("orion.flightlab.v2"));
-  check("Flight Lab 03 keys live in their own v3 namespace", [LAB_DAILY_KEY, LAB_PREFS_KEY, LAB_PROBE_KEY].every((k) => k.startsWith(LAB_V3_PREFIX)) && LAB_OLDER_KEYS.every((k) => !k.startsWith(LAB_V3_PREFIX)));
+  check("lab store refuses non-v4 keys, older labs included", store.set("orion.settings", "x") === false && store.get("orion.settings") === null && store.get("orion.flightlab.v2") === null && store.get("orion.flightlab.v3.daily") === null && store.set("orion.flightlab.v3.daily", "x") === false && !kv.touched.has("orion.settings") && !kv.touched.has("orion.flightlab.v2") && !kv.touched.has("orion.flightlab.v3.daily"));
+  check("Flight Lab 04 keys live in their own v4 namespace", [LAB_DAILY_KEY, LAB_PREFS_KEY, LAB_PROBE_KEY].every((k) => k.startsWith(LAB_V4_PREFIX)) && LAB_OLDER_KEYS.every((k) => !k.startsWith(LAB_V4_PREFIX)) && LAB_OLDER_KEYS.includes("orion.flightlab.v3.daily"));
   const book = new DailyBook(store, () => 1000);
   check("older lab scores are never read as today's", book.read(DATE).attempts.length === 0 && bestDailyScore(book.read(DATE)) === 0);
   const a = book.launch("2026-12-20");
   check("records are isolated by patrol day", a.ok && book.read(DATE).attempts.length === 0 && book.read("2026-12-20").attempts.length === 1);
-  check("only v3 keys are touched", [...kv.touched].every((k) => k.startsWith(LAB_V3_PREFIX)), [...kv.touched].join(","));
-  check("older lab records stay byte for byte", kv.map.get("orion.flightlab.v1") === v1 && kv.map.get("orion.flightlab.v2") === v2 && kv.map.get("orion.flightlab.prefs.v1") === "{}");
+  check("only v4 keys are touched", [...kv.touched].every((k) => k.startsWith(LAB_V4_PREFIX)), [...kv.touched].join(","));
+  check("older lab records stay byte for byte", kv.map.get("orion.flightlab.v1") === v1 && kv.map.get("orion.flightlab.v2") === v2 && kv.map.get("orion.flightlab.prefs.v1") === "{}" && kv.map.get("orion.flightlab.v3.daily") === v3 && kv.map.get("orion.flightlab.v3.prefs") === '{"sound":false}');
   for (let i = 0; i < 10; i++) book.launch(`2026-12-${String(10 + i).padStart(2, "0")}`);
   const shape = JSON.parse(kv.map.get(LAB_DAILY_KEY)!) as { days: Record<string, unknown> };
   check("old days are pruned", Object.keys(shape.days).length <= 7);
@@ -1178,9 +1604,15 @@ function playthrough(vw: number, vh: number, dates: string[], seconds = 90) {
   const bad = files.filter((f) => fs.existsSync(f) && fs.readFileSync(f, "utf8").includes("\u2014"));
   check("no em dash in Flight Lab sources", bad.length === 0, bad.join(","));
   const html = fs.readFileSync(path.join(dir, "lab.html"), "utf8");
-  check("start screen and title carry the Flight Lab 03 cue", /<span>FLIGHT LAB 03<\/span>/.test(html) && /<title>[^<]*Flight Lab 03/.test(html));
-  check("start screen teaches two shaves for FOCUS", /Two close shaves/.test(html));
+  check("Help and the title carry the Flight Lab 04 cue", /<span>FLIGHT LAB 04<\/span>/.test(html) && /<title>[^<]*Flight Lab 04/.test(html));
+  check("Help teaches two shaves for FOCUS, the charger and Ram", /Two close shaves/.test(html) && /CHARGER/.test(html) && /RAM<\/b>/.test(html));
   check("the page says LOCAL and OFFLINE, and not ranked", /LOCAL DAILY · OFFLINE/.test(html) && /Not Orion's ranked Daily Patrol/.test(html));
+  // the first view: logo, one date line, three slots, one gold action, Sound and Help (nothing else)
+  const start = html.slice(html.indexOf('<section id="start"'), html.indexOf("</section>", html.indexOf('<section id="start"')));
+  const words = start.replace(/<svg[\s\S]*?<\/svg>/g, "").replace(/<[^>]+>/g, " ").replace(/\s+/g, " ").trim();
+  check("the first view carries no paragraph of text", words.length < 120 && !/course|Two close shaves|Drag|WASD|ranked/i.test(start), words);
+  check("the first view has exactly one gold action", (start.match(/class="launch"/g) ?? []).length === 1 && /id="snd"/.test(start) && /id="help-btn"/.test(start));
+  check("CSP allows media from embedded data only", /media-src data:;/.test(html) && /connect-src 'none'/.test(html) && /default-src 'none'/.test(html));
   const main = fs.readFileSync(path.join(dir, "main.ts"), "utf8");
   check("practice is labelled unscored in the flow", main.includes('"PRACTICE · UNSCORED"'));
   const sim = fs.readFileSync(path.join(dir, "labSim.ts"), "utf8");

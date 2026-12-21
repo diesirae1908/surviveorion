@@ -4,7 +4,7 @@
  */
 
 /** Version cue shown on the start screen, HUD and recap. */
-export const LAB_VERSION = "FLIGHT LAB 03";
+export const LAB_VERSION = "FLIGHT LAB 04";
 
 /** Near misses as a skill: two distinct grazes in a short window. */
 export const FOCUS = {
@@ -184,15 +184,37 @@ export const DAILY = {
 };
 
 /**
- * Lab-only storage. Flight Lab 03 keeps every record under its own v3
- * namespace: the Daily book and its preferences. Older labs' keys (v1, v2 and
- * prefs.v1) and the shipping game's storage are never read or written.
+ * Lab-only storage. Flight Lab 04 keeps every record under its own v4
+ * namespace: the Daily book and its preferences. Older labs' keys (v1, v2,
+ * prefs.v1 and every v3 key) and the shipping game's storage are never read
+ * or written.
  */
-export const LAB_DAILY_KEY = "orion.flightlab.v3.daily";
-export const LAB_PREFS_KEY = "orion.flightlab.v3.prefs";
+export const LAB_DAILY_KEY = "orion.flightlab.v4.daily";
+export const LAB_PREFS_KEY = "orion.flightlab.v4.prefs";
 /** A one-byte write at boot tells whether this browser keeps the Daily between visits. */
-export const LAB_PROBE_KEY = "orion.flightlab.v3.probe";
-export const LAB_V3_PREFIX = "orion.flightlab.v3.";
+export const LAB_PROBE_KEY = "orion.flightlab.v4.probe";
+export const LAB_V4_PREFIX = "orion.flightlab.v4.";
 /** Older labs, named only so the tests can prove they stay untouched. */
-export const LAB_OLDER_KEYS = ["orion.flightlab.v1", "orion.flightlab.v2", "orion.flightlab.prefs.v1"] as const;
+export const LAB_OLDER_KEYS = [
+  "orion.flightlab.v1",
+  "orion.flightlab.v2",
+  "orion.flightlab.prefs.v1",
+  "orion.flightlab.v3.daily",
+  "orion.flightlab.v3.prefs",
+  "orion.flightlab.v3.probe",
+] as const;
 export const LAB_KEY_PREFIX = "orion.flightlab.";
+
+/**
+ * Ram (the Starshell gold bubble), Flight Lab 04. Contact itself is the
+ * engine's for drones and the charger's own (charger.ts) for chargers; these
+ * numbers only shape what the pilot sees and hears, tied to the real timer.
+ */
+export const RAM = {
+  /** The last seconds of a shell: the ring and chip blink and a tick sounds. */
+  warnFrom: 1.5,
+  /** One tick per this many seconds inside the warning (1.5, 1.0, 0.5 s left). */
+  tickEvery: 0.5,
+  /** Timer ring radius, just outside the engine's spiked shell (world units). */
+  ringRadius: 1.06,
+};

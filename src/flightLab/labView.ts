@@ -5,7 +5,7 @@ import type { Drone, Ship } from "../types";
 import { segDist2, type Charger } from "./charger";
 import type { FocusState } from "./focus";
 import { focusDepth, focusLeft, streakCount, streakLeft } from "./focus";
-import { CHARGER, FOCUS } from "./tuning";
+import { CHARGER, FOCUS, RAM } from "./tuning";
 
 /**
  * Lab overlays drawn on the engine canvas right after `Renderer.render`:
@@ -49,13 +49,28 @@ interface Wave {
   y: number;
   t: number; // seconds alive
   life: number;
-  kind: "on" | "off";
+  kind: "on" | "off" | "ramOff";
 }
 
 /** In-flight score target under the clock (text and 0..1 fill). */
 export interface ScoreMarker {
   text: string;
   k: number;
+}
+
+/** Ram as drawn: seconds left on the engine's own Starshell timer and its full length. */
+export interface RamView {
+  left: number;
+  full: number;
+}
+
+const RAM_GOLD = "255, 215, 0";
+const RAM_WHITE = "255, 250, 235";
+
+/** Inside the warning the ring and chip blink (steady white in reduced motion). */
+function ramBlink(left: number, uiTime: number, reduced: boolean): boolean {
+  if (left > RAM.warnFrom) return false;
+  return reduced ? true : Math.sin(uiTime * Math.PI * 2 * (left < 0.6 ? 9 : 6)) > 0;
 }
 
 const RIPPLE_CAP = 3;
@@ -71,6 +86,8 @@ export class LabView {
   private chip: { text: string; color: string; left: number } | null = null;
   /** This frame's drones (read only, for the bait count on a locked line). */
   private drones: readonly Drone[] = [];
+  /** A ram just landed: the timer ring flares (seconds left of the flare). */
+  private ramFlare = 0;
 
   clear(): void {
     this.ripples.length = 0;
@@ -78,6 +95,20 @@ export class LabView {
     this.wake.length = 0;
     this.wakeHeat = 0;
     this.chip = null;
+    this.ramFlare = 0;
+  }
+
+  /** A ram hit: the ring flares and the field ripples at the contact point. */
+  ramHit(f: ViewFrame, x: number, y: number, charger: boolean): void {
+    this.ramFlare = charger ? 0.28 : 0.16;
+    this.ripple(f, x, y, charger ? 2.6 : 1.2, charger ? 1.2 : 0.6);
+  }
+
+  /** The shell ran out: a gold ring closes back onto the pilot. */
+  ramOff(f: ViewFrame, x: number, y: number): void {
+    if (this.waves.length >= WAVE_CAP) this.waves.shift();
+    this.waves.push({ x, y, t: 0, life: f.reduced ? 0.35 : 0.4, kind: "ramOff" });
+    this.ramFlare = 0;
   }
 
   /** World units -> css px. */
@@ -122,6 +153,7 @@ export class LabView {
     for (const w of this.waves) w.t += dt;
     this.waves = this.waves.filter((w) => w.t < w.life);
     this.wakeHeat = Math.max(0, this.wakeHeat - dt);
+    this.ramFlare = Math.max(0, this.ramFlare - dt);
     if (alive && this.wakeHeat > 0) this.wake.push({ x: ship.x, y: ship.y, t: 0 });
     for (const p of this.wake) p.t += dt;
     this.wake = this.wake.filter((p) => p.t < 0.45).slice(-40);
@@ -140,6 +172,7 @@ export class LabView {
     ship: Ship,
     shipAlive: boolean,
     drones: readonly Drone[] = [],
+    ram: RamView | null = null,
   ): void {
     this.drones = drones;
     const lay = fieldLayout(f.cssW, f.cssH, f.viewW, f.viewH);
@@ -154,6 +187,45 @@ export class LabView {
     this.drawWake(ctx);
     for (const c of chargers) this.drawCharger(ctx, c, f);
     if (focus && shipAlive) this.drawFocusShip(ctx, focus, ship, f);
+    if (ram && shipAlive && ram.left > 0) this.drawRamRing(ctx, ram, ship, f);
+    ctx.restore();
+  }
+
+  /**
+   * Ram timer: a heavy ring just outside the engine's gold shell, over a dark
+   * collar so it reads on any background, draining clockwise from the top
+   * with the real timer. It flares on every hit and blinks white through the
+   * last RAM.warnFrom seconds.
+   */
+  private drawRamRing(ctx: CanvasRenderingContext2D, ram: RamView, ship: Ship, f: ViewFrame): void {
+    const x = ship.prevX + (ship.x - ship.prevX) * f.alpha;
+    const y = ship.prevY + (ship.y - ship.prevY) * f.alpha;
+    const R = RAM.ringRadius;
+    const k = Math.max(0, Math.min(1, ram.left / Math.max(0.01, ram.full)));
+    const warn = ram.left <= RAM.warnFrom;
+    const lit = ramBlink(ram.left, f.uiTime, f.reduced);
+    const flare = this.ramFlare > 0 ? 1 : 0;
+    const top = Math.PI / 2;
+    ctx.save();
+    ctx.lineCap = "round";
+    ctx.strokeStyle = "rgba(10, 10, 18, 0.75)";
+    ctx.lineWidth = 0.17 + 0.05 * flare;
+    ctx.beginPath();
+    ctx.arc(x, y, R, 0, Math.PI * 2);
+    ctx.stroke();
+    // drained part: a faint track so the remaining share reads at a glance
+    ctx.strokeStyle = `rgba(${RAM_GOLD}, 0.18)`;
+    ctx.lineWidth = 0.06;
+    ctx.beginPath();
+    ctx.arc(x, y, R, 0, Math.PI * 2);
+    ctx.stroke();
+    // the time left (canvas y is up here: clockwise on screen = decreasing angle)
+    const color = lit || flare ? RAM_WHITE : RAM_GOLD;
+    ctx.strokeStyle = `rgba(${color}, ${warn && !lit ? 0.55 : 1})`;
+    ctx.lineWidth = 0.1 + 0.06 * flare;
+    ctx.beginPath();
+    ctx.arc(x, y, R, top, top - Math.PI * 2 * k, true);
+    ctx.stroke();
     ctx.restore();
   }
 
@@ -206,6 +278,14 @@ export class LabView {
         ctx.arc(w.x, w.y, Math.max(0.2, r - 0.35), 0, Math.PI * 2);
         ctx.stroke();
       }
+    } else if (w.kind === "ramOff") {
+      // the shell closing: a gold ring falls from the timer ring onto the hull
+      const r = f.reduced ? RAM.ringRadius : RAM.ringRadius + 0.5 - (RAM.ringRadius + 0.5 - 0.3) * k;
+      ctx.strokeStyle = `rgba(${RAM_GOLD}, ${(0.9 * fade).toFixed(3)})`;
+      ctx.lineWidth = 0.05 + 0.1 * fade;
+      ctx.beginPath();
+      ctx.arc(w.x, w.y, Math.max(0.2, r), 0, Math.PI * 2);
+      ctx.stroke();
     } else {
       const r = f.reduced ? 1.3 : 3.2 - 2.2 * k;
       ctx.setLineDash([0.22, 0.16]);
@@ -500,6 +580,7 @@ export class LabView {
     f: ViewFrame,
     focus: FocusState | null,
     marker: ScoreMarker | null,
+    ram: RamView | null = null,
   ): void {
     ctx.save();
     ctx.setTransform(f.dpr, 0, 0, f.dpr, 0, 0);
@@ -513,7 +594,7 @@ export class LabView {
       ctx.fillRect(0, 0, f.cssW, f.cssH);
     }
     for (const r of this.ripples) this.drawRipple(ctx, canvas, f, r);
-    this.drawChips(ctx, f, focus, marker);
+    this.drawChips(ctx, f, focus, marker, ram);
     ctx.restore();
   }
 
@@ -548,11 +629,33 @@ export class LabView {
     f: ViewFrame,
     focus: FocusState | null,
     marker: ScoreMarker | null,
+    ram: RamView | null,
   ): void {
     const cx = f.cssW / 2;
     let y = f.safeTop + 50;
     ctx.textAlign = "center";
     ctx.textBaseline = "top";
+    if (ram && ram.left > 0) {
+      // RAM and the seconds left, over a draining bar: tied to the real timer
+      const lit = ramBlink(ram.left, f.uiTime, f.reduced);
+      const color = lit ? RAM_WHITE : RAM_GOLD;
+      ctx.font = '700 16px "Rajdhani", system-ui, sans-serif';
+      ctx.lineWidth = 3;
+      ctx.strokeStyle = "rgba(10, 10, 18, 0.8)";
+      const text = `RAM ${ram.left.toFixed(1)}`;
+      ctx.strokeText(text, cx, y);
+      ctx.fillStyle = `rgb(${color})`;
+      ctx.fillText(text, cx, y);
+      const w = 84;
+      const k = Math.max(0, Math.min(1, ram.left / Math.max(0.01, ram.full)));
+      ctx.fillStyle = "rgba(10, 10, 18, 0.7)";
+      ctx.fillRect(cx - w / 2 - 1, y + 19, w + 2, 5);
+      ctx.fillStyle = `rgba(${RAM_GOLD}, 0.3)`;
+      ctx.fillRect(cx - w / 2, y + 20, w, 3);
+      ctx.fillStyle = `rgb(${color})`;
+      ctx.fillRect(cx - w / 2, y + 20, w * k, 3);
+      y += 28;
+    }
     if (focus && focus.phase === "active") {
       // the word and a draining bar: readable with the sound off
       const left = focusLeft(focus);

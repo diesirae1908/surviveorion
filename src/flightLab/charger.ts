@@ -217,6 +217,28 @@ export function chargerLethal(c: Charger): boolean {
   return c.alive && c.phase !== "warn" && c.phase !== "burnout" && c.phase !== "enter";
 }
 
+/**
+ * True while a ram (Starshell and the engine's other ram windows) can destroy
+ * the charger: whenever it is a live threat, and also while it is entering
+ * once any of its drawn body is inside the field. The warn marker is only a
+ * ghost on the wall and a burning-out charger is already spent: neither is
+ * tangible, so neither can be rammed or pay.
+ */
+export function chargerRammable(world: World, c: Charger): boolean {
+  if (chargerLethal(c)) return true;
+  if (!c.alive || c.phase !== "enter") return false;
+  return Math.abs(c.x) <= world.viewW / 2 + CHARGER.bodyRadius && Math.abs(c.y) <= world.viewH / 2 + CHARGER.bodyRadius;
+}
+
+/**
+ * Contact reach between the pilot and a charger. Ordinary flight keeps the
+ * forgiving hit radius (a little under the drawn body). A ram meets the
+ * drawn body: when the gold bubble visibly touches the red body, it counts.
+ */
+export function chargerContactReach(world: World): number {
+  return shipContactRadius(world) + (shipRamInvulnerable(world) ? CHARGER.bodyRadius : CHARGER.hitRadius);
+}
+
 function destroyCharger(world: World, c: Charger, by: "blast" | "shield" | "ram", events: LabEvent[], stats: ChargerStats): void {
   c.alive = false;
   stats.destroyed += 1;
@@ -243,18 +265,31 @@ function killShip(world: World, c: Charger): void {
 }
 
 /**
- * Ship contact against the swept segment (ax, ay) -> (bx, by) this step.
+ * Ship contact against the swept segment (ax, ay) -> (c.x, c.y) this step.
  * Returns true when the charger is gone (rammed or absorbed by the shield).
+ *
+ * The ram is decided first and on its own terms (Flight Lab 04): before, a
+ * charger that was still entering failed the lethal test and returned early,
+ * so it slid through an active gold bubble untouched and could kill the
+ * pilot the moment the shell ran out. A banked shield is never spent while a
+ * ram is up, and ordinary flight (no ram) is unchanged.
  */
 function shipContact(world: World, c: Charger, ax: number, ay: number, events: LabEvent[], stats: ChargerStats): boolean {
-  if (world.phase !== "playing" || !chargerLethal(c)) return false;
+  if (world.phase !== "playing") return false;
   const s = world.ship;
-  const r = shipContactRadius(world) + CHARGER.hitRadius;
-  if (segDist2(s.x, s.y, ax, ay, c.x, c.y) > r * r) return false;
   if (shipRamInvulnerable(world)) {
+    if (!chargerRammable(world, c)) return false;
+    const r = chargerContactReach(world);
+    if (segDist2(s.x, s.y, ax, ay, c.x, c.y) > r * r) return false;
     destroyCharger(world, c, "ram", events, stats);
     return true;
   }
+  if (!chargerLethal(c)) return false;
+  // ordinary flight: the dash sweeps its segment, every other phase is the
+  // point it stands on (exactly as before 04)
+  const r = chargerContactReach(world);
+  const sweep = c.phase === "dash";
+  if (segDist2(s.x, s.y, sweep ? ax : c.x, sweep ? ay : c.y, c.x, c.y) > r * r) return false;
   if (world.powers.shieldActive) {
     detonateShield(world);
     destroyCharger(world, c, "shield", events, stats);
@@ -453,7 +488,9 @@ export function updateChargers(list: Charger[], world: World, dt: number, events
     }
     if (!c.alive) continue;
     if (c.phase !== "dash") {
-      if (shipContact(world, c, c.x, c.y, events, stats)) continue;
+      // swept from last step's spot: an entering charger moves several units
+      // in a second and must not step past a bubble between two checks
+      if (shipContact(world, c, c.prevX, c.prevY, events, stats)) continue;
     }
     blastContact(world, c, events, stats);
   }

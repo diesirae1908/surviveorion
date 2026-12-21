@@ -5,8 +5,8 @@
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover, user-scalable=no">
 <meta name="color-scheme" content="dark">
 <meta name="referrer" content="no-referrer">
-<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; font-src data:; img-src data:; media-src 'none'; connect-src 'none'; worker-src 'none'; frame-src 'none'; object-src 'none'; form-action 'none'; base-uri 'none'">
-<title>ORION Flight Lab 03 (local daily prototype)</title>
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; font-src data:; img-src data:; media-src data:; connect-src 'none'; worker-src 'none'; frame-src 'none'; object-src 'none'; form-action 'none'; base-uri 'none'">
+<title>ORION Flight Lab 04 (local daily prototype)</title>
 <style>/*@@CSS@@*/</style>
 </head>
 <body class="booting">
@@ -26,36 +26,45 @@
   <div class="scrim" aria-hidden="true"></div>
   <div class="start-col">
     <header class="brand">
-      <h1 id="start-title" class="logo"><span class="sr-only">ORION Flight Lab 03, local daily</span>
+      <h1 id="start-title" class="logo"><span class="sr-only">ORION Flight Lab 04, local daily</span>
         <!--@@LOGO@@-->
       </h1>
-      <p class="kicker"><span>FLIGHT LAB 03</span><span class="tag">LOCAL DAILY · OFFLINE</span></p>
+      <p class="day-line"><span id="day-title">LOCAL DAILY</span><span id="session-note" class="session-mark" hidden>SESSION ONLY</span></p>
     </header>
-    <div class="daily">
-      <div class="day-head">
-        <h2 id="day-title" class="day-title">TODAY'S DAILY</h2>
-        <p id="day-best" class="day-best">No score yet</p>
-      </div>
-      <p id="day-course" class="day-course"></p>
+    <div class="go">
       <ol class="slots" aria-label="Today's three scored runs">
-        <li id="slot-1" class="slot open"><span class="slot-n">RUN 1</span><b id="slot-1-v" class="slot-v">Open</b></li>
-        <li id="slot-2" class="slot open"><span class="slot-n">RUN 2</span><b id="slot-2-v" class="slot-v">Open</b></li>
-        <li id="slot-3" class="slot open"><span class="slot-n">RUN 3</span><b id="slot-3-v" class="slot-v">Open</b></li>
+        <li id="slot-1" class="slot open"><span class="slot-n" aria-hidden="true">1</span><b id="slot-1-v" class="slot-v">–</b></li>
+        <li id="slot-2" class="slot open"><span class="slot-n" aria-hidden="true">2</span><b id="slot-2-v" class="slot-v">–</b></li>
+        <li id="slot-3" class="slot open"><span class="slot-n" aria-hidden="true">3</span><b id="slot-3-v" class="slot-v">–</b></li>
       </ol>
-    </div>
-    <div class="pitch">
-      <p id="goal" class="goal">Run 1: learn today's course.</p>
-      <button id="launch" class="launch" type="button">LAUNCH · RUN 1 OF 3</button>
-      <p id="final" class="final" hidden></p>
-      <p id="focus-tip" class="tip">Two close shaves in a row: <b>FOCUS</b> slows the swarm.</p>
-      <p id="controls" class="controls"></p>
-      <p class="local-note">Three scored runs a day, kept on this device. Not Orion's ranked Daily Patrol.</p>
-      <p id="session-note" class="session-note" hidden>Storage is off in this browser: today's runs count only while this page stays open.</p>
+      <button id="launch" class="launch" type="button">LAUNCH · 1/3</button>
     </div>
   </div>
   <div class="corner">
-    <button id="snd" class="toggle" type="button" aria-pressed="true"><span class="dot" aria-hidden="true"></span><span class="lbl">Sound</span></button>
+    <button id="snd" class="round-btn" type="button" aria-pressed="true" aria-label="Sound on">
+      <svg viewBox="0 0 24 24" aria-hidden="true"><path class="spk" d="M4 9.5h3.5L12 5.5v13l-4.5-4H4z"/><path class="wave" d="M15.2 8.6a4.6 4.6 0 0 1 0 6.8M17.6 6.2a8 8 0 0 1 0 11.6"/><path class="slash" d="M15 9.2l5.4 5.6M20.4 9.2L15 14.8"/></svg>
+    </button>
+    <button id="help-btn" class="round-btn" type="button" aria-haspopup="dialog" aria-controls="help" aria-label="How to play and settings">
+      <svg viewBox="0 0 24 24" aria-hidden="true"><path class="q" d="M9.2 9.3a2.9 2.9 0 1 1 4.4 2.5c-.9.5-1.6 1.1-1.6 2.2v.6"/><circle class="dotq" cx="12" cy="17.6" r="1.15"/></svg>
+    </button>
+  </div>
+</section>
+
+<section id="help" class="screen veil" hidden role="dialog" aria-modal="true" aria-labelledby="help-title">
+  <div class="card help-card">
+    <p class="kicker-sm"><span>FLIGHT LAB 04</span> · LOCAL DAILY · OFFLINE</p>
+    <h2 id="help-title" class="card-title">HOW TO FLY</h2>
+    <p id="controls" class="controls"></p>
+    <ul class="how">
+      <li><b class="k-focus">FOCUS</b><span>Two close shaves in a row slow the swarm. You keep full speed.</span></li>
+      <li><b class="k-red">CHARGER</b><span>Keep the swarm between you. Sidestep when its line turns solid.</span></li>
+      <li><b class="k-gold">RAM</b><span>The gold bubble destroys what it touches until its ring runs out.</span></li>
+    </ul>
+    <p class="rules">Three scored runs a day, Pacific time. Your best counts. Then <b>PRACTICE · UNSCORED</b> flies the same course and saves nothing. Kept on this device only. Not Orion's ranked Daily Patrol.</p>
+    <p id="help-course" class="course"></p>
+    <p id="help-session" class="rules" hidden>Storage is off in this browser: today's runs count only while this page stays open.</p>
     <button id="rm" class="toggle" type="button" aria-pressed="false"><span class="dot" aria-hidden="true"></span><span class="lbl">Reduced motion</span></button>
+    <button id="help-close" class="launch" type="button">BACK</button>
   </div>
 </section>
 
@@ -95,13 +104,13 @@
     </div>
     <div class="recap-side">
       <ol class="slots mini" aria-label="Today's three scored runs">
-        <li id="rslot-1" class="slot open"><span class="slot-n">RUN 1</span><b id="rslot-1-v" class="slot-v">Open</b></li>
-        <li id="rslot-2" class="slot open"><span class="slot-n">RUN 2</span><b id="rslot-2-v" class="slot-v">Open</b></li>
-        <li id="rslot-3" class="slot open"><span class="slot-n">RUN 3</span><b id="rslot-3-v" class="slot-v">Open</b></li>
+        <li id="rslot-1" class="slot open"><span class="slot-n">RUN 1</span><b id="rslot-1-v" class="slot-v">–</b></li>
+        <li id="rslot-2" class="slot open"><span class="slot-n">RUN 2</span><b id="rslot-2-v" class="slot-v">–</b></li>
+        <li id="rslot-3" class="slot open"><span class="slot-n">RUN 3</span><b id="rslot-3-v" class="slot-v">–</b></li>
       </ol>
       <p id="recap-take" class="take"></p>
       <p id="recap-final" class="final" hidden></p>
-      <button id="again" class="launch" type="button">LAUNCH · RUN 2 OF 3</button>
+      <button id="again" class="launch" type="button">LAUNCH · 2/3</button>
       <button id="menu" class="ghost" type="button">HOME</button>
       <p class="hint" id="again-hint">Space or Enter: next run</p>
     </div>

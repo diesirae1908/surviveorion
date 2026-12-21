@@ -3,9 +3,9 @@ import type { DayRecords, FlightRecord, LabStore } from "./rivalry";
 import { DAILY, LAB_DAILY_KEY, LAB_PROBE_KEY, RIVAL } from "./tuning";
 
 /**
- * Flight Lab 03 local Daily: three scored launches per patrol date (Pacific
+ * Flight Lab local Daily (04): three scored launches per patrol date (Pacific
  * midnight, the game's own patrolDateStr), best score wins regardless of
- * survival time. Offline, on this device only, under one v3 key. It is not
+ * survival time. Offline, on this device only, under one v4 key. It is not
  * Orion's ranked Daily Patrol and claims no rank, and offline storage is not
  * tamper-proof.
  *
