@@ -163,9 +163,21 @@ function el<K extends keyof HTMLElementTagNameMap>(
   return n;
 }
 
+/** This briefing was answered with LAUNCH: its patrol date is written, never for previews. */
+export function recordSeen(ctx: BriefingContext): void {
+  if (shouldRecordSeen(ctx, true)) writeSeen(ctx.patrolDate);
+}
+
+let goBack: (() => void) | null = null;
+
+/** Close the open briefing, if any, exactly as its BACK button does. */
+export function cancelBriefing(): void {
+  goBack?.();
+}
+
 /**
- * Show the briefing. Resolves true on LAUNCH (tap or Space), false on Escape or the BACK button.
- * The patrol date is written only on LAUNCH and never for previews.
+ * Show the briefing. Resolves true on LAUNCH (tap or Space), false on Escape, the BACK button or
+ * cancelBriefing(). Writes nothing: see recordSeen().
  */
 export async function maybeShowBriefing(ctx: BriefingContext): Promise<boolean> {
   // briefing.css is a static import in main.ts (node tests load this file without CSS).
@@ -225,14 +237,15 @@ export async function maybeShowBriefing(ctx: BriefingContext): Promise<boolean> 
       for (const t of timers) window.clearTimeout(t);
       window.removeEventListener("keydown", onKey, true);
       root.remove();
-      if (shouldRecordSeen(ctx, go)) writeSeen(ctx.patrolDate);
+      goBack = null;
       resolve(go);
     };
+    goBack = () => finish(false);
     const toLaunch = (): void => {
       if (ready) return;
       ready = true;
       root.classList.add("briefing-ready");
-      launch.focus({ preventScroll: true });
+      if (document.activeElement !== back) launch.focus({ preventScroll: true });
     };
     const onKey = (e: KeyboardEvent): void => {
       if (e.code === "Escape") {
@@ -243,7 +256,8 @@ export async function maybeShowBriefing(ctx: BriefingContext): Promise<boolean> 
         e.preventDefault();
         e.stopImmediatePropagation();
         if (e.repeat) return;
-        if (ready) finish(true);
+        if (e.target === back) finish(false); // the focused button is the one pressed
+        else if (ready) finish(true);
         else if (performance.now() - shownAt >= model.skipAfterMs) toLaunch();
       }
     };

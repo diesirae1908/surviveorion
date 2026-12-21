@@ -160,7 +160,7 @@ const flags = await import("../src/flags");
 const { patrolDateStr } = await import("../src/patrolDate");
 const { buildShareText, dailyNumber } = await import("../src/share");
 const nickname = await import("../src/nickname");
-const { Api, ApiError, COUNT_UNKNOWN } = await import("../src/api");
+const { Api, ApiError, COUNT_UNKNOWN, sameSignIn } = await import("../src/api");
 const { Ui, deriveGameOverRank } = await import("../src/ui");
 
 const ROOT = path.resolve(new URL(".", import.meta.url).pathname, "..");
@@ -172,7 +172,9 @@ const LIFTED = [
   "fireChallengeEvent", "readChallenge", "loadChallengeTarget", "repaintChallenge", "refreshChallengeTarget", "recheckChallengeViewer",
   "currentChallengeBanner", "challengeResultFor", "currentChallengeMint", "prefetchChallengeMint", "challengeShareExtras", "challengeSendBackCode", "noteChallengeShared",
   "knownPilot", "pilotOwner", "fitsPilot", "holdsDay", "pilotDay", "rankedAttemptsLeft", "flightDay", "keepPageDay", "earlyFlights", "catchUpDays",
-  "refreshLobby", "dropCappedRun",
+  "refreshLobby", "dropCappedRun", "moveGuestLaunches",
+  // the merged menu, briefing and preview steps behind them (real code, over the state in boot())
+  "openMenu", "syncLobbyPilot", "readLobby", "readLobbyForNewPilot", "briefingOutdated", "previewChoiceOver", "settleBriefed", "mutatorIds",
 ];
 const lifted = LIFTED.map((name) => {
   const fn = main.code.match(new RegExp(`^(?:async )?function ${name}\\([\\s\\S]*?^}`, "m"));
@@ -225,7 +227,7 @@ function boot(over: Env = {}, v2 = false): Tab {
   const api = new Api();
   api.online = true;
   const env: Env = {
-    ...save, ...medals, ...goal, ...challenge, patrolDateStr, dailyNumber, deriveGameOverRank, ApiError, COUNT_UNKNOWN,
+    ...save, ...medals, ...goal, ...challenge, patrolDateStr, dailyNumber, deriveGameOverRank, ApiError, COUNT_UNKNOWN, sameSignIn,
     sanitizeCallsignForDisplay: nickname.sanitizeCallsignForDisplay, sanitizePinnedRow: nickname.sanitizePinnedRow,
     clientFlagsSnapshot: () => ({ ...flags.clientFlagsSnapshot({}), result: { resultV2: v2 } }), shouldSubmit: flags.shouldSubmit,
     sessionStorage: g.sessionStorage, localStorage: g.localStorage, ui, api,
@@ -233,7 +235,7 @@ function boot(over: Env = {}, v2 = false): Tab {
     PREVIEW_ACTIVE: false, PREVIEW_REHEARSAL_DATE: null, PREVIEW_FLAGS: {}, isAppBinary: () => false, isShellHost: () => false, shellState: { on: false },
     // state main.ts keeps at module level
     challengeTarget: null, runChallengeTarget: null, challengeAnswer: { viewer: null, seq: 0 }, challengeReadSeq: 0, challengeRecheck: null,
-    mintRecord: null, MINT_HOLD_MAX_MS: 3000, timers: [] as (() => void)[], setTimeout: (f: () => void, ms: number) => { if (ms === env.MINT_HOLD_MAX_MS) env.timers.push(f); },
+    mintRecord: null, MINT_HOLD_MAX_MS: 3000, MIN_FILED_SECONDS: 3, guestClaim: null, timers: [] as (() => void)[], setTimeout: (f: () => void, ms: number) => { if (ms === env.MINT_HOLD_MAX_MS) env.timers.push(f); },
     state: "menu", world: newWorld(), gameOverUiShown: false, accumulator: 0, recordBeaten: false, reviewCandidate: null,
     finishedRun: null, latestDailyResult: null, lastRunShare: null, cachedCombinedDaily: null, boardReadSeq: 0, cachedBoardSeq: 0,
     pendingDaily: true, pendingTraining: false, pendingFirstFlight: false, pendingUnranked: false, pendingGameMode: "classic", pendingNativeAuth: null,
@@ -243,6 +245,8 @@ function boot(over: Env = {}, v2 = false): Tab {
     lastRunWasBest: false, lastRunWasBestTime: false, currentViewScale: 1, lastFirstFlightHint: "", SHARE_TRACE_BOX: { w: 1, h: 1 },
     sessionRecording: null, activeRecording: null, lastClipBlob: null, lastClipReady: null, lastClipCapped: false, lastClipSidecar: null,
     lastClipBasename: null, clipPowerLog: [], settings: {},
+    // merged state: the menu in front and its pilot, the briefing shown, the preview chosen and flown
+    menuFront: false, lobbyPilot: null, lobbyReadFor: null, briefed: null, pendingPreview: false, runIsPreview: false,
     // surroundings
     paced: [] as any[], pace: { onRunStart: (c: any) => void env.paced.push(c) }, orders: { onRunStart: noop, runStats: () => null },
     audio: quiet(), particles: quiet(), popups: quiet(), renderer: { viewW: 1, viewH: 1 }, canvas: { clientWidth: 1, clientHeight: 1 }, input: {},
@@ -327,7 +331,7 @@ async function saveAs(callsign: string): Promise<void> {
   body.querySelector("input.field")!.value = callsign;
   body.all().find((e) => e.textContent === "Save score" || e.innerHTML === "Save score")!.on.click[0]({});
   await flush();
-  to("POST", "/api/auth/guest").at(-1)!.ok({ token: `t-${callsign}`, user: { callsign, country: "CA" } });
+  to("POST", "/api/auth/guest").at(-1)!.ok({ token: `t-${callsign}`, user: { callsign, country: "CA" }, guestSecret: `key-${callsign}` });
   await flush();
   to("GET", "/api/me").at(-1)!.ok({});
   await flush();
@@ -659,7 +663,7 @@ await test("a guest save during the next flight sends no recheck", async () => {
   body.all().find((e) => e.innerHTML === "Save score" || e.textContent === "Save score")!.on.click[0]({});
   await flush();
   fly(t);
-  to("POST", "/api/auth/guest")[0].ok({ token: "t-Alpha", user: { callsign: "Alpha", country: "CA" } });
+  to("POST", "/api/auth/guest")[0].ok({ token: "t-Alpha", user: { callsign: "Alpha", country: "CA" }, guestSecret: "key-Alpha" });
   await flush();
   to("GET", "/api/me")[0].ok({});
   await flush();

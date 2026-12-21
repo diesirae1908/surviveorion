@@ -125,6 +125,9 @@ function load(fresh = true): { env: any; call: Call } {
     }),
     state: "menu", finishedRun: null, latestDailyResult: null, pageDay: null, activeFlight: {}, launchCheck: null, unlimitedDailyRuns: () => false,
     ensureSessionRecording: noop, showMenu: noop, launches: 0, toasts: 0,
+    // merged launch state: no briefing up, no preview chosen
+    briefingOpen: false, pendingPreview: false, refreshPreviewActive: noop, briefingHoldsBudget: () => false,
+    previewChoiceOver: () => env.pendingPreview && !env.PREVIEW_ACTIVE, // as main.ts
     doLaunch: () => void env.launches++, ui: { toast: () => void env.toasts++ },
   };
   const scope = new Proxy(env, {

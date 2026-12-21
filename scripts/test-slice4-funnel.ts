@@ -457,7 +457,7 @@ process.channel?.unref();`;
       admin: true,
       body: { key: "ui.challenge", effectiveFrom: today, enabled: true, params: {}, note: "s4 test" },
     });
-    await call("POST", "/api/admin/flags", {
+    const botsSwitch = await call("POST", "/api/admin/flags", {
       admin: true,
       body: { key: "bots.v2", effectiveFrom: today, enabled: true, params: {}, note: "s4 test" },
     });
@@ -504,6 +504,14 @@ process.channel?.unref();`;
     const realisticWithLadder = (bots: any[]) =>
       bots.every((b) => b.bestTime >= 35 && b.bestTime <= 170) &&
       bots.every((b) => b.ladder && b.ladder.tier >= 1 && b.ladder.tier <= 4);
+    // A board computed at `at` shows exactly the scheduled bots due by then, by name, score and time.
+    const scheduled = (bots: any[], at: number) => {
+      const row = (b: any) => `${b.callsign} ${b.best} ${b.bestTime}s`;
+      const due = allDailyBotsForDate(today, botsSwitch.body.row).filter((b: any) => b._submitAt <= at);
+      const got = bots.map(row).sort().join(", ");
+      const want = due.map(row).sort().join(", ");
+      return { ok: got === want, detail: `bots=[${got}] due=[${want}]` };
+    };
 
     const beforeFirst = await boardAt(firstBotAt - 1);
     check(
@@ -523,7 +531,11 @@ process.channel?.unref();`;
       afterFirst.ok && afterFirst.bots.length === 1 && realisticWithLadder(afterFirst.bots),
       `bots=${afterFirst.bots.length} sample=${JSON.stringify(afterFirst.bots[0])}`,
     );
+    const firstDue = scheduled(afterFirst.bots, firstBotAt - 1 + BOARD_CACHE_MS);
+    check("live daily board shows the first bot once it arrives, and none that is still due", firstDue.ok, firstDue.detail);
     const { ok: fullBoardOk, bots: virtualRows } = await boardAt(patrolLastMs);
+    const allDue = scheduled(virtualRows, patrolLastMs);
+    check("live daily board shows every scheduled bot after the last arrival", allDue.ok, allDue.detail);
     check(
       "live daily board with bots.v2 + orders ON gives realistic times and ladder tiers (1..4) on bots",
       fullBoardOk && virtualRows.length === botsOnPatrol && realisticWithLadder(virtualRows),

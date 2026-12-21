@@ -220,8 +220,16 @@ export interface DailyBestResult {
   maxMultiplier: number;
   /** Daily board rank at submit time (null = unranked / signed out). */
   rank: number | null;
-  /** 1-based attempt number that produced this result. */
+  /** 1-based attempt number that produced this result. 0 when not known (a best the server named, bareBest). */
   attempt: number;
+}
+
+/**
+ * Whether a result's time and peak multiplier were measured here. A best known only from the server
+ * has time 0; its multiplier of 1 is a placeholder then, and nothing may show either.
+ */
+export function hasRunDetails(result: { time: number }): boolean {
+  return result.time > 0;
 }
 
 /** The account a day record belongs to. Local only. */
@@ -430,19 +438,18 @@ const wholeCount = (v: number): number => (Number.isFinite(v) ? Math.max(0, Math
 /** The server's filed scores and the quits it never heard of. 0 without a filed count: `used` there can have the callsign's ledger in it. */
 export const filedAndQuits = (day: DailyAttempts, filed?: number): number => (isFiledCount(filed) ? filed + (day.quits ?? 0) : 0);
 
+/** A best the server named by its points alone: its time (0), multiplier, rank and attempt (0) are not known here. */
+export const bareBest = (score: number): DailyBestResult => ({ score, time: 0, maxMultiplier: 1, rank: null, attempt: 0 });
+
 /**
  * A pilot's day with what the server counted for the same pilot: the higher count and the better best.
- * A better best comes as points alone: its time (0), multiplier and rank are not known here.
+ * A better best comes as points alone (bareBest): nothing is made up around it, not even which attempt it was.
  */
 export function withServerDay(day: DailyAttempts, server: { used: number; best: number; filed?: number }): DailyAttempts {
   const used = Math.max(day.used, wholeCount(server.used), filedAndQuits(day, server.filed));
   const score = wholeCount(server.best);
   if (score === 0 || (day.best && score <= day.best.score)) return { ...day, used };
-  return {
-    ...day,
-    used,
-    best: { score, time: 0, maxMultiplier: 1, rank: null, attempt: Math.max(1, used) },
-  };
+  return { ...day, used, best: bareBest(score) };
 }
 
 /**
@@ -600,7 +607,7 @@ export function recordDailyQuit(spent: DailyAttempts, by: DailyOwner): DailyAtte
   return state;
 }
 
-const sameFlight = (a: DailyBestResult | null, b: DailyBestResult | null): boolean =>
+export const sameFlight = (a: DailyBestResult | null, b: DailyBestResult | null): boolean =>
   !!a && !!b && a.score === b.score && a.time === b.time && a.maxMultiplier === b.maxMultiplier;
 
 /**
@@ -634,6 +641,23 @@ export function withKnownDay(day: DailyAttempts, known: DailyAttempts, was?: num
   return next;
 }
 
+/**
+ * A confirmed flight took another number (crossed filings, numbered again by launch): a day whose best is that
+ * flight under its old number `was` takes `of.best`'s. Anything else is left as it is.
+ */
+export function withAttemptOf(day: DailyAttempts, of: DailyAttempts, was: number): DailyAttempts {
+  if (!day.best || !of.best || day.best.attempt !== was || !sameFlight(day.best, of.best)) return day;
+  return { ...day, best: { ...day.best, attempt: of.best.attempt } };
+}
+
+/** The same, in the stored day of `of`'s owner and no other pilot's. */
+export function renumberDailyBest(of: DailyAttempts, was: number): void {
+  const state = loadDailyDay(of.date);
+  if (!of.owner || !state.owner || !sameDailyOwner(state, of)) return;
+  const next = withAttemptOf(state, of, was);
+  if (next !== state) saveDailyDay(next);
+}
+
 const changedHands = (a: DailyAttempts, b: DailyAttempts): boolean => (a.handovers ?? 0) !== (b.handovers ?? 0);
 
 /**
@@ -657,7 +681,9 @@ export function raiseDailyDay(known: DailyAttempts, was?: number, filed?: number
   // a nameless attempt put back this way can still be handed back by its flight
   const adopted = Math.min(known.adopted ?? 0, next.used - state.used);
   if (adopted > 0) next.adopted = (state.adopted ?? 0) + adopted;
-  if (next.used !== state.used || next.best !== state.best || next.quits !== state.quits) saveDailyDay(next);
+  // renamed since: the same account (its creation time) now goes by the name it filed this under
+  if (known.ownerSince !== undefined && state.ownerSince === known.ownerSince) next.owner = known.owner;
+  if (next.used !== state.used || next.best !== state.best || next.quits !== state.quits || next.owner !== state.owner) saveDailyDay(next);
 }
 
 /**

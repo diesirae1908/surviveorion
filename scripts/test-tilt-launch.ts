@@ -126,6 +126,9 @@ const LIFTED = [
   "enableTilt", "failTiltToStick", "setStickMode", "currentPilot", "launchPilot", "knownPilot", "pilotStillOn", "showMenu", "refreshLobby", "playArchiveDay",
   "launchWithFlags", "repaintMenu", "loadChallengeTarget", "bootShellHost", "shellRepaint",
   "scoreGoesFirst", "answerReplaced", "settleNativeAuth",
+  // the merged menu, archive, briefing and preview steps behind them (real code, over the state in page())
+  "openMenu", "syncLobbyPilot", "readLobby", "readLobbyForNewPilot", "mutatorIds", "setWebArchive", "webArchiveAllowed", "archiveGold",
+  "briefingOutdated", "previewChoiceOver", "settleBriefed", "cancelLaunch", "briefingHoldsBudget",
 ];
 const js = [...new Set(LIFTED)].map((name) => { // a probe may add a name that is already here
   const fn = main.match(new RegExp(`^(?:async )?function ${name}\\([\\s\\S]*?^}`, "m"));
@@ -140,7 +143,8 @@ const callback = (name: string): string => {
 };
 const callbacks = ["onDaily", "onControlModeChange", "launchPending"].map(callback).join(",\n");
 /** What main.ts does when the switch rows change the day's mutators. */
-const newRows = main.match(/^onFlagsChange\((\(\) => \{\n\tconst before = getMutatorsForDateStr[\s\S]*?^\})\);/m)?.[1];
+// the merged listener takes the change's reason (a sign-out's own next screen paints)
+const newRows = main.match(/^onFlagsChange\((\((?:reason)?\) => \{\n\tconst before = getMutatorsForDateStr[\s\S]*?^\})\);/m)?.[1];
 if (!newRows) throw new Error("main.ts no longer repaints when the switch rows change the day");
 /** What main.ts does when the account changes on a community screen. */
 const authHook = main.match(/new CommunityUi\([^]*?showMenu, (\(\) => \{[^]*?^\})\);/m)?.[1];
@@ -190,6 +194,7 @@ function page(o: Opts = {}) {
   const api: Env = {
     online: true, signIn: {}, joinedAt: 1, user: { callsign: "Ace", country: "CA" }, holdsSession: true, signedIn: true, isGuest: false, accountPending: false,
     confirmAccount: () => new Promise<boolean>((r) => (confirm = r)),
+    profileReady: true, goldPatrolUnlimited: true, // the Gold profile isGoldPatrol() below says it is (the merged archive gate reads it)
   };
   const signIn = (callsign: string | null): void =>
     void Object.assign(api, { signIn: {}, joinedAt: callsign ? callsign.length : null, user: callsign ? { callsign, country: "CA" } : null, holdsSession: !!callsign, signedIn: !!callsign, accountPending: false });
@@ -219,6 +224,10 @@ function page(o: Opts = {}) {
     ensureSessionRecording: noop, refreshPreviewActive: noop, flagsNeedWait: () => false, briefing: { shouldShow: () => false }, buildBriefingContext: () => ({}),
     recheckChallengeViewer: async () => {}, currentChallengeBanner: () => null, challengeRecheck: null, prefetchChallengeMint: noop, dailyLobbyInfo: () => ({}),
     fillDailyBoard: noop, fillLobbyWeek: noop, maybeShowPatrolComplete: noop, maybeAskForReview: noop,
+    // merged state: the menu in front and its pilot, the briefing shown and the preview choice
+    menuFront: false, lobbyPilot: null, lobbyReadFor: null, briefed: null, pendingPreview: false,
+    syncPreview: noop, dropOutdatedBriefing: noop, nativeGold: () => false, menuCommunity: () => ({}),
+    currentPatrolDateStr: () => "2026-12-18", todaysMutators: () => [], // the patrol the briefing below shows
     home: 0, day: "legacy", getMutatorsForDateStr: () => [{ id: env.day }], invalidateOverlayCache: () => void (env.day = env.nextDay ?? env.day),
     ...(o.flags && { flagsNeedWait: o.flags.flagsNeedWait, flagsReady: o.flags.flagsReady }),
     quitToMenu: () => {
@@ -1381,9 +1390,10 @@ await test("secure your account: the follow-up runs for the pilot who waits, nev
   }
 });
 
-const ACCOUNT_ACTIONS: Record<string, { open: (c: Crew) => unknown; press: string; what: string; ends: string; v?: unknown }> = {
+/** `atOnce`: the press itself leaves for `ends` without waiting for the reply (sign-out is immediate). */
+const ACCOUNT_ACTIONS: Record<string, { open: (c: Crew) => unknown; press: string; what: string; ends: string; v?: unknown; atOnce?: boolean }> = {
   "save the profile": { open: (c) => c.community.showProfile(), press: "Save", what: "profile", ends: "LOBBY" },
-  "sign out": { open: (c) => c.community.showProfile(), press: "Sign out", what: "logout", ends: "LOBBY" },
+  "sign out": { open: (c) => c.community.showProfile(), press: "Sign out", what: "logout", ends: "LOBBY", atOnce: true },
   "delete the account": { open: (c) => c.community.showProfile(), press: "Delete account", what: "delete", ends: "LOBBY" },
   "add a wingmate": { open: (c) => c.community.showPilot("Bea", c.call.showMenu), press: "✦ Add wingmate", what: "friend", ends: "PILOT RECORD" },
   "create an arena": { open: (c) => c.community.showArenas(), press: "Create", what: "arena", ends: "ARENA", v: { arena: { code: "ABC123" } } },
@@ -1397,7 +1407,9 @@ for (const [name, a] of Object.entries(ACCOUNT_ACTIONS)) {
       a.open(c);
       await flush();
       await c.tap(a.press);
-      if (where !== "wait") await c.tap("Back");
+      // sign-out is already in the lobby, with its logout still out: no Back to press
+      if (a.atOnce) assert.equal(c.title().toUpperCase(), a.ends, "left at once");
+      else if (where !== "wait") await c.tap("Back");
       if (where === "LEADERBOARD") c.community.showWorldArena();
       if (where === "BRIEFING" || where === "flight") await c.fly();
       if (where === "flight") {

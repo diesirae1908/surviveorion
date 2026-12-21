@@ -104,6 +104,7 @@ class El {
   }
   insertAdjacentElement(): void {}
   setAttribute(): void {}
+  removeAttribute(): void {}
   getContext(): null {
     return null;
   }
@@ -214,11 +215,15 @@ const LIFTED = [
   "comparesWithToday", "refreshResultBoard", "showGameOverUi", "currentPilot", "launchPilot", "flightPilot", "ownsDay", "pilotStillOn", "renderRankResult", "submitRun", "fillDailyBoard",
   "startRun", "noteQuit", "dailySeed", "onGameOver", "shareCurrent", "dailyLobbyInfo",
   "knownPilot", "pilotOwner", "fitsPilot", "holdsDay", "pilotDay", "rankedAttemptsLeft", "flightDay", "keepPageDay", "earlyFlights", "catchUpDays",
-  "budgetUnchecked", "holdLaunch", "checkBudget", "refreshLobby", "dropCappedRun",
+  "budgetUnchecked", "holdLaunch", "checkBudget", "refreshLobby", "dropCappedRun", "keepLaunchOrder", "moveGuestLaunches",
   "scoreGoesFirst", "answerReplaced", "settleNativeAuth",
+  // the merged calendar, briefing and preview helpers these call (real code, over the state in boot())
+  "readCalendarMonth", "calendarFor", "calendarAccount", "calendarInFront", "profileUnproven", "archiveGold",
+  "briefingOutdated", "previewChoiceOver", "settleBriefed", "setWebArchive", "webArchiveAllowed",
 ];
 /** The launch path and its gates. Only the cases that press the lobby's buttons lift them; the others keep stand-ins. */
-const GATES = ["beginLaunch", "clearedToLaunch", "doLaunch", "dailyLaunchBlocked", "unrankedDailyUnlocked", "quitToMenu", "showMenu"];
+const GATES = ["beginLaunch", "clearedToLaunch", "doLaunch", "dailyLaunchBlocked", "unrankedDailyUnlocked", "quitToMenu", "showMenu",
+  "openMenu", "syncLobbyPilot", "readLobby"]; // the merged menu steps behind them
 const lift = (names: string[]): string => names.map((name) => {
   const fn = main.code.match(new RegExp(`^(?:async )?function ${name}\\([\\s\\S]*?^}`, "m"));
   if (!fn) throw new Error(`main.ts no longer has ${name}()`);
@@ -243,11 +248,16 @@ function boot(over: Env = {}, v2 = false, gates = false): { env: Env; call: Call
     ui, api: new Api(), pendingNativeAuth: null, shellSignedOutPosted: false,
     DAILY_ONLY: true, IS_NATIVE_PLAY: false, NATIVE_ARCHIVE: false, NATIVE_PATROL_DATE: null, webArchiveDate: null,
     PREVIEW_ACTIVE: false, PREVIEW_REHEARSAL_DATE: null, PREVIEW_FLAGS: {},
-    state: "gameover", gameOverUiShown: false, finishedRun: null, latestDailyResult: null, lastRunShare: null,
+    state: "gameover", gameOverUiShown: false, finishedRun: null, guestClaim: null, MIN_FILED_SECONDS: 3, latestDailyResult: null, lastRunShare: null,
     cachedCombinedDaily: null, boardReadSeq: 0, cachedBoardSeq: 0,
     DAILY_HISTORY_MAX_SPAN_DAYS: 30, DAILY_EPOCH_DATE: "2026-08-01",
     calendarMonth: { year: 2026, month: 11 }, calendarFocusDate: null, calendarFetchToken: 0,
     calendarViewer: null, calendarServerCache: new Map(), calendarFetchedMonths: new Set(),
+    // merged state: the calendar's failed and in-flight months and its last drawing, the briefing and the preview choice
+    calendarFailedMonths: new Set(), calendarReading: null, calendarDrawn: null, nativeGold: () => false,
+    briefingOpen: false, briefed: null, pendingPreview: false, runIsPreview: false,
+    menuFront: false, lobbyPilot: null, lobbyReadFor: null,
+    briefingHoldsBudget: () => false, // no briefing in this harness: every launch asks for the account first
     calendarHandlers: noop, daysInMonth: (_y: number, m: number) => m === 10 ? 30 : 31,
     utcDateStr: (y: number, m: number, d: number) => new Date(Date.UTC(y, m, d)).toISOString().slice(0, 10),
     runIsTraining: false, runIsFirstFlight: false, runIsDaily: true, runIsUnranked: false, runRefunded: false,
@@ -603,7 +613,8 @@ for (const v2 of [false, true]) {
     input()!.value = "Nova";
     button("Save score")!.on.click[0]({});
     await flush();
-    reqs.find((r) => r.url.endsWith("/api/auth/guest"))!.ok({ token: "t", user: { callsign: "Nova", country: "CA" } });
+    // a new guest's reply carries its first key, as the server's does
+    reqs.find((r) => r.url.endsWith("/api/auth/guest"))!.ok({ token: "t", user: { callsign: "Nova", country: "CA" }, guestSecret: "key-Nova" });
     await flush();
     reqs.find((r) => r.url.endsWith("/api/me"))!.ok({ user: { callsign: "Nova", country: "CA" } });
     await flush();
@@ -773,7 +784,7 @@ await test("archive, preview, unranked and refunded runs read no board", async (
     ["web archive", { webArchiveDate: "2026-12-10", runPatrolDate: "2026-12-10" }],
     ["native archive", { NATIVE_ARCHIVE: true, NATIVE_PATROL_DATE: "2026-12-10", runPatrolDate: "2026-12-10" }],
     ["launched before midnight", { runPatrolDate: "2026-12-17", activeRunToken: "tok" }],
-    ["preview", { PREVIEW_ACTIVE: true }],
+    ["preview", { PREVIEW_ACTIVE: true, runIsPreview: true }], // a run flown as a preview (startRun keeps it in runIsPreview)
     ["unranked", { runIsUnranked: true }],
     ["refunded", { runRefunded: true }],
     ["not a daily", { runIsDaily: false }],
@@ -1254,7 +1265,9 @@ for (const v2 of [false, true]) {
     });
   }
 
-  await test(`${tag}: web, a guest who signs in from the result files it, but not after Back to the lobby`, async () => {
+  // release-save-decisions A: Back from the result's login restores the result, and a late sign-in there asks
+  // before it files (it was "Back to the lobby, the lobby stays")
+  await test(`${tag}: web, a guest who signs in from the result files it, but not after Back to the result`, async () => {
     for (const left of [false, true]) {
       const { env, call } = boot({}, v2);
       env.community = pilotLogin(env);
@@ -1270,16 +1283,18 @@ for (const v2 of [false, true]) {
       body.all().filter((e) => e.text() === "Sign in" && e.on.click).at(-1)!.on.click[0]({});
       await flush();
       const reply = reqs.at(-1)!;
-      if (left) await tap("Back");
-      const front = body.children[0];
+      if (left) {
+        await tap("Back");
+        assert.ok(body.querySelector("#rank-line") && !/PILOT LOGIN/.test(body.text()), "Back restores the result");
+      }
       reply.ok({ token: "a", user: ALPHA.user });
       await flush();
       accounts().at(-1)!.ok(ALPHA);
       await flush();
       assert.ok(env.api.signedIn);
       assert.equal(scores().length, left ? 0 : 1);
-      if (left) assert.ok(body.children[0] === front && env.ui.lobbyInFront(), "the lobby stays");
-      else assert.ok(body.querySelector("#rank-line"), "the result is back");
+      // the Save question comes from main's auth handler, not wired here (onAuthChange is a noop); guest-save checks it
+      assert.ok(body.querySelector("#rank-line") && !env.ui.lobbyInFront(), "the result is in front");
     }
   });
 
@@ -2969,6 +2984,8 @@ async function flightOwners(): Promise<void> {
         body.appendChild(Object.assign(new El(), { className: "daily-lobby" }));
         env.painted = info;
       },
+      // as the real one: the lobby's last info is mended where it stands (a cap reply under the lobby, Web 2173)
+      refreshDailyLobby: (next: any) => void (env.painted && Object.assign(env.painted, next)),
       showGameOver: (stats: any) => ((env.stats = stats), result(stats)),
     });
     const elsewhere = async (points: number, token = t.first.token): Promise<void> => {
@@ -3536,7 +3553,9 @@ async function flightOwners(): Promise<void> {
         await adopt(t.api, t.first.token, score);
         t.mine(3, 420);
         const { best } = record();
-        assert.equal(best.attempt, 3);
+        // the profile names 420 by its points alone: no attempt is known for it (release-save-decisions, D2: 0 =
+        // unknown, left out of the share). QA numbered it with the count, 3.
+        assert.deepEqual([best.attempt, best.time], [0, 0]);
         done();
         await serve(score);
         t.mine(3, 600); // claimed until the server answers
@@ -3572,7 +3591,8 @@ async function flightOwners(): Promise<void> {
       assert.ok(t.env.activeFlight.capped);
       t.mine(3, 420);
       const refused = record();
-      assert.equal(refused.best.attempt, 3);
+      // 420 is known by its points alone: no attempt (D2, 0 = unknown); QA numbered it with the count, 3
+      assert.deepEqual([refused.best.attempt, refused.best.time], [0, 0]);
       assert.deepEqual(exports.at(-1), refused, "the app gets the same day");
       await t.lose("offline");
       await serve();
@@ -3784,7 +3804,8 @@ async function flightOwners(): Promise<void> {
         doc.activeElement = ranked;
         await serve();
         t.mine(n, best);
-        assert.equal(record().best.attempt, best === 500 ? n : 2, "the best keeps its own number");
+        // a better best from the profile (700) is points alone: its number is not known (D2, 0); QA took the count, 2
+        assert.equal(record().best.attempt, best === 500 ? n : 0, "the best keeps its own number");
         assert.deepEqual(t.exports, [record()], "the app gets the corrected day, once");
         assert.equal((await t.share()).attempt, n, "the share is about this flight");
         assert.deepEqual(filedScores(t), [...before, 500]);
@@ -4824,6 +4845,9 @@ await test("Enter and Space activate focused controls and never fly from PILOT L
     window: { addEventListener: (_: string, fn: typeof key) => { key = fn; } },
     isTypingTarget, armLazyWebAudio: noop, state: "gameover", gameOverUiShown: true,
     ui: { hasPatrolComplete: () => false }, community, doLaunch: () => flights++,
+    flyAgain: () => flights++, // the merged key handler flies again through flyAgain (doLaunch(true) and the preview choice)
+    // the merged result's own key rule is covered by test-guest-save; here only who may take the key
+    resultTakesKey: () => true,
   };
   new Function("scope", `with (scope) { ${handler} }`)(scope);
   g.HTMLElement = El;
@@ -5070,7 +5094,9 @@ await test("secure your account: no checkout for a pilot whose older sign-in arr
   for (const arrives of [false, true]) {
     const t = twoChoices();
     const nova = t.api.guestSignup("Nova", "CA");
-    await t.answer(reqs.at(-1)!, "Nova");
+    // a new guest's reply carries its first key, as the server's does
+    reqs.at(-1)!.ok({ token: "Nova", user: PILOTS.Nova.user, guestSecret: "key-Nova" });
+    await flush();
     await t.profile("Nova");
     await nova;
     t.ui.showAuth(noop);
@@ -5558,8 +5584,14 @@ await test("profile: a press left over after Sign out only leaves, and a wait th
   assert.deepEqual([t.api.user, store.has(HELD), t.seen.menu], [null, false, 1]);
   const again = await novaOn("Save");
   await again.open();
+  // Sign out leaves the profile at once (the merged release), so the press left over is the old
+  // Delete button's own handler, taken before the sign-out and run after it.
+  const stale = button("Delete account");
+  assert.ok(stale, `no "Delete account" button in: ${body.text()}`);
   await tap("Sign out");
-  await tap("Delete account");
+  assert.equal(button("Delete account"), undefined, "the profile is gone at once");
+  stale.on.click[0]({});
+  await flush();
   assert.deepEqual([changes().map((r) => r.method), again.seen.asked, again.seen.menu], [["POST"], 0, 1]);
 });
 

@@ -46,13 +46,19 @@ export const EDGE_SWIPE_GUARD_PX = 16;
 /** True when the key event is headed for a text field (input/textarea/etc.). */
 export function isTypingTarget(target: EventTarget | null, code?: string): boolean {
   if (!(target instanceof HTMLElement)) return false;
-  if ((code === "Enter" || code === "Space") && target.closest("button, a[href], [role=button]")) return true;
+  // Enter and Space already activate a focused button or link, the in-flight pause button too
+  if ((code === "Enter" || code === "Space") && isControlTarget(target)) return true;
   return (
     target instanceof HTMLInputElement ||
     target instanceof HTMLTextAreaElement ||
     target instanceof HTMLSelectElement ||
     target.isContentEditable
   );
+}
+
+/** True on (or inside) a button or link, which Enter and Space already activate. */
+export function isControlTarget(target: EventTarget | null): boolean {
+  return target instanceof HTMLElement && !!target.closest("button, a[href], [role=button]");
 }
 
 /**

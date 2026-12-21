@@ -119,6 +119,11 @@ export interface SubmitResult {
   dailyRank?: number | null;
   /** Scores this pilot now has on that patrol (daily runs only). */
   filed?: number;
+  /**
+   * A current server: the patrol's day as this filing left it. `used` counts the callsign's ledger too, so it is
+   * a least for the budget and never a stored count. Absent, or unreadable (dropped whole by submitScore), from others.
+   */
+  daily?: DailyTodayInfo;
   /** Daily Orders result, present only while the `orders` switch is on for the date. */
   orders?: { done: string[]; new: string[]; ladder: LadderInfo & { tierUp: boolean } };
 }
@@ -200,18 +205,53 @@ export class ApiError extends Error {
     readonly filed?: number,
     /** With `filed`: the server checked the place this run asked for, and no copy of it was stored. */
     readonly unfiled = false,
+    /** A cap refusal from a current server: the patrol's day as it stands, checked by readDaily. */
+    readonly daily?: DailyTodayInfo,
   ) {
     super(message);
+  }
+
+  /** A reply that carried no reason of its own: request() made this text up, so a proxy may have answered. */
+  get bare(): boolean {
+    return this.message === `request failed (${this.status})`;
   }
 
   /**
    * A score submit the server refused without storing anything. No reply, a 5xx and a 400 prove
    * nothing: the server also answers 400 when it fails after the score is stored. Nor does a 404 to
    * a conditional save: the network can repeat it, and a newer server may have stored the first copy.
+   * Nor a 429 with no reason: something in front of the server may have answered after it stored the run.
    */
   refused(conditional: boolean): boolean {
+    if (this.status === 429 && this.bare) return false;
     return [401, 403, 405, 409, 413, 422, 429].includes(this.status) || (this.status === 404 && !conditional);
   }
+
+  /** The day's ranked attempts are all filed: the server's code, or the exact sentence a server sent before that code. */
+  get dailyCap(): boolean {
+    return this.status === 429 && (this.code === "DAILY_LIMIT" || this.message === DAILY_CAP_REASON);
+  }
+
+  /** The server's minute limit turned a score away before reading it: the same request may go again shortly. */
+  get busy(): boolean {
+    return this.status === 429 && !this.dailyCap && !this.bare;
+  }
+}
+
+/** The server's words for a Daily past the day's ranked attempts. Servers before DAILY_LIMIT send only these. */
+export const DAILY_CAP_REASON = "daily attempt limit reached, next patrol at midnight Pacific";
+
+/**
+ * A day summary a score reply carries (`daily`), or nothing if any part of it is unreadable. `used` counts the
+ * callsign's ledger too: never a count of stored scores, so never `filedBefore`.
+ */
+function readDaily(raw: unknown): DailyTodayInfo | undefined {
+  if (!raw || typeof raw !== "object") return undefined;
+  const { date, used, best } = raw as Record<string, unknown>;
+  if (typeof date !== "string" || !/^\d{4}-\d{2}-\d{2}$/.test(date)) return undefined;
+  if (!Number.isSafeInteger(used) || (used as number) < 0) return undefined;
+  if (typeof best !== "number" || !Number.isFinite(best) || best < 0) return undefined;
+  return { date, used: used as number, best };
 }
 
 /**
@@ -227,6 +267,20 @@ const TOKEN_KEY = "orion.session";
  * this device instead of being open honor-system handles.
  */
 const GUEST_SECRET_KEY = "orion.guestSecret";
+
+/**
+ * Take `value` off the device if it is still the one stored. What cannot be read or removed stays:
+ * false then, as it may still be there.
+ */
+function dropStored(name: string, value: string | null): boolean {
+  if (!value) return true;
+  try {
+    if (localStorage.getItem(name) === value) localStorage.removeItem(name);
+    return true;
+  } catch {
+    return false; // storage unavailable: never erased unchecked
+  }
+}
 
 /** One sign-in on this page, in memory only. Compare by identity. A callsign can change hands. */
 export interface SignIn {
@@ -314,10 +368,58 @@ export class Api {
     return this.entering === this.choice;
   }
 
-  /** Another tab has signed in or out since: the device's session, and the day record all tabs share, are no longer this page's. */
+  /**
+   * Another tab has signed in or out since: the device's session, and the day record all tabs share, are no longer
+   * this page's. The token of an account deleted here, left stored because storage failed, is nobody's sign-in.
+   */
   get sessionReplaced(): boolean {
-    return localStorage.getItem(TOKEN_KEY) !== this.token;
+    const stored = localStorage.getItem(TOKEN_KEY);
+    return stored !== this.token && !(!this.token && !!stored && stored === this.deadToken);
   }
+
+  /**
+   * The token of the account deleted here, when storage failed to give it up. Until the next
+   * sign-in on this page, finding it stored means nobody is signed in. Never stored.
+   */
+  private deadToken: string | null = null;
+
+  /** The sign-in whose GET /api/me was applied last, and those reads still out. Never stored. */
+  private profiled: SignIn | null = null;
+  private readonly profileReads = new Set<{ signIn: SignIn }>();
+
+  /** The tier and crew fields are this sign-in's own. Until then they can be an earlier pilot's. */
+  get profileReady(): boolean {
+    return this.profiled === this.signIn;
+  }
+
+  /** A GET /api/me for the sign-in held now is still out. */
+  get profileLoading(): boolean {
+    for (const read of this.profileReads) if (read.signIn === this.signIn) return true;
+    return false;
+  }
+
+  /** GET /api/me, counted as out until it settles, whoever is signed in by then. */
+  private async readProfile<T>(): Promise<T> {
+    const read = { signIn: this.signIn };
+    this.profileReads.add(read);
+    try {
+      return await this.request<T>("GET", "/api/me");
+    } finally {
+      this.profileReads.delete(read);
+    }
+  }
+
+  /** Apply a GET /api/me the caller checked is for this sign-in. A reply cut short names no pilot and proves nothing. */
+  private applyProfile(me: Parameters<Api["applyMeFields"]>[0] & { user?: UserInfo }): void {
+    this.applyMeFields(me);
+    if (me.user) this.profiled = this.signIn;
+  }
+
+  /**
+   * Deletions still out, with the sign-in, token and guest key each one ends. A startup repair of that
+   * same guest moves its new sign-in and key onto it. Gone with the reply, never stored.
+   */
+  private readonly deletions = new Set<{ signIn: SignIn; token: string | null; key: string | null }>();
 
   /** Gold Patrol IAP or admin/CREW: Daily launch stays open after the free cap. */
   get goldPatrolUnlimited(): boolean {
@@ -364,6 +466,7 @@ export class Api {
         typeof data.code === "string" ? data.code : undefined,
         typeof data.filed === "number" ? data.filed : undefined,
         data.unfiled === true,
+        readDaily(data.daily),
       );
     }
     return data as T;
@@ -381,6 +484,7 @@ export class Api {
   }
 
   private setSession(token: string, user: UserInfo, choice?: object): void {
+    this.deadToken = null;
     this.signIn = { ...this.nextSignIn(), choice };
     this.token = token;
     this.user = user;
@@ -561,7 +665,7 @@ export class Api {
     if (this.token) {
       const signIn = this.signIn;
       try {
-        const me = await this.request<{
+        const me = await this.readProfile<{
           user: UserInfo;
           pendingFriends?: number;
           hasPassword?: boolean;
@@ -573,14 +677,14 @@ export class Api {
           premiumSource?: string | null;
           stripeCustomer?: boolean;
           stripeBilling?: boolean;
-        }>("GET", "/api/me");
-        if (signIn !== this.signIn) return;
+        }>();
+        if (signIn !== this.signIn) return; // someone signed in meanwhile: not their profile
         this.user = me.user;
         this.pendingFriends = me.pendingFriends ?? 0;
         this.hasPassword = me.hasPassword ?? true;
         this.isGuest = me.guest === true;
         this.joinedAt = me.joinedAt ?? null;
-        this.applyMeFields(me);
+        this.applyProfile(me);
         // only while the device's session is still this page's: another tab's sign-in, renewal or sign-out stands
         if (me.guest && !localStorage.getItem(GUEST_SECRET_KEY) && !this.sessionReplaced) {
           try {
@@ -643,46 +747,73 @@ export class Api {
    * the only way back into that account: it is kept unless the device holds another one.
    * Another tab changing the device's session or secret meanwhile is a newer choice too.
    */
-  async guestSignup(callsign: string, country: string, mode: "save" | "reopen" | "repair" = "save"): Promise<boolean> {
+  /** `wanted`: false once the pilot left what asked for it (Base): the reply then signs nobody in, as a newer choice's. */
+  async guestSignup(
+    callsign: string,
+    country: string,
+    mode: "save" | "reopen" | "repair" = "save",
+    wanted: () => boolean = () => true,
+  ): Promise<boolean> {
     const repair = mode === "repair";
     const choice = repair ? undefined : (this.choice = {});
     const viewer = this.signIn;
-    // what the device held when the repair left, for the reply to compare
-    const sent = repair ? { session: localStorage.getItem(TOKEN_KEY), key: localStorage.getItem(GUEST_SECRET_KEY) } : null;
-    const r = await this.request<{
-      token: string;
-      user: UserInfo;
+    // what the device held when the request left, for the reply to compare
+    const sent = { session: localStorage.getItem(TOKEN_KEY), key: localStorage.getItem(GUEST_SECRET_KEY) };
+    const reply = await this.request<{
+      token?: unknown;
+      user?: { callsign?: unknown; country?: unknown } | null;
       existing?: boolean;
-      guestSecret?: string;
+      guestSecret?: unknown;
     }>("POST", "/api/auth/guest", repair ? { reopenCallsign: callsign, country } : {
       ...(mode === "reopen" ? { reopenCallsign: callsign } : { callsign }),
       country,
-      guestSecret: localStorage.getItem(GUEST_SECRET_KEY) ?? undefined,
-    });
+      guestSecret: sent.key ?? undefined,
+    }, false, true);
+    // Nothing is stored until the reply is checked: one cut short is a lost reply.
+    const r = reply ?? {};
+    const existing = r.existing === true;
+    const key = typeof r.guestSecret === "string" && r.guestSecret ? r.guestSecret : null;
+    const name = r.user?.callsign;
+    // a reply that names no session or pilot signs nobody in (a cut body is already a lost reply), and neither
+    // does a new guest's without its first key: a returning guest keeps the key it has, a new one is
+    // unrecoverable without it
+    if (typeof r.token !== "string" || !r.token || typeof name !== "string" || !name.trim() || (mode === "save" && !existing && !key)) {
+      throw new ApiError("the reply was cut off", 0);
+    }
+    // The server gives an existing guest a first key only with a session of their own: this reply is for the
+    // account that asked, so a deletion of it still out ends what the reply brings here too.
+    const ending = repair && existing && key ? [...this.deletions].filter((d) => d.signIn === viewer) : [];
+    for (const d of ending) d.key = key;
     // a reopen replaces a session that was refused: the app ending that one meanwhile changes no pilot
     const ended = mode === "reopen" && choice === this.choice && !this.token;
-    const moved = !!sent && (localStorage.getItem(TOKEN_KEY) !== sent.session || localStorage.getItem(GUEST_SECRET_KEY) !== sent.key);
-    if ((viewer !== this.signIn && !ended) || moved) {
-      if (sent && r.existing && r.guestSecret && !viewer.deleted && !sent.key && !localStorage.getItem(GUEST_SECRET_KEY)) {
-        localStorage.setItem(GUEST_SECRET_KEY, r.guestSecret);
+    // another tab changing the device's session or key meanwhile is a newer choice too
+    const moved = localStorage.getItem(TOKEN_KEY) !== sent.session || localStorage.getItem(GUEST_SECRET_KEY) !== sent.key;
+    if (!ended && (viewer !== this.signIn || moved || !wanted())) {
+      // The server hands a key out once, to a new guest or to an older one that had none: keep it, never over
+      // another key and never an older guest's whose own account was deleted here. A repair only ever reopens
+      // an existing guest, so a new account's key is not its own.
+      const own = repair ? existing : true;
+      if (key && own && !sent.key && !localStorage.getItem(GUEST_SECRET_KEY) && !(existing && viewer.deleted)) {
+        localStorage.setItem(GUEST_SECRET_KEY, key);
       }
       throw new ApiError("pilot changed while saving", 409, "PILOT_CHANGED");
     }
     // a repair or reopen never makes a guest: a reply for a new account is not this pilot's, so it is refused
-    if (mode !== "save" && !r.existing) {
+    if (mode !== "save" && !existing) {
       throw new ApiError("could not reopen this guest pilot", 409);
     }
-    this.setSession(r.token, r.user, choice);
+    this.setSession(r.token, { callsign: name, country: typeof r.user?.country === "string" ? r.user.country : "" }, choice);
     if (mode === "repair") this.signIn.renews = viewer;
     const guestSession = this.signIn;
-    if (r.guestSecret) localStorage.setItem(GUEST_SECRET_KEY, r.guestSecret);
+    for (const d of ending) Object.assign(d, { signIn: guestSession, token: r.token });
+    if (key) localStorage.setItem(GUEST_SECRET_KEY, key);
     this.hasPassword = false;
     this.isGuest = true;
     await this.profileFor(choice);
     if (guestSession !== this.signIn || (choice && choice !== this.choice)) {
       throw new ApiError("pilot changed while saving", 409, "PILOT_CHANGED");
     }
-    return !!r.existing;
+    return existing;
   }
 
   async googleSignIn(idToken: string, country: string): Promise<boolean> {
@@ -720,26 +851,50 @@ export class Api {
     this.dailyToday = null;
     this.setMeOrders(null);
     if (stored) localStorage.removeItem(TOKEN_KEY);
+    // Last: the page updates on it, and must find nobody signed in. The next screen is the caller's.
+    try {
+      setCreatorPreview(null, "sign-out");
+    } catch {
+      // a failed update never breaks a sign-out
+    }
   }
 
   /**
    * In-app account deletion (App Store 5.1.1(v)). Wipes the server row
-   * (scores, badges, friends cascade), then the local session and guest secret.
-   * A pilot who signed in while the server worked keeps theirs.
+   * (scores, badges, friends cascade) and, once it answers, the session that
+   * asked: here only if no newer choice was made, on the device only if still
+   * its token. A guest's key goes too, if this page owned the device when it
+   * asked and the same key is still stored. Any other key stays: it can be an
+   * earlier guest's only way back. If that guest's first key arrived while this
+   * was out, the sign-in and key that came with it are the ones that go (see
+   * guestSignup). A pilot who signed in while the server worked keeps theirs.
+   * True if this ended the page's session.
    */
-  async deleteAccount(): Promise<void> {
+  async deleteAccount(): Promise<boolean> {
     const choice = (this.choice = {});
-    const signIn = this.signIn;
-    const secret = this.isGuest ? localStorage.getItem(GUEST_SECRET_KEY) : null;
-    await this.request("DELETE", "/api/me");
-    signIn.deleted = true;
-    const replaced = this.sessionReplaced; // by another tab
-    // with no newer choice the session is still this account's, also if the startup repair renewed it
-    const own = choice === this.choice || signIn === this.signIn;
-    if (own) this.clearLocalSession(!replaced);
-    if ((own && !replaced) || (secret && localStorage.getItem(GUEST_SECRET_KEY) === secret)) {
-      localStorage.removeItem(GUEST_SECRET_KEY);
+    const deletion = {
+      signIn: this.signIn,
+      token: this.token,
+      key: this.isGuest && !this.sessionReplaced ? localStorage.getItem(GUEST_SECRET_KEY) : null,
+    };
+    this.deletions.add(deletion);
+    try {
+      await this.request("DELETE", "/api/me");
+    } finally {
+      this.deletions.delete(deletion);
     }
+    const { signIn, token, key } = deletion;
+    signIn.deleted = true;
+    // with no newer choice the session is still this account's, also if the startup repair renewed it
+    const ended = choice === this.choice || sameSignIn(this.signIn, signIn);
+    // each on its own: storage that fails on one keeps neither the other nor the page signed in
+    const dropped = dropStored(TOKEN_KEY, token);
+    dropStored(GUEST_SECRET_KEY, key);
+    if (ended) {
+      if (!dropped) this.deadToken = token; // the guest left here still flies on this device's day
+      this.clearLocalSession(false);
+    }
+    return ended;
   }
 
   /** Re-fetch GET /api/me (after Stripe checkout return, etc.). */
@@ -747,7 +902,7 @@ export class Api {
     if (!this.token) return;
     const signIn = this.signIn;
     try {
-      const me = await this.request<{
+      const me = await this.readProfile<{
         user: UserInfo;
         pendingFriends?: number;
         hasPassword?: boolean;
@@ -759,14 +914,14 @@ export class Api {
         premiumSource?: string | null;
         stripeCustomer?: boolean;
         stripeBilling?: boolean;
-      }>("GET", "/api/me");
+      }>();
       if (signIn !== this.signIn) return;
       this.user = me.user;
       this.pendingFriends = me.pendingFriends ?? 0;
       this.hasPassword = me.hasPassword ?? true;
       this.isGuest = me.guest === true;
       this.joinedAt = me.joinedAt ?? null;
-      this.applyMeFields(me);
+      this.applyProfile(me);
     } catch (e) {
       // a confirmed account keeps its session; one never confirmed is dropped, as at startup
       if (!this.user) this.dropRefused(signIn, e);
@@ -778,6 +933,7 @@ export class Api {
    * `orion-native-session`. Re-read it and refresh the account; no token means signed out.
    */
   async adoptStoredSession(): Promise<void> {
+    this.deadToken = null;
     const stored = localStorage.getItem(TOKEN_KEY);
     if (!stored) {
       // Settings closed by a guest ends nothing, and a refused session had ended already
@@ -809,7 +965,8 @@ export class Api {
     }
     const signIn = this.signIn;
     try {
-      const me = await this.request<{
+      const me = await this.readProfile<{
+        user?: UserInfo;
         joinedAt?: number;
         clipInbox?: boolean;
         tier?: "free" | "premium" | "admin";
@@ -817,8 +974,8 @@ export class Api {
         premiumSource?: string | null;
         stripeCustomer?: boolean;
         stripeBilling?: boolean;
-      }>("GET", "/api/me");
-      if (signIn === this.signIn) this.applyMeFields(me);
+      }>();
+      if (signIn === this.signIn) this.applyProfile(me);
     } catch {
       if (signIn === this.signIn) this.clipInbox = false;
     }
@@ -960,6 +1117,8 @@ export class Api {
     runToken?: string;
     /** scores.safeRetry: random id of this flight, only when it has no run token. */
     retryKey?: string;
+    /** 0-based index of this run, frozen at its result (a later flight moves the live count). */
+    runIndex?: number;
   }, filedBefore?: number): Promise<SubmitResult> {
     const viewer = this.signIn;
     return this.request<SubmitResult>("POST", filedBefore === undefined ? "/api/scores" : "/api/scores/conditional", {
@@ -968,8 +1127,12 @@ export class Api {
       fairnessAware: true,
       deviceId: loadDeviceId(),
       // 0-based index of the run just finished. onGameOver bumps the count first.
-      runIndex: Math.max(0, loadRunCount() - 1),
+      runIndex: run.runIndex ?? Math.max(0, loadRunCount() - 1),
     }, false, true).then((r) => {
+      // a day summary is used whole or not at all
+      const daily = readDaily(r.daily);
+      if (daily) r.daily = daily;
+      else delete r.daily;
       if (viewer === this.signIn) {
         this.applyOrdersResult(r.orders, run.dailyDate);
         this.noteFiled(run.dailyDate, r.filed);
@@ -1028,8 +1191,8 @@ export class Api {
 
   /** One pilot's own completed-run record for a bounded date range (the
    * patrol history calendar, a month at a time). Signed-in only. */
-  dailyHistory(from: string, to: string): Promise<{ entries: DailyHistoryEntry[] }> {
-    return this.request("GET", `/api/me/daily-history?from=${from}&to=${to}`);
+  dailyHistory(from: string, to: string, optional = false): Promise<{ entries: DailyHistoryEntry[] }> {
+    return this.request("GET", `/api/me/daily-history?from=${from}&to=${to}`, undefined, optional);
   }
 
   /** Today's Daily Patrol board (shared-seed runs, resets at midnight PT). */

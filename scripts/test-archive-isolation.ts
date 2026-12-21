@@ -51,9 +51,11 @@ const LIFTED = [
   "todaysMutators", "dailySeed", "startRun", "noteQuit", "quitToMenu", "onGameOver", "showGameOverUi", "currentPilot", "launchPilot", "flightPilot", "ownsDay", "pilotStillOn", "renderRankResult", "submitRun", "shareCurrent",
   "datedBoard", "rivalsOn", "readCombinedDaily", "comparesWithToday", "refreshResultBoard",
   "knownPilot", "pilotOwner", "fitsPilot", "holdsDay", "pilotDay", "rankedAttemptsLeft", "flightDay", "keepPageDay", "earlyFlights", "catchUpDays",
-  "budgetUnchecked", "holdLaunch", "launchWithFlags", "checkBudget", "clearedToLaunch", "refreshLobby", "dropCappedRun",
+  "budgetUnchecked", "holdLaunch", "launchWithFlags", "checkBudget", "clearedToLaunch", "refreshLobby", "dropCappedRun", "moveGuestLaunches",
   "doLaunch", "doLaunchAfterBriefing", "scoreGoesFirst",
   "pause", "resume", "restartOffer", "restartPaused", "backToPause", "skipFirstFlight",
+  // the merged archive, briefing and preview steps behind them (real code, over the state in boot())
+  "setWebArchive", "webArchiveAllowed", "briefingOutdated", "previewChoiceOver", "settleBriefed", "briefingHoldsBudget", "mutatorIds",
 ];
 /** What main.ts gives the Pause screen, its pause key, and what a resize does to the world. */
 const PAUSE_CALLBACKS = ["onResume", "onRestartPaused", "restartOffer", "onQuitToMenu"].map((name) => {
@@ -107,7 +109,7 @@ function boot(over: Env = {}): { env: Env; pending: Pending[]; ui: Record<string
     // run mode: the website's daily-only page
     DAILY_ONLY: true, IS_NATIVE_PLAY: false, NATIVE_ARCHIVE: false, NATIVE_PATROL_DATE: null,
     PREVIEW_ACTIVE: false, PREVIEW_REHEARSAL_DATE: null, PREVIEW_FLAGS: undefined, webArchiveDate: null,
-    MINT_HOLD_MAX_MS: 0,
+    MINT_HOLD_MAX_MS: 0, MIN_FILED_SECONDS: 3, guestClaim: null,
     // state main.ts keeps at module level
     state: "menu", world: newWorld(), fx: null, tutorial: null, gameOverUiShown: false, accumulator: 0,
     pendingDaily: false, pendingTraining: false, pendingFirstFlight: false, pendingUnranked: false,
@@ -117,6 +119,9 @@ function boot(over: Env = {}): { env: Env; pending: Pending[]; ui: Record<string
     recordBeaten: false, reviewCandidate: null, lastRunShare: null, finishedRun: null, latestDailyResult: null,
     // the launch, up to the flight: no switch rows to wait for and no briefing unless a case asks
     briefingOpen: false, briefing: { shouldShow: () => false }, buildBriefingContext: noop, refreshPreviewActive: noop, previewOn: () => env.PREVIEW_ACTIVE, flagsNeedWait: () => false,
+    // merged state: the briefing shown, the preview chosen and flown, the past patrol's pilot, the menu in front
+    briefed: null, pendingPreview: false, runIsPreview: false, menuFront: false,
+    archiveGold: () => env.gold, // the proven Gold profile is `gold` here, as isGoldPatrol
     warpSeconds: 0, WARP_SECONDS: 2.1, RETRY_WARP_SECONDS: 0.5, leaves: 0, postNativeLeave: () => void env.leaves++,
     activeRunToken: null, activeRunTokenSeq: 0, activeFlight: {}, pageDay: null, launchCheck: null, pageFlights: [], safeRetryOn: () => false, activeRecording: null, sessionRecording: null, lastClipBlob: null,
     lastClipReady: null, lastClipCapped: false, lastClipSidecar: null, lastClipBasename: null, clipPowerLog: [],
@@ -171,6 +176,8 @@ function boot(over: Env = {}): { env: Env; pending: Pending[]; ui: Record<string
   const body = js.replaceAll("import.meta.env.DEV", "false");
   const warpFrame = `function warpFrame(dt) { if (${warpEnd![1]}) ${warpEnd![2]} }`;
   const call = new Function("scope", `with (scope) { ${body}\n${warpFrame}\nreturn { ${LIFTED.join(", ")}, warpFrame, pauseKey: ${pauseKey}, handleResize: ${resize}, pauseScreen: () => ({ ${PAUSE_CALLBACKS} }) }; }`)(scope);
+  // what a briefing shows: the patrol as it is at the press (the merged launch compares it at takeoff)
+  if (!over.buildBriefingContext) env.buildBriefingContext = () => ({ preview: env.PREVIEW_ACTIVE, patrolDate: call.currentPatrolDateStr(), mutators: call.todaysMutators() });
   return { env, pending, ui: calls, call };
 }
 type Tab = ReturnType<typeof boot>;
@@ -833,16 +840,20 @@ function refuse(t: Tab): void {
   Object.assign(t.env.api, { signIn: { refused: true }, holdsSession: false, accountPending: false });
 }
 type Wait = "briefing" | "warp" | "retry warp";
+/** Patrol dates main.ts marked as briefed, in order. */
+const briefedSeen: string[] = [];
 /** Press, stop in the briefing or the warp, let `change` happen, then let the launch finish. */
 async function pressed(when: Wait, t: Tab, change: () => void, go = true): Promise<void> {
   let answer: (go: boolean) => void = noop;
-  t.env.briefing = { shouldShow: () => when === "briefing", maybeShowBriefing: () => new Promise<boolean>((r) => (answer = r)) };
+  // recordSeen: main.ts marks the briefed day itself once its launch is over (merged briefing.ts writes nothing)
+  const recordSeen = (c: { patrolDate: string }) => void briefedSeen.push(c.patrolDate);
+  t.env.briefing = { shouldShow: () => when === "briefing", maybeShowBriefing: () => new Promise<boolean>((r) => (answer = r)), recordSeen };
   t.call.doLaunch(when === "retry warp");
   if (t.env.started.length || (when === "briefing" ? !t.env.briefingOpen : t.env.state !== "launching")) throw new Error("not waiting");
   change();
   answer(go);
   await flush();
-  t.env.briefing = { shouldShow: () => false };
+  t.env.briefing = { shouldShow: () => false, recordSeen };
   for (let i = 0; i < 4; i++) t.call.warpFrame(1.1);
   await flush();
 }
@@ -912,22 +923,43 @@ for (const when of ["briefing", "warp", "retry warp"] as const) {
     const classic = ready("First", 1, { DAILY_ONLY: false, pendingDaily: false });
     await pressed(when, classic, () => as(classic, "Second"));
     check(`${when}: a classic flight is not handed to another pilot either`, flights(classic) === 0 && atRest(classic), classic.env.state);
-    // an archive day can launch before the account is known
-    for (const [next, want] of [[null, 1], ["Second", 0]] as const) {
+    // an archive day can launch before the account is known, but not once the server has refused that session
+    for (const [next, want, refused] of [["loading", 1, false], [null, 0, true], ["Second", 0, true]] as const) {
       const t = ready(null, 1, { webArchiveDate: PAST });
       unnamed(t);
       await pressed(when, t, () => {
+        if (!refused) return;
         refuse(t);
         if (next) as(t, next);
       });
-      check(`${when}: a session refused meanwhile ${next ? "does not pass its launch to the next pilot" : "flies on as a guest"}`, flights(t) === want, [flights(t), t.env.state]);
+      const what = !refused ? "still loading flies its archive day" : next ? "does not pass its launch to the next pilot" : "flies no archive day as a guest";
+      check(`${when}: a session ${refused ? "refused meanwhile " : ""}${what}`, flights(t) === want, [flights(t), t.env.state]);
+      if (refused && !next) {
+        check(`${when}: the refused archive launch spends, mints and hands over nothing`,
+          atRest(t) && t.env.mints.length === 0 && t.env.pageFlights.length === 0 && today().used === 1, [t.env.state, t.env.mints, today()]);
+      }
     }
   });
 
   await scenario(`${when}: midnight`, async () => {
     const daily = ready("First", 2);
+    const closed = today();
+    briefedSeen.length = 0;
     await pressed(when, daily, () => (clock += 86_400_000));
-    check(`${when}: a Daily pressed before midnight flies the new patrol`, flights(daily) === 1 && daily.env.runPatrolDate === "2026-12-19" && today().used === 1, [daily.env.runPatrolDate, today()]);
+    if (when === "briefing") {
+      // The briefing up showed the patrol that has just closed: its launch stops, with no attempt, token or
+      // briefed mark for the new patrol. The next press briefs the patrol now live, and flies it.
+      check(`${when}: a Daily briefed before midnight does not fly the new patrol`,
+        flights(daily) === 0 && atRest(daily) && daily.env.mints.length === 0 && same(today(), closed) &&
+          save.loadDailyAttempts().used === 0 && !briefedSeen.length,
+        [flights(daily), daily.env.state, daily.env.mints, today(), briefedSeen]);
+      await pressed(when, daily, noop);
+      check(`${when}: the next press briefs and flies the new patrol`,
+        flights(daily) === 1 && daily.env.runPatrolDate === "2026-12-19" && today().used === 1 && same(briefedSeen, ["2026-12-19"]),
+        [daily.env.runPatrolDate, today(), briefedSeen]);
+    } else {
+      check(`${when}: a Daily pressed before midnight flies the new patrol`, flights(daily) === 1 && daily.env.runPatrolDate === "2026-12-19" && today().used === 1, [daily.env.runPatrolDate, today()]);
+    }
     const practice = ready("First", 3, { fair: true, pendingUnranked: true });
     await pressed(when, practice, () => (clock += 86_400_000));
     check(`${when}: practice pressed before midnight goes back to the lobby`, flights(practice) === 0 && atRest(practice) && save.loadDailyAttempts().used === 0, practice.env.state);

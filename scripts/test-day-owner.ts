@@ -44,7 +44,8 @@ g.fetch = (url: string, init: any) =>
     const user = (a: Account): object => ({ callsign: a.callsign, country: "CA" });
     if (url === "/api/auth/login" || url === "/api/auth/guest") {
       const [next, a] = Object.entries(accounts).find(([, v]) => v.callsign === body.callsign)!;
-      ok({ token: `token-${next}`, user: user(a) });
+      // a new guest's reply carries its first key, as the server's does
+      ok({ token: `token-${next}`, user: user(a), ...(url === "/api/auth/guest" ? { guestSecret: `key-${next}` } : {}) });
     } else if (url === "/api/me") {
       const a = { ...accounts[id] };
       const answer = (): void =>

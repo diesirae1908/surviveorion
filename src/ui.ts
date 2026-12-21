@@ -48,6 +48,7 @@ import {
   PATROL_COMPLETE_BODY_GOLD_FAIR,
   PATROL_COMPLETE_TITLE,
   formatKeyList,
+  hasRunDetails,
   loadDailyHistory,
   loadRunCount,
   effectiveEffects,
@@ -108,8 +109,8 @@ export type RestartOffer = "attempt" | "free" | null;
 
 export interface UiCallbacks {
   onPlay: (gameMode: GameMode) => void;
-  /** Launch today's Daily Patrol (shared-seed run, daily board — always Classic). */
-  onDaily: () => void;
+  /** Launch today's Daily Patrol (shared-seed run, daily board — always Classic). `preview`: the button said so. */
+  onDaily: (preview?: boolean) => void;
   /** Launch an unranked practice replay of today's Daily Patrol (strictly after ranked cap). */
   onLaunchUnranked?: () => void;
   onResume: () => void;
@@ -171,6 +172,8 @@ export interface UiCallbacks {
   onNativeSettings?: () => void;
   /** Lobby v3 tab bar: open the pilot dossier. Falls back to onProfile. */
   onPilotTab?: () => void;
+  /** Lobby v3 tab bar: paint the lobby with its reads. Falls back to the last lobby painted. */
+  onPatrolTab?: () => void;
   /** Lobby v3 tab bar: open the full board. Falls back to the current full board. */
   onBoardTab?: () => void;
   /** Result screen: share the story-format (1080x1920) card. */
@@ -281,8 +284,21 @@ interface GameOverNext {
   button?: HTMLButtonElement;
   /** Where a ranked button says what is left. Unset for practice. */
   count?: HTMLElement;
-  /** "Space to fly again", when shown. */
+  /** "Space to fly again", when the result offers it. On screen only while Space does that (syncSpaceHint). */
   hint?: HTMLElement;
+  /** What the hint follows, to put it back after a score stops holding the key. */
+  hintAfter?: HTMLElement;
+}
+
+/**
+ * Whether the result's rank slot keeps Space and Enter from flying again: a score that still waits for its
+ * Retry, a sign-in or a pilot's Save, or one that is out (Scoring…, Saving…). Only its own buttons leave that
+ * score behind. A guest's name form holds nothing: the page's keys fly over it, as the hint says.
+ */
+export function rankSlotHolds(slot: Element | null): boolean {
+  if (!slot || slot.querySelector(".guest-save-row")) return false;
+  const waiting = Array.from(slot.querySelectorAll("button")).some((b) => /^(retry|sign back in|save score)\b/i.test(b.textContent?.trim() ?? ""));
+  return waiting || /…$/.test(slot.textContent?.trim() ?? "");
 }
 
 const canFlyRankedAgain = (stats: GameOverStats): boolean =>
@@ -377,6 +393,18 @@ export function deriveGameOverRank(
     me: { callsign: sanitizeCallsignForDisplay(opts.callsign), score: opts.runScore, country: opts.country },
     boardCaption: archive ? `${formatPatrolShort(archive)} board` : null,
   };
+}
+
+/** Live handle on a result's name form. The same elements stay up through both requests. */
+export interface GuestSaveForm {
+  /** Still on screen (a repaint or another screen drops it). */
+  readonly live: boolean;
+  /** Freeze the name while a claim is out; `name` shows a claim made on another result. */
+  hold(name?: string): void;
+  /** Give editing and sign-in back, with the reason under the field. */
+  release(error?: string): void;
+  /** "Would be #N of M today", once the board is known. Touches nothing else. */
+  setProvisional(text: string): void;
 }
 
 /** Everything the daily-only lobby needs to paint itself. */
@@ -569,6 +597,8 @@ export class Ui {
   private dailyBoardPinned: DailyBoardRow | null = null;
   private dailyBoardSearchQuery = "";
   private lobbyInfo: DailyLobbyInfo | null = null;
+  /** What the arcade menu last painted its account from. */
+  private menuAccount: MenuCommunity | null = null;
   /** ui.challenge banner for the next lobby render (null: the lobby is unchanged). */
   private challengeBanner: BannerModel | null = null;
 
@@ -617,6 +647,7 @@ export class Ui {
         input?.focus();
       });
       ask.id = "challenge-back-btn";
+      ask.dataset.asks = "name"; // it follows the name form: held with it, gone without it
       return ask;
     }
     const btn = this.button(m.buttonLabel, false, () => {
@@ -638,19 +669,42 @@ export class Ui {
     }
   }
 
-  /** Disable the send-back button (label kept) while the link mints. No-op if absent. */
-  holdChallengeBack(): void {
-    const old = document.getElementById("challenge-back-btn") as HTMLButtonElement | null;
-    if (old) old.disabled = true;
+  /** The challenge button that only points at the name form, while there is none (a pilot is asked instead). */
+  hideChallengeNameAsk(): void {
+    if (document.querySelector("#challenge-back-btn[data-asks='name']")) this.replaceChallengeBack(null);
   }
 
-  /** Swap in the real send-back button once the mint settled (also after a guest names itself). No-op if absent. */
+  /** Disable the challenge button (label kept) while a save is out or the link mints. No-op if absent. */
+  holdChallengeBack(): void {
+    const old = document.getElementById("challenge-back-btn") as HTMLButtonElement | null;
+    if (!old) return;
+    if (document.activeElement === old) this.focusRankSlot();
+    old.disabled = true;
+  }
+
+  /** Undo holdChallengeBack once what it waited for has come. */
+  releaseChallengeBack(): void {
+    const old = document.getElementById("challenge-back-btn") as HTMLButtonElement | null;
+    if (old) old.disabled = false;
+  }
+
+  /**
+   * Swap the challenge button for the one that works now. Null leaves a hidden marker in its
+   * place, so a name form that comes back can offer it again. No-op if the result never had one.
+   */
   replaceChallengeBack(m: ChallengeResultModel | null): void {
     const old = document.getElementById("challenge-back-btn");
     if (!old) return;
-    const next = this.challengeBackButton(m);
-    if (next) old.replaceWith(next);
-    else old.remove();
+    let next = this.challengeBackButton(m);
+    if (!next) {
+      next = this.el("span", "", "");
+      next.id = "challenge-back-btn";
+      // an empty place for a later button: hidden both ways, so nothing reads it as one
+      next.hidden = true;
+      next.style.display = "none";
+    }
+    if (document.activeElement === old) this.focusRankSlot();
+    old.replaceWith(next);
   }
 
   private lobbyWeekServer = new Map<string, ServerDayEntry>();
@@ -952,9 +1006,14 @@ export class Ui {
     this.root.appendChild(screen);
   }
 
+  /** The web Gold Patrol paywall on the page, if any. Every opening is a new element. */
+  get paywallScreen(): Element | null {
+    return this.root.querySelector(".gold-patrol-paywall");
+  }
+
   /** Update web Gold Patrol paywall plan loading state and inline error banner (replaces window.alert). */
   setPaywallState(opts: { loadingPlan?: "monthly" | "yearly" | null; error?: string | null }): void {
-    const screen = this.root.querySelector(".gold-patrol-paywall");
+    const screen = this.paywallScreen;
     if (!screen) return;
     if (opts.loadingPlan !== undefined) {
       const btns = screen.querySelectorAll<HTMLButtonElement>("button.paywall-plan");
@@ -988,7 +1047,7 @@ export class Ui {
    * jumping straight to PILOT LOGIN (see main.ts onFriends).
    */
   showGuestWingmates(onSignIn: () => void, onBack: () => void): void {
-    this.clear();
+    this.newPage();
     this.pauseBtn.style.display = "none";
     const screen = this.el("div", "screen", "");
     this.makeSubmenu(screen, onBack);
@@ -1633,7 +1692,25 @@ export class Ui {
     return badge;
   }
 
+  private menuBadge(community: MenuCommunity): HTMLElement {
+    const badge = document.createElement("button");
+    badge.className = "pilot-badge";
+    badge.innerHTML = community.callsign
+      ? `<span class="wing">✦</span> <b>${community.callsign.replace(/[&<>]/g, "")}</b> <span class="sub">pilot profile</span>`
+      : `<span class="wing">✦</span> Pilot login <span class="sub">join the leaderboards</span>`;
+    badge.addEventListener("click", () => this.cb.onProfile());
+    return badge;
+  }
+
+  /** The arcade menu's account changed: its pages go back to the new one, and the badge in front follows. */
+  refreshMenu(next: MenuCommunity, paint: boolean): void {
+    if (!this.menuAccount) return;
+    Object.assign(this.menuAccount, next);
+    if (paint && next.callsign !== null) this.swapIfChanged(this.root.querySelector(".pilot-badge"), this.menuBadge(next));
+  }
+
   showMenu(bestScore: number, touchDevice: boolean, community?: MenuCommunity): void {
+    this.menuAccount = community ?? null;
     this.clear();
     this.pauseBtn.style.display = "none";
 
@@ -1698,13 +1775,7 @@ export class Ui {
       row.appendChild(friends);
       screen.appendChild(row);
 
-      const badge = document.createElement("button");
-      badge.className = "pilot-badge";
-      badge.innerHTML = community.callsign
-        ? `<span class="wing">✦</span> <b>${community.callsign.replace(/[&<>]/g, "")}</b> <span class="sub">pilot profile</span>`
-        : `<span class="wing">✦</span> Pilot login <span class="sub">join the leaderboards</span>`;
-      badge.addEventListener("click", () => this.cb.onProfile());
-      screen.appendChild(badge);
+      screen.appendChild(this.menuBadge(community));
     }
 
     screen.appendChild(
@@ -1733,17 +1804,184 @@ export class Ui {
     this.showDailyLobbyCurrent(info);
   }
 
-  /** Lobby v3 (ui.lobby): one hero, a launch slab, a podium board, a flight log and the tab bar. */
-  private showDailyLobbyV3(info: DailyLobbyInfo): void {
-    const params = this.lobbyParams;
+  /**
+   * The day's count or best changed while the lobby, or a screen opened from it, is up. The last
+   * lobby's info is updated where it stands, so every way back paints the new day. If the lobby is
+   * in front, only what changed is repainted: no refetch, popup, scroll or open menu. A lobby left
+   * in the other layout is painted again whole, from the same info and board.
+   */
+  refreshDailyLobby(next: DailyLobbyInfo, paint = true, switched = false): void {
+    const info = this.lobbyInfo;
+    if (!info) return;
+    const was = { ...info };
+    const phase = lobbyPhase(info, loadRunCount());
+    Object.assign(info, next);
+    const screen = this.root.querySelector<HTMLElement>(".daily-lobby");
+    if (!screen || !paint) return;
+    // the layout changed under it, as when a crew preview ends: its parts cannot be mended one by one
+    if (screen.classList.contains("lobby-v3") !== (!!this.lobbyParams && this.lobbyAllowed())) return this.showDailyLobby(info);
+
+    const bestMoved = JSON.stringify(info.best) !== JSON.stringify(was.best);
+    const countMoved = was.attemptsLeft !== info.attemptsLeft;
+    const pilotMoved = switched || was.callsign !== info.callsign;
+    const actionsMoved = (
+      ["tier", "unlimitedDaily", "showWebGoldPatrol", "canFlyUnranked", "creator", "preview", "previewDate", "maxAttempts"] as const
+    ).some((k) => was[k] !== info[k]);
+    const sub = screen.querySelector(".lobby-launch-sub");
+    const block = screen.querySelector(".lobby-result");
+    if (!actionsMoved && lobbyPhase(info, loadRunCount()) === phase && !!block === !!info.best) {
+      // same buttons: leave them be, a press on one may be under way
+      if (block && bestMoved) block.replaceWith(this.resultBlock(info, phase));
+      if (sub && countMoved) sub.innerHTML = this.launchSubHtml(info, phase);
+    } else if (actionsMoved || bestMoved || countMoved || was.online !== info.online) {
+      this.replaceLobbyHero(screen, info);
+    }
+    this.syncLobbyHeader(screen, info);
+    this.syncLobbyOrders(screen);
+    if (bestMoved || pilotMoved) {
+      this.setLobbyWeekServer([...this.lobbyWeekServer.values()]);
+      this.renderLobbyBoard(info);
+      this.refreshLobbyHeroRank(info);
+    }
+  }
+
+  /**
+   * The account behind the lobby changed: its profile loaded, or (`switched`) another sign-in took
+   * over. Then the week and the place of the one before go, and the public rows stay.
+   */
+  refreshLobbyPilot(next: DailyLobbyInfo, switched: boolean, paint: boolean): void {
+    if (switched) {
+      this.lobbyWeekServer = new Map();
+      this.dailyBoardPinned = null;
+      this.dailyBoardFull = this.dailyBoardFull?.map((r) => ({ ...r, isMe: r.callsign === next.callsign })) ?? null;
+    }
+    this.refreshDailyLobby(next, paint, switched);
+    if (switched && paint) this.renderDailyBoardRows();
+  }
+
+  /** A lobby button's role and words: what the same control has in another paint of the lobby. */
+  private lobbyControlKey(b: Element): string {
+    return `${b.className}|${(b.textContent ?? "").trim()}`;
+  }
+
+  /**
+   * Paint the lobby again with `paint` (for another pilot). Focus held on one of its buttons goes to the
+   * same control in the new lobby, the same role with the same words, and only then: a key meant for one
+   * button never presses another. Focus held nowhere in the lobby is left where it was.
+   */
+  repaintLobbyKeepingFocus(paint: () => void): void {
+    const screen = this.root.querySelector<HTMLElement>(".daily-lobby");
+    const held = document.activeElement;
+    const key = screen && held && held !== screen && held.tagName === "BUTTON" && screen.contains(held) ? this.lobbyControlKey(held) : null;
+    paint();
+    if (key === null) return;
+    const fresh = this.root.querySelector<HTMLElement>(".daily-lobby");
+    const same = fresh ? Array.from(fresh.querySelectorAll<HTMLElement>("button")).find((b) => this.lobbyControlKey(b) === key) : undefined;
+    if (same) same.focus({ preventScroll: true });
+    else if (fresh) this.parkFocus(fresh);
+  }
+
+  /** Put `fresh` where `old` is. Focus held there stays at that spot. */
+  private swapInPlace(old: HTMLElement, fresh: HTMLElement): void {
+    const focused = old.contains(document.activeElement);
+    old.replaceWith(fresh);
+    if (focused) this.parkFocus(fresh.tagName === "BUTTON" ? fresh.parentElement! : fresh);
+  }
+
+  /** Never onto a button: the key meant for the old one would press the new one. */
+  private parkFocus(host: HTMLElement): void {
+    host.tabIndex = -1;
+    host.focus({ preventScroll: true });
+  }
+
+  /** The same, only if it reads differently now. */
+  private swapIfChanged(old: HTMLElement | null, fresh: HTMLElement): void {
+    if (old && old.outerHTML !== fresh.outerHTML) this.swapInPlace(old, fresh);
+  }
+
+  /** Header controls that changed are replaced one by one; the others keep their focus and press. */
+  private syncLobbyHeader(screen: HTMLElement, info: DailyLobbyInfo): void {
+    const model = screen.classList.contains("lobby-v3") ? this.lobbyModel(info) : null;
+    const fresh = model ? this.lobbyV3Header(info, model) : this.lobbyHeader(info);
+    screen.classList.toggle("has-rec", !!info.creator);
+    if (model) this.swapIfChanged(screen.querySelector(".v3-id"), fresh.querySelector<HTMLElement>(".v3-id")!);
+    const group = model ? ".v3-header-right" : ".lobby-header-icons";
+    const host = screen.querySelector<HTMLElement>(group);
+    if (!host) return;
+    const focused = host.contains(document.activeElement);
+    let at = host.firstElementChild;
+    for (const want of Array.from(fresh.querySelector(group)!.children)) {
+      let kept = at;
+      while (kept && kept.outerHTML !== want.outerHTML) kept = kept.nextElementSibling;
+      if (!kept) {
+        host.insertBefore(want, at);
+        continue;
+      }
+      while (at !== kept) {
+        const gone: Element = at!;
+        at = gone.nextElementSibling;
+        gone.remove();
+      }
+      at = kept.nextElementSibling;
+    }
+    while (at) {
+      const gone: Element = at;
+      at = gone.nextElementSibling;
+      gone.remove();
+    }
+    if (focused && !host.contains(document.activeElement)) this.parkFocus(host);
+  }
+
+  /** Lobby v3's orders, or null while the switch is off. */
+  private lobbyOrders(): HTMLElement | null {
+    const orders = ordersPanel(ordersTodayView());
+    if (!orders) return null;
+    const slot = this.el("div", "v3-orders", "");
+    slot.appendChild(orders);
+    return slot;
+  }
+
+  private syncLobbyOrders(screen: HTMLElement): void {
+    const side = screen.querySelector(".v3-side");
+    if (!side) return;
+    const old = side.querySelector(".v3-orders");
+    const fresh = this.lobbyOrders();
+    if (old?.outerHTML === fresh?.outerHTML) return;
+    old?.remove();
+    if (fresh) side.appendChild(fresh); // always last there
+  }
+
+  private replaceLobbyHero(screen: HTMLElement, info: DailyLobbyInfo): void {
+    const phase = lobbyPhase(info, loadRunCount());
+    const model = screen.classList.contains("lobby-v3") ? this.lobbyModel(info) : null;
+    const swap = (selector: string, build: () => HTMLElement): void => {
+      const old = screen.querySelector<HTMLElement>(selector);
+      if (old) this.swapInPlace(old, build());
+    };
+    if (model) {
+      this.swapIfChanged(screen.querySelector(".v3-emblem"), this.lobbyV3Emblem(model));
+      swap(".v3-hero", () => this.lobbyV3HeroText(info, model, phase));
+      swap(".v3-launch", () => this.lobbyV3Launch(info, phase));
+    } else {
+      swap(".lobby-hero", () => this.todayHero(info));
+    }
+  }
+
+  private lobbyModel(info: DailyLobbyInfo): LobbyV3Model | null {
     const ladderTier = ladderTierToday();
-    const model = lobbyV3Model(info, params, {
+    return lobbyV3Model(info, this.lobbyParams, {
       width: typeof window !== "undefined" ? window.innerWidth : 0,
       streak: this.lobbyStreak(info),
       phase: lobbyPhase(info, loadRunCount()),
       patrolDate: patrolDateStr(),
       ...(ladderTier !== null ? { ladder: { tier: ladderTier } } : {}),
     });
+  }
+
+  /** Lobby v3 (ui.lobby): one hero, a launch slab, a podium board, a flight log and the tab bar. */
+  private showDailyLobbyV3(info: DailyLobbyInfo): void {
+    const params = this.lobbyParams;
+    const model = this.lobbyModel(info);
     if (!model || !params) return this.showDailyLobbyCurrent(info);
 
     const keepWeek = this.lobbyWeekServer;
@@ -1775,12 +2013,8 @@ export class Ui {
 
     const side = this.el("div", "v3-side", "");
     if (model.sections.includes("board")) side.appendChild(this.lobbyBoardCard(info, true));
-    const orders = ordersPanel(ordersTodayView());
-    if (orders) {
-      const slot = this.el("div", "v3-orders", "");
-      slot.appendChild(orders);
-      side.appendChild(slot);
-    }
+    const orders = this.lobbyOrders();
+    if (orders) side.appendChild(orders);
     main.appendChild(side);
     main.appendChild(this.lobbyPatrolsCard(info, true));
     screen.appendChild(main);
@@ -2011,8 +2245,14 @@ export class Ui {
     };
   }
 
+  /** Back from a lobby page: the kept info is current, the one a dossier was built with may not be. */
+  private backToLobby(info: DailyLobbyInfo): void {
+    this.showDailyLobby(this.lobbyInfo ?? info);
+  }
+
   private openLobbySettings(info: DailyLobbyInfo): void {
-    this.showSettings(info.touchDevice, () => this.showDailyLobby(info), this.lobbySettingsCommunity(info));
+    const now = this.lobbyInfo ?? info;
+    this.showSettings(now.touchDevice, () => this.backToLobby(info), this.lobbySettingsCommunity(now));
   }
 
   private lobbyHeader(info: DailyLobbyInfo): HTMLElement {
@@ -2132,9 +2372,9 @@ export class Ui {
       calendar: () => this.cb.onPatrolCalendar(),
       wingmates: () => this.cb.onFriends(),
       howto: () => this.cb.onTutorial(),
-      powers: () => this.showPowers(() => this.showDailyLobby(info)),
+      powers: () => this.showPowers(() => this.backToLobby(info)),
       updates: () => this.openLatestFieldUpdate(),
-      feedback: () => this.showFeedback(() => this.showDailyLobby(info)),
+      feedback: () => this.showFeedback(() => this.backToLobby(info)),
       settings: () => this.openLobbySettings(info),
       iphone: () => {
         window.open(APP_STORE_URL, "_blank", "noopener");
@@ -2154,7 +2394,8 @@ export class Ui {
   private tabCallbacks(): TabCallbacks {
     return {
       onPatrol: () => {
-        if (this.lobbyInfo) this.showDailyLobby(this.lobbyInfo);
+        if (this.cb.onPatrolTab) this.cb.onPatrolTab();
+        else if (this.lobbyInfo) this.showDailyLobby(this.lobbyInfo);
       },
       onBoard: () => (this.cb.onBoardTab ? this.cb.onBoardTab() : this.showFullBoardFromTab()),
       onWingmates: () => this.cb.onFriends(),
@@ -2181,7 +2422,7 @@ export class Ui {
    * `div.screen`, lets `build` fill it, then an optional back arrow and tab bar.
    */
   showCustomScreen(build: (root: HTMLElement) => void, opts: { back?: () => void; tab?: LobbyTab } = {}): void {
-    this.clear();
+    this.newPage();
     const screen = this.el("div", "screen", "");
     if (opts.back) this.makeSubmenu(screen, opts.back);
     build(screen);
@@ -2416,8 +2657,8 @@ export class Ui {
       if (html) html += `<span class="dot">·</span>`;
       html += `<span>${escapeHtml(rankText)}</span>`;
     }
-    // no time: a best learned from the profile, which gives points only
-    if (best.time > 0) {
+    // no time: a best learned from the profile or another device, which gives points only
+    if (hasRunDetails(best)) {
       if (html) html += `<span class="dot">·</span>`;
       html += `<span class="time">${fmtTime(best.time)}</span>`;
     }
@@ -2497,30 +2738,29 @@ export class Ui {
     const canLaunch = info.preview || info.unlimitedDaily || info.attemptsLeft === null || info.attemptsLeft > 0;
     if (canLaunch) {
       const launch = this.button(phase === "pre" && !info.best ? "LAUNCH PATROL" : "FLY AGAIN", true, () =>
-        this.cb.onDaily(),
+        this.cb.onDaily(info.preview),
       );
       launch.classList.add("launch", "chamfer");
-      const sub = this.el("span", "lobby-launch-sub", "");
-      if (info.preview) {
-        sub.textContent = "unlimited attempts, not scored";
-      } else if (info.unlimitedDaily) {
-        sub.textContent = phase === "pre" && !info.best ? "Unlimited today · Gold Patrol" : "FLY AGAIN · unlimited";
-      } else if (info.attemptsLeft === null) {
-        sub.textContent = "Attempt count unavailable · best one counts";
-      } else {
-        sub.innerHTML =
-          `${this.pipsHtml(info.attemptsLeft, info.maxAttempts)} ` +
-          (info.attemptsLeft === 1
-            ? "last attempt today"
-            : `${info.attemptsLeft} attempts left · best one counts`);
-      }
-      launch.appendChild(sub);
+      launch.appendChild(this.el("span", "lobby-launch-sub", this.launchSubHtml(info, phase)));
       wrap.appendChild(launch);
     }
     if (phase === "mid" || (phase === "unlimited" && info.best)) {
       wrap.appendChild(this.shareButton());
     }
     return wrap;
+  }
+
+  private launchSubHtml(info: DailyLobbyInfo, phase: LobbyPhase): string {
+    if (info.preview) return "unlimited attempts, not scored";
+    if (info.unlimitedDaily) {
+      return phase === "pre" && !info.best ? "Unlimited today · Gold Patrol" : "FLY AGAIN · unlimited";
+    }
+    const left = info.attemptsLeft;
+    if (left === null) return "Attempt count unavailable · best one counts";
+    return (
+      `${this.pipsHtml(left, info.maxAttempts)} ` +
+      (left === 1 ? "last attempt today" : `${left} attempts left · best one counts`)
+    );
   }
 
   private pipsHtml(left: number, max: number): string {
@@ -2591,7 +2831,10 @@ export class Ui {
   private renderLobbyBoard(info: DailyLobbyInfo, v3?: boolean): void {
     const list = document.getElementById("lobby-board-list");
     if (!list) return;
+    const active = document.activeElement;
+    const focused = !!active && list.contains(active);
     list.innerHTML = "";
+    if (focused) this.parkFocus(list);
     if (v3 ?? list.closest(".lobby-v3") !== null) {
       this.renderLobbyBoardV3(info, list);
       return;
@@ -2767,7 +3010,7 @@ export class Ui {
   }
 
   showFullBoard(info: DailyLobbyInfo): void {
-    this.clearKeepLobby(info);
+    this.newPage(info);
     const screen = this.el("div", "screen menu full-board", "");
     this.makeSubmenu(screen, () => this.showDailyLobby(info));
     screen.appendChild(this.el("div", "heading gold small", "TODAY'S BOARD"));
@@ -2793,7 +3036,8 @@ export class Ui {
     this.renderDailyBoardRows();
   }
 
-  private clearKeepLobby(info: DailyLobbyInfo): void {
+  /** Clear for a page opened from the lobby: its rows stay for the way back. */
+  private newPage(info = this.lobbyInfo): void {
     const week = this.lobbyWeekServer;
     const board = this.dailyBoardFull;
     const pinned = this.dailyBoardPinned;
@@ -2809,9 +3053,9 @@ export class Ui {
   setLobbyWeekServer(entries: ServerDayEntry[]): void {
     this.lobbyWeekServer = new Map(entries.map((e) => [e.date, e]));
     if (this.lobbyInfo && this.root.querySelector(".lobby-patrols-card")) {
-      const card = this.root.querySelector(".lobby-patrols-card");
+      const card = this.root.querySelector<HTMLElement>(".lobby-patrols-card")!;
       const v3 = this.root.querySelector(".lobby-v3") !== null;
-      card?.replaceWith(this.lobbyPatrolsCard(this.lobbyInfo, v3));
+      this.swapInPlace(card, this.lobbyPatrolsCard(this.lobbyInfo, v3));
       const chip = this.root.querySelector<HTMLElement>(".v3-streak");
       if (v3 && chip) {
         const n = this.lobbyStreak(this.lobbyInfo);
@@ -3222,7 +3466,7 @@ export class Ui {
   /**
    * Patrol history calendar: a month at a time, Sunday-start grid, tap a
    * day for its mutator(s) and result. Reached from the daily lobby's
-   * Patrol Calendar button.
+   * Patrol Calendar button. Returns its screen, so the caller can tell when it is gone.
    */
   showPatrolCalendar(
     month: PatrolCalendarMonth,
@@ -3233,7 +3477,7 @@ export class Ui {
       onPlayDay?: (date: string) => void;
     },
     focusDate?: string,
-  ): void {
+  ): HTMLElement {
     this.clear();
     this.pauseBtn.style.display = "none";
 
@@ -3326,6 +3570,7 @@ export class Ui {
     }
     this.root.appendChild(screen);
     this.scrollCalendarToDate(weekList, focusDate);
+    return screen;
   }
 
   /**
@@ -3385,7 +3630,7 @@ export class Ui {
 
   /** Powers codex: what every pickup does, so nothing in a run is a mystery. */
   showPowers(onBack: () => void): void {
-    this.clear();
+    this.newPage();
     this.pauseBtn.style.display = "none";
 
     const screen = this.el("div", "screen", "");
@@ -3475,7 +3720,7 @@ export class Ui {
 
   /** Settings screen: audio/shake toggles + flight manual. */
   showSettings(touchDevice: boolean, onBack: () => void, community?: MenuCommunity): void {
-    this.clear();
+    this.newPage();
     this.pauseBtn.style.display = "none";
 
     const screen = this.el("div", "screen", "");
@@ -3800,7 +4045,7 @@ export class Ui {
     const prevBack = this.submenuBack;
     const prevScreen = this.submenuBackScreen;
     if (!overlay) {
-      this.clear();
+      this.newPage();
       this.pauseBtn.style.display = "none";
     }
 
@@ -4274,6 +4519,7 @@ export class Ui {
     actions.appendChild(navRow);
     if (!stats.touchDevice && canRetry) {
       next.hint = this.el("div", "field-hint center gameover-space-hint", "Space to fly again");
+      next.hintAfter = navRow;
       actions.appendChild(next.hint);
     }
 
@@ -4361,7 +4607,7 @@ export class Ui {
     const focused = !!old.button && document.activeElement === old.button;
     old.parts[0].replaceWith(...next.parts);
     for (const part of old.parts.slice(1)) part.remove();
-    if (next.count) next.hint = old.hint;
+    if (next.count) Object.assign(next, { hint: old.hint, hintAfter: old.hintAfter });
     else old.hint?.remove(); // Space has no ranked flight left to start
     this.gameOverNext = next;
     if (focused) next.button?.focus();
@@ -4484,6 +4730,7 @@ export class Ui {
     actions.appendChild(navRow);
     if (!stats.touchDevice && (canRetry || stats.unranked)) {
       next.hint = this.el("div", "field-hint center gameover-space-hint", "Space to fly again");
+      next.hintAfter = navRow;
       actions.appendChild(next.hint);
     }
     this.appendGameOverClipControls(actions, stats);
@@ -4606,9 +4853,51 @@ export class Ui {
    * Archive files set `boardCaption` so this slot cannot be read as today's board.
    */
   setGameOverRank(data: GameOverRankResult): void {
+    this.fillRankSlot((line) => this.paintGameOverRank(line, data));
+  }
+
+  /**
+   * Replace what the rank slot shows. If the keyboard was in there (the name field, Save,
+   * Retry) focus moves to the slot itself: never to the page, where the next Enter or Space
+   * is "fly again", and never to a button a repeated key would press. main.ts decides when a
+   * key pressed there may fly again.
+   */
+  private fillRankSlot(build: (line: HTMLElement) => void): void {
     const line = document.getElementById("rank-line");
     if (!line) return;
+    const active = document.activeElement;
+    const hadFocus = !!active && line.contains(active);
     line.innerHTML = "";
+    build(line);
+    if (hadFocus) this.focusRankSlot();
+    this.syncSpaceHint();
+  }
+
+  /** Show "Space to fly again" only while Space does that (rankSlotHolds). */
+  private syncSpaceHint(): void {
+    const next = this.gameOverNext;
+    if (!next?.hint) return;
+    const { hint } = next;
+    if (rankSlotHolds(document.getElementById("rank-line"))) hint.remove();
+    else if (!hint.isConnected && next.hintAfter?.isConnected) next.hintAfter.insertAdjacentElement("afterend", hint);
+  }
+
+  /** Keyboard focus on the result's rank slot itself (a control there was replaced under it). */
+  focusRankSlot(): void {
+    const line = document.getElementById("rank-line");
+    if (!line) return;
+    line.tabIndex = -1;
+    line.focus({ preventScroll: true });
+    this.noteKeysMoved();
+  }
+
+  /** When what the keyboard acts on last changed under the pilot (performance.now ms). */
+  keysMovedAt = -Infinity;
+  noteKeysMoved(): void {
+    this.keysMovedAt = performance.now();
+  }
+
+  private paintGameOverRank(line: HTMLElement, data: GameOverRankResult): void {
     this.setGameOverCountryRank(data.country);
     // result v2: "#N TODAY" tag on a real daily rank only
     const rankTag = document.getElementById("result-rank-tag");
@@ -4674,6 +4963,18 @@ export class Ui {
     document.getElementById("rank-line")?.insertAdjacentElement("afterend", block);
   }
 
+  /**
+   * The day's best moved under the result that is up (an older flight was refused): its medal line follows, in
+   * place. Nothing else on the screen is touched, so focus, the rank slot and any open form stay.
+   */
+  setGameOverMedal(medal: { tier: MedalTier | null; hint: string | null }): void {
+    const el = document.getElementById("medal-earned");
+    if (!el) return;
+    el.className = `medal-earned${medal.tier ? ` ${medal.tier}` : ""}`;
+    if (medal.tier) el.innerHTML = `${medalIconHtml(medal.tier)} ${MEDAL_LABEL[medal.tier]} MEDAL`;
+    else el.textContent = medal.hint ?? "";
+  }
+
   /** Refresh the no-medal goal line once the combined board arrives. */
   setGameOverGoalLine(text: string | null): void {
     const el = document.getElementById("medal-earned");
@@ -4689,56 +4990,99 @@ export class Ui {
 
   /** The server cannot rank a live launch outside its patrol window. */
   showGameOverPatrolClosed(patrolDate: string, ahead = false): void {
-    const line = document.getElementById("rank-line");
-    if (!line) return;
-    line.innerHTML = "";
-    line.appendChild(
-      this.el("div", "form-error", ahead
-        ? `The ${formatPatrolShort(patrolDate)} patrol hasn't opened yet. Check your device clock. This run is not ranked.`
-        : `The ${formatPatrolShort(patrolDate)} patrol has closed. This run is not ranked.`),
-    );
+    this.fillRankSlot((line) => {
+      line.appendChild(
+        this.el("div", "form-error", ahead
+          ? `The ${formatPatrolShort(patrolDate)} patrol hasn't opened yet. Check your device clock. This run is not ranked.`
+          : `The ${formatPatrolShort(patrolDate)} patrol has closed. This run is not ranked.`),
+      );
+    });
   }
 
-  /** Offer a retry after a submission failure. `unsure`: an earlier send may have been saved. A retry can't count twice. */
-  showGameOverSubmitError(onRetry: () => void, unsure = false): void {
-    const line = document.getElementById("rank-line");
-    if (!line) return;
-    line.innerHTML = "";
-    line.appendChild(
-      this.el("div", "form-error", unsure
-        ? "Score not confirmed. It may already be saved. Retry to check."
-        : "Score not saved. Couldn't reach the leaderboard."),
-    );
-    const retry = this.button("Retry", false, onRetry);
-    retry.classList.add("small-btn");
-    line.appendChild(retry);
+  /**
+   * Offer a retry after a submission failure. `unsure`: an earlier send may have been saved. A retry can't count twice.
+   * `busy`: the server's minute limit turned this send away, so the retry has to wait a little.
+   */
+  showGameOverSubmitError(onRetry: () => void, unsure = false, busy = false): void {
+    this.fillRankSlot((line) => {
+      const first = unsure ? "Score not confirmed. It may already be saved." : busy ? "Score not saved yet." : "Score not saved.";
+      line.appendChild(
+        this.el("div", "form-error", busy
+          ? `${first} Too many submissions, wait a minute and retry.`
+          : unsure ? `${first} Retry to check.` : `${first} Couldn't reach the leaderboard.`),
+      );
+      const retry = this.button("Retry", false, onRetry);
+      retry.classList.add("small-btn");
+      line.appendChild(retry);
+    });
+  }
+
+  /** Nothing to save or rank on this result (a flight the server always refuses). */
+  clearGameOverRankSlot(): void {
+    this.fillRankSlot(() => {});
+  }
+
+  /** A guest's flight, with a pilot signed in since: filing it under that name is their choice. */
+  showGameOverPilotSave(callsign: string, onSave: () => void): void {
+    this.fillRankSlot((line) => {
+      line.appendChild(
+        this.el("div", "guest-save-title", `Save this score as <b>${escapeHtml(sanitizeCallsignForDisplay(callsign))}</b>?`),
+      );
+      const save = this.oneShotButton("Save score", true, onSave);
+      save.classList.add("small-btn");
+      line.appendChild(save);
+    });
+  }
+
+  /**
+   * A button that acts once, then reads "Saving…" until the slot is repainted. It is held with
+   * aria-disabled, not `disabled`, which would drop keyboard focus to the page.
+   */
+  private oneShotButton(label: string, primary: boolean, onClick: () => void): HTMLButtonElement {
+    let used = false;
+    const btn = this.button(label, primary, () => {
+      if (used) return;
+      used = true;
+      btn.setAttribute("aria-disabled", "true");
+      btn.textContent = "Saving…";
+      onClick();
+    });
+    return btn;
   }
 
   /** The score is on its way again: take the old message and its button down. */
   showGameOverScoring(): void {
     const line = document.getElementById("rank-line");
     if (line) line.innerHTML = `<div class="field-hint center dim">Scoring…</div>`;
+    this.syncSpaceHint();
   }
 
   /** A score only the pilot who flew it can save. `text` is plain; no action when nothing can save it. */
   showGameOverSignIn(text: string, action: { label: string; onClick: () => void } | null): void {
-    const line = document.getElementById("rank-line");
-    if (!line) return;
-    line.innerHTML = "";
-    line.appendChild(this.el("div", "form-error", escapeHtml(text)));
-    if (action) line.appendChild(this.button(action.label, true, action.onClick));
+    // a key on the control it replaces stays in the slot, never on the page where it would fly
+    this.fillRankSlot((line) => {
+      line.appendChild(this.el("div", "form-error", escapeHtml(text)));
+      if (action) line.appendChild(this.button(action.label, true, action.onClick));
+    });
   }
 
   /**
    * Unsigned players: inline save-score form in the rank-line slot.
    * A name is enough — the save handler creates the account and files the run.
+   * The form holds itself while the save is out: the field stays focused and readable
+   * (readOnly and aria-disabled, never `disabled`, which would drop the focus to the page).
    */
   showGameOverGuestPrompt(handlers: {
     /** Rejects with a user-readable message shown under the field. */
     onSave: (name: string) => Promise<void>;
-    onSignIn: () => void;
+    /** Gets the name typed so far, so Back from the sign-in can put it back. */
+    onSignIn: (typed: string) => void;
     /** Guest daily: keep a line above the name prompt for `setGameOverGuestRank`. */
     awaitingRank?: boolean;
+    /** A name typed before the pilot left for the sign-in, put back as it was. */
+    name?: string;
+    /** An earlier result's save of `name` still out: the form shows it held until that settles. */
+    held?: Promise<unknown>;
   }): void {
     const line = document.getElementById("rank-line");
     if (!line) return;
@@ -4758,17 +5102,30 @@ export class Ui {
     name.className = "field";
     name.placeholder = "Your name";
     name.maxLength = 20;
+    if (handlers.name) name.value = handlers.name;
     const save = this.button("Save score", true, () => void submit());
     row.append(name, save);
     line.appendChild(row);
     const error = this.el("div", "form-error", "");
     line.appendChild(error);
     const signIn = this.el("button", "link-btn", "Already a pilot? Sign in") as HTMLButtonElement;
-    signIn.addEventListener("click", () => handlers.onSignIn());
+    let held = false;
+    signIn.addEventListener("click", () => handlers.onSignIn(name.value));
     line.appendChild(signIn);
 
+    const hold = (on: boolean): void => {
+      held = on;
+      name.readOnly = on;
+      if (on) save.setAttribute("aria-disabled", "true");
+      else save.removeAttribute("aria-disabled");
+      save.textContent = on ? "Saving…" : "Save score";
+      signIn.disabled = on;
+      // the challenge button that points at this field waits with it
+      const ask = document.querySelector<HTMLButtonElement>("#challenge-back-btn[data-asks='name']");
+      if (ask) ask.disabled = on;
+    };
     const submit = async (): Promise<void> => {
-      if (save.disabled) return; // Enter in the field also invokes this handler.
+      if (held) return; // a second Enter or click while the first is out
       const value = name.value.trim();
       if (!/^[A-Za-z0-9_\- ]{3,20}$/.test(value)) {
         error.textContent = "3-20 characters: letters, digits, spaces, - or _";
@@ -4781,21 +5138,27 @@ export class Ui {
         return;
       }
       error.textContent = "";
-      save.disabled = true;
-      signIn.disabled = true;
-      save.textContent = "Saving…";
+      hold(true);
       try {
         await handlers.onSave(value);
       } catch (e) {
         error.textContent = e instanceof Error ? e.message : "couldn't save, try again";
-        save.disabled = false;
-        signIn.disabled = false;
-        save.textContent = "Save score";
+        hold(false);
       }
     };
+    if (handlers.held) {
+      hold(true);
+      const release = (): void => hold(false);
+      void handlers.held.then(release, release);
+    }
+    // a held key must not resubmit the name that was just refused
     name.addEventListener("keydown", (e) => {
-      if (e.key === "Enter") void submit();
+      if (e.key === "Enter" && !e.repeat) void submit();
     });
+    save.addEventListener("keydown", (e) => {
+      if (e.key === "Enter" && e.repeat) e.preventDefault();
+    });
+    this.syncSpaceHint();
   }
 
   /**
@@ -4818,17 +5181,20 @@ export class Ui {
    * Paint the daily-only lobby's inline leaderboard once it loads. `null`
    * hides the board entirely (fetch failed) instead of leaving "Loading…"
    * stuck — a no-op if the lobby isn't the screen currently showing.
+   * `keep`: a background read, whose failure leaves the rows already there.
    */
-  setDailyBoard(data: DailyBoardData | null): void {
+  setDailyBoard(data: DailyBoardData | null, keep = false): void {
     const wrap = document.getElementById("daily-lobby-board-wrap");
     const list = document.getElementById("daily-lobby-board");
     const search = document.getElementById("daily-board-search") as HTMLInputElement | null;
     if (data === null) {
+      if (keep && this.dailyBoardFull) return;
       if (wrap) wrap.style.display = "none";
       this.dailyBoardFull = null;
       this.dailyBoardPinned = null;
       return;
     }
+    if (wrap) wrap.style.display = "";
     this.dailyBoardFull = data.entries;
     this.dailyBoardPinned = data.pinned;
     if (search && search.value !== this.dailyBoardSearchQuery) {

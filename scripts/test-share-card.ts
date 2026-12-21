@@ -224,6 +224,50 @@ for (const fmt of ["square", "story"] as ShareCardFormat[]) {
   assert.equal(effectiveShareFormat({ ...full, resultParams: { shareV2: true, stories: true } }, "square"), "square");
 }
 
+// --- attempt line: left out when the attempt is unknown (0) or the run was a preview ---
+{
+  const attemptLines = (s: ShareStats) => buildShareText(s).split("\n").filter((l) => /attempt/.test(l));
+  assert.deepEqual(attemptLines(full), ["attempt 1/3"]);
+  assert.deepEqual(attemptLines({ ...full, attempt: 9, maxAttempts: 5 }), ["attempt 5/5"], "never past the cap");
+  assert.deepEqual(attemptLines({ ...full, preview: true }), []);
+  const unknown = buildShareText({ ...full, attempt: 0 });
+  assert.equal(unknown, buildShareText(full).replace("attempt 1/3\n", ""), "only that line goes");
+}
+
+// --- time 0 = a best this device never measured: no time, no peak, in the text and on both cards ---
+{
+  const unknown: ShareStats = { ...full, time: 0, maxMultiplier: 1, attempt: 0 };
+  // a real flight with a ×1.0 peak, and one that was refused (attempt 0): both keep their details
+  const real: ShareStats[] = [{ ...full, maxMultiplier: 1 }, { ...full, maxMultiplier: 1, attempt: 0, rank: null, medal: null }];
+  const v1 = (s: ShareStats): unknown[] => {
+    const { ctx, calls } = fakeCtx();
+    drawShareCard(ctx, s, { medalImg: img, markImg: img });
+    return calls.filter((c) => c.fn === "fillText").map((c) => c.args[0]);
+  };
+  assert.ok(!/⏱|0:00|peak/.test(buildShareText(unknown)), "text: no time or peak");
+  assert.ok(buildShareText(unknown).includes("61,204 pts  ·  🏆 #14 today"), "text: score and rank stay");
+  const drawn = v1(unknown);
+  for (const gone of ["SURVIVED", "0:00", "PEAK", "×1.0"]) assert.ok(!drawn.includes(gone), `v1: no ${gone}`);
+  for (const kept of ["SCORE", "61,204", "RANK", "#14 today", "MEDAL"]) assert.ok(drawn.includes(kept), `v1: ${kept} stays`);
+  for (const s of real) {
+    assert.ok(/⏱ 0:47 .*×1\.0 peak/.test(buildShareText(s)), "text: real details stay");
+    for (const kept of ["SURVIVED", "0:47", "PEAK", "×1.0"]) assert.ok(v1(s).includes(kept), `v1: real ${kept} stays`);
+  }
+  for (const fmt of ["square", "story"] as ShareCardFormat[]) {
+    const labels = (s: ShareStats) => shareCardV2Model(s, fmt).stats.map((c) => `${c.label.text} ${c.value.text}`);
+    assert.deepEqual(labels(unknown), ["RANK #14"], `v2 ${fmt}: only the rank`);
+    assert.deepEqual(labels({ ...unknown, rank: null }), [], `v2 ${fmt}: nothing made up`);
+    for (const s of real) assert.deepEqual(labels(s).slice(0, 2), ["SURVIVED 0:47", "PEAK ×1.0"], `v2 ${fmt}: real details stay`);
+    for (const rank of [14, null]) {
+      const m = shareCardV2Model({ ...unknown, rank }, fmt);
+      assert.deepEqual({ rule: m.rule, score: m.score, footer: m.footer }, (({ rule, score, footer }) => ({ rule, score, footer }))(shareCardV2Model({ ...full, rank }, fmt)), `v2 ${fmt}: the rest does not move`);
+      const { ctx, calls } = fakeCtx();
+      drawShareCardV2(ctx, m, { medalImg: img, markImg: img, markFallback: () => {} });
+      assert.ok(!calls.some((c) => c.fn === "fillText" && /SURVIVED|PEAK|0:00|×/.test(String(c.args[0]))), `v2 ${fmt}: not drawn`);
+    }
+  }
+}
+
 // --- challenge link (ui.challenge): absent fields = today's output, byte for byte ---
 {
   const lines = buildShareText(full).split("\n");
@@ -323,7 +367,8 @@ for (const fmt of ["square", "story"] as ShareCardFormat[]) {
   const here = { score: 260, time: 25, maxMultiplier: 2, rank: 2, attempt: 1 };
   const day = { date: "2026-12-18", used: 1, best: here };
   const raised = withServerDay(day, { used: 3, best: 420 }).best!;
-  assert.deepEqual(raised, { score: 420, time: 0, maxMultiplier: 1, rank: null, attempt: 3 });
+  // no attempt is known for points alone (release-save-decisions, D2: 0 = unknown, left out of the share); QA took the count, 3
+  assert.deepEqual(raised, { score: 420, time: 0, maxMultiplier: 1, rank: null, attempt: 0 });
   for (const best of [260, 200]) assert.deepEqual(withServerDay(day, { used: 3, best }).best, here, "an equal or better local best keeps its own");
 
   const url = "https://surviveorion.com";

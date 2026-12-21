@@ -5,7 +5,7 @@ import { COPY } from "./challenge";
 import { MEDAL_EMOJI, MEDAL_LABEL, type MedalTier } from "./medals";
 import { isAppBinary, isNativeApp, isNativePlay, isShellHost, nativeShare, postNativeShare } from "./native";
 import { patrolDateStr } from "./patrolDate";
-import { DAILY_MAX_ATTEMPTS } from "./save";
+import { DAILY_MAX_ATTEMPTS, hasRunDetails } from "./save";
 import type { TraceBox, TracePath } from "./flightTrace";
 import { MEDAL_WORD_COLOR, shareCardV2Model, drawShareCardV2, STORY_HEIGHT } from "./shareCardV2";
 
@@ -35,12 +35,12 @@ export function dailyNumber(date = new Date()): number {
 export interface ShareStats {
   dayNumber: number;
   score: number;
-  /** Seconds survived. 0 = points only (a best from the profile): no time, peak or attempt is shown. */
+  /** Seconds survived. 0 = points only (a best from the profile or another device): no time, peak or attempt is shown. */
   time: number;
   maxMultiplier: number;
   /** Daily board rank, if known (signed-in runs only). */
   rank: number | null;
-  /** 1-based attempt number the result came from; null = no attempt budget (archive patrol). */
+  /** 1-based attempt number the result came from; null = no attempt budget (archive patrol), 0 = unknown or not ranked. Either leaves the attempt line out. */
   attempt: number | null;
   /** Ranked attempt cap for this patrol day (defaults to DAILY_MAX_ATTEMPTS). */
   maxAttempts?: number;
@@ -107,12 +107,9 @@ export function shareLastLine(s: ShareStats): string {
 export function buildShareText(s: ShareStats): string {
   const mins = Math.floor(s.time / 60);
   const secs = Math.floor(s.time % 60).toString().padStart(2, "0");
-  const flown = s.time > 0;
-  const line = [`${Math.floor(s.score).toLocaleString()} pts`];
-  if (flown) {
-    line.unshift(`⏱ ${mins}:${secs}`);
-    line.push(`×${s.maxMultiplier.toFixed(1)} peak`);
-  }
+  const flown = hasRunDetails(s);
+  const points = `${Math.floor(s.score).toLocaleString()} pts`;
+  const line = flown ? [`⏱ ${mins}:${secs}`, points, `×${s.maxMultiplier.toFixed(1)} peak`] : [points];
   if (s.rank !== null) line.push(`🏆 #${s.rank} today`);
   const medalLine = s.medal ? `${MEDAL_EMOJI[s.medal]} ${MEDAL_LABEL[s.medal]}` : null;
   const maxAtt =
@@ -125,7 +122,7 @@ export function buildShareText(s: ShareStats): string {
     s.mutatorNames && s.mutatorNames.length > 0 ? s.mutatorNames.join(" + ") : null,
     line.join("  ·  "),
     medalLine,
-    !flown || s.preview || s.attempt === null ? null : `attempt ${Math.min(s.attempt, maxAtt)}/${maxAtt}`,
+    !flown || s.preview || s.attempt === null || s.attempt < 1 ? null : `attempt ${Math.min(s.attempt, maxAtt)}/${maxAtt}`,
     shareLastLine(s),
   ]
     .filter((l): l is string => l !== null)
@@ -242,10 +239,8 @@ export function drawShareCard(ctx: CanvasRenderingContext2D, s: ShareStats, asse
 
   const mins = Math.floor(s.time / 60);
   const secs = Math.floor(s.time % 60).toString().padStart(2, "0");
-  const lines: Array<[string, string, string]> = [
-    ["SCORE", Math.floor(s.score).toLocaleString(), "#ffd700"],
-  ];
-  if (s.time > 0) {
+  const lines: Array<[string, string, string]> = [["SCORE", Math.floor(s.score).toLocaleString(), "#ffd700"]];
+  if (hasRunDetails(s)) {
     lines.push(["SURVIVED", `${mins}:${secs}`, "#fff7e0"], ["PEAK", `×${s.maxMultiplier.toFixed(1)}`, "#fff7e0"]);
   }
   if (s.rank !== null) lines.push(["RANK", `#${s.rank} today`, "#fff7e0"]);

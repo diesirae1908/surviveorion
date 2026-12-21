@@ -271,12 +271,12 @@ try {
   await ev("opened", CODE.toLowerCase());
   check("event accepts a lowercase code", (await peek(`SELECT opens FROM challenge_links WHERE code = ?`, CODE))[0].opens === 2);
 
-  // Challenge rows use the Los Angeles patrol date. The admin default uses
-  // Vancouver, which can already be on the next date.
-  const patrolStats = `/api/admin/stats?date=${today}`;
-  const stats = await call("GET", patrolStats, { admin: true });
+  // admin day slice: links are counted by patrol date (Los Angeles). The admin default uses
+  // Vancouver, which can already be on the next date, so ask for that date.
+  const patrolStats = () => call("GET", `/api/admin/stats?date=${today}`, { admin: true });
+  const stats = await patrolStats();
   const c = stats.body.day?.challenge;
-  check("admin stats day slice carries the challenge counters", stats.status === 200 && c && c.on === true && c.minted === 3 && c.shared === 1 && c.opened === 2 && c.openedNew === 1 && c.flew === 1 && c.beat === 1 && c.lost === 1 && c.back === 1 && c.patrolNumber === ch.patrolNumberFor(today), JSON.stringify(c));
+  check("admin stats day slice carries the challenge counters", stats.status === 200 && stats.body.day?.date === today && c && c.on === true && c.minted === 3 && c.shared === 1 && c.opened === 2 && c.openedNew === 1 && c.flew === 1 && c.beat === 1 && c.lost === 1 && c.back === 1 && c.patrolNumber === ch.patrolNumberFor(today), JSON.stringify(c));
 
   // sub-switches: any piece can be turned off alone
   await setSwitch(true, { mint: false });
@@ -292,12 +292,12 @@ try {
   const offR2 = await call("GET", `/api/challenge/${CODE}`);
   const offP2 = await page("GET", `/c/${CODE}`);
   check("OFF row (emergency path): resolve inactive, /c/ plain, mint inactive, events dropped", offR2.body.active === false && offP2.text === home.text && (await call("POST", "/api/challenge", { token: glint.token })).body.active === false && (await ev("shared")).status === 200 && (await peek(`SELECT shares FROM challenge_links WHERE code = ?`, CODE))[0].shares === 1);
-  const offCounters = (await call("GET", patrolStats, { admin: true })).body.day.challenge;
+  const offCounters = (await patrolStats()).body.day?.challenge;
   check("OFF: the admin day slice reports off but keeps the counters",
-    offCounters.on === false && Object.keys(c).every((k) => k === "on" || offCounters[k] === c[k]));
+    offCounters?.on === false && Object.keys(c).every((k) => k === "on" || offCounters[k] === c[k]) &&
+      Object.keys(offCounters).length === Object.keys(c).length, JSON.stringify(offCounters));
 
   // rate limits (last: they exhaust per-IP buckets)
-  await setSwitch(true);
   const mintCodes = [];
   let mintRes;
   for (let i = 0; i < 11; i++) {

@@ -4,6 +4,30 @@ Newest first. Every substantive change gets a dated entry here (what changed,
 why, commit hash, follow-ups), committed together with the work. See
 `AGENTS.md` -> "Recording your work".
 
+## 2026-12-21 PT | Release merge of the QA and Web branches: one score sender, one day model
+
+Local two-parent merge (Sam, `release-builder.md`, `release-save-decisions.md`, `release-scores.md`, `release-day.md`). Parent 1, QA: dec15a7299a4e12274866c5492959652c8e86a49. Parent 2, Web: d3cd443013ec53d2b7fc5ceaa58644b865e8ea37. Both histories are kept below as they stood: QA's entries since the branches split at 64669bc, then Web's, then the shared history. Find this commit with `git log -1 --format=%h --grep="Release merge of the QA and Web"`.
+
+Protocol, as merged:
+- Every Daily score, signed in, a guest after signup or login, Retry and archive, goes through QA's single conditional sender (`/api/scores/conditional` with `filedBefore`, `COUNT_UNKNOWN` to ask for the count). No plain Daily send, no fallback, no second reconciler. Plain `/api/scores` stays for older clients and non-Daily runs. A server without the conditional route answers 404 and nothing else is sent.
+- `DAILY_COUNT_CHANGED` (409) carries the filed count and whether nothing was stored. A run proven unfiled goes out again once with the new count. Again only if every place filed since its count is a distinct, certain place of this page's own confirmed flights of the same sign-in and patrol (crossed filings), the count is strictly higher, and the sign-in is still the one it went out on. A second remote overtake stops. This is the one widening of QA's once-only rule. `DAILY_LIMIT` is final, with QA's cap text and no Retry.
+- A success or cap reply carries the patrol's day (`daily`: date, ledger-inclusive used, classic best). It is only a minimum for the sign-in that sent it, never `filedBefore` and never added to quits. The profile's `dailyToday.filed` counts stored scores; `used` also counts the callsign's ledger.
+- Guest recovery at startup sends QA's `{ reopenCallsign, country }`, never creates, same verified session only. Web's `repairCallsign` never shipped and has no sender or server branch here. Country difference, clarifying the startup entry below: QA's body carries `country`, which the server validates but never stores on a reopen (only a new signup stores it). Web's repair travelled alone and its server refused a `country` next to it with 400. That body never shipped, so no client sends it.
+
+Ownership and counting:
+- QA's sign-in and choice objects are the one identity model, with account creation time (`joinedAt`) as the account check. A stored day is never claimed from a callsign alone; it becomes the account's once a profile confirms it.
+- Signed out, a launch counts on the device's day, as before. When a guest's result is deliberately saved or the guest signs in from it, that flight and the later guest launches of this page on that patrol leave a day in another pilot's name (`moveGuestLaunches`). If the profile already put the pilot's own day on the device, they are charged on it now, numbered before this pilot's later launches here and never past the patrol's cap (a flight past it is refused when sent). Otherwise they wait as this sign-in's early flights and QA's existing `withEarlyFlights` numbering places them when the profile comes. Nothing is written to the other pilot's day or from a name alone, and nothing is filed without the explicit save.
+- A reply sent on a sign-in replaced since, with the device's day handed to another account in between, shows its own rank only: no day write, no native export, no resend. Its count refusal is not taken as the current pilot's cap; Retry is dropped only when that refused count already fills the patrol under enforced fairness.
+- A reply that counts fewer than a pending flight of the same account, patrol and live sign-in whose score is above the reply's best adds that flight (the best covers every counted score), up to the cap. Equal scores prove nothing.
+- When a later result is up and an older high score is refused for the cap, its medal and share follow the corrected best in place. A cap reply under the lobby mends the lobby's count, best and launch controls in place, with no board refetch, popup or focus change.
+- Refund after a free death: QA's profile reapply stays limited to the same account and day. Besides QA's quits-or-zero case it also runs on a record that never changed hands, at any count, because a free death is never one of the profile's filings and the refund removed `raisedTo`, so no proof marker can be set. A record rebuilt after a handover without quits is left alone, as in QA. Needed by Web's "the same pilot keeps playing".
+
+Test expectation changes (no case removed, no QA assertion changed): guest-save "a button that changes under the focus hands it to its replacement" (was "...keeps the focus") now requires focus on the replacing Fly unranked, as QA result-board 3812; "only the sign-in that sent it may write" names the old sign-in's count refusal instead of a full day and checks exactly one send; the "by the score reply" rows of "a guest's launches move" check the page's budget and own share first, then confirm the account through the real profile, then the stored count and best. Fixture wiring only: `moveGuestLaunches` lifted in result-board, archive-isolation and challenge-flight; result-board's budget UI stub gained `refreshDailyLobby`.
+
+Known limits: a guest launch whose profile never answers stays on the device's day, and early flights are lost on a reload before the profile. Moves see this page only: another page's guest launches and evidence held on another page are not used, and joining during a flight on two pages can still cost a third launch. Stale guest-launch numbering on a share already posted is not corrected. All evidence is synthetic (in-memory pages, the loopback score lab). No browser, device, app, account or promotion claim.
+
+Checks before commit (Node 22.24.0, offline): TypeScript no emit, in-memory Vite build (write false), sim-test, `test:result-board` 706/706, `test:guest-save` 3504 (both layouts, 105 cases each, and the loopback real server), `test:archive-isolation` 508, `test:challenge-pilots`, `test:challenge-flight`, `test:challenge`, `test:day-owner`, `test:daily-history`, `test:share-card`, `test:app-shell`, `test:app-host`, `test:result-view`, `test:gameover-rank`, `test:first-flight`, `test:lobby-state`, `test:lobby-v3`, `test:native-play`, `test:native-practice`, `test:no-em-dash`, and `test:briefing`, `test:tilt-launch` 124, `test:touch-input`, `test:slice2-gameplay`, `test:patrol-complete`, `test:pilot-view`, `test:gameover-goal`, `test:native-calendar`, `test:flags`, `test:flag-parity`. Not run by design: `npm test`, `test:slice4-funnel`, `test:guest-reclaim`. No conflict markers, `git diff --check` clean.
+
 ## 2026-12-20 PT | Startup guest recovery only reopens the existing guest and yields to another tab's choice
 
 Follow-up to 8f64358 below (Sam, `qa-branch-repair.md` amended decision and `qa-branch-repair-builder.md`). A legacy guest without a key at startup sent `callsign` + `guestSecret` through the save body, so after a rename or deletion the server made a new account, and a recovery reply could overwrite a sign-in, renewal or sign-out another tab had stored meanwhile.
@@ -1413,6 +1437,385 @@ Only the test changed. The server, the bots and the game rules are the same. See
 - What (`src/resultView.ts`): chip label is now `MAX MULT` (`PEAK MULTIPLIER` is too wide for a third of a phone screen). Score math untouched.
 - Tests: `scripts/test-server-devices.mjs` (days 0, 1, 3, 7, 8, duplicates, midnight, run-only activity, earlier days re-read after later visits, n/a vs 0%) and `scripts/test-result-view.ts` (zero kills with a multiplier).
 - Note: returning, D1 and D7 for past days on `/admin` can read higher than before. That is the correction, not growth. Commit: see `git log`.
+## 2026-12-20 PT: A late score leaves an open briefing in front
+
+- Why: corrects the entry "A deletion after a crew preview lands on the live lobby" below. Since that change a lobby in the wrong layout is painted again whole, and that also happened under an open briefing. A crew pilot whose profile failed at login flies, goes back to Base with the score still on its way, and the profile's retry from the calendar brings a preview with another layout. When the score landed with the preview's briefing open, the repaint removed the briefing and left its keys armed: Enter launched a flight nobody could see offered. A free preview in the cases checked, nothing spent.
+- What (`src/main.ts`): `dayCorrected()` no longer paints the lobby while a briefing is open. The kept lobby info is still updated, and the briefing's Back paints the lobby from it.
+- Unchanged: the lobby in front with no briefing, the result screen, the shell's copy of the day, the whole repaint of a lobby in the wrong layout.
+- Tests: none added here. Sam's correction check (both layouts; Back, Launch and Enter; a preview that swaps the layout or keeps it) failed 6 of 12 cases on the code before. No expectation changed. Fake replies and simulated pages only, not checked in a browser or on a device. Full `npm test` not run here.
+- No new copy, stored shape unchanged. Commit: `git log --grep "late score leaves an open briefing"`.
+
+## 2026-12-20 PT: A deleted pilot's leftover token no longer gives free attempts
+
+- Why: if reading or removing the stored session token fails once while a deletion succeeds, that dead token stays on the device after storage recovers. The page took it for another tab's sign-in, so the launches of the guest left there were not counted: after three ranked flights the lobby offered a fourth, and it got a ranked run token. It dates from before today's deletion changes: the same on 2ed6cc5 and on 1fc76dc. This closes the limit about launches not counted in the entry "A sign-out or a deletion keeps its own next screen" below.
+- What (`src/api.ts`): when a successful deletion ended this page's session and the cleanup of its token threw, the page remembers that exact token (`deadToken`, in memory only). `ownsDevice` is then also true on a signed-out page if the stored token is that one. The token is the one on the deletion's own record, so a startup repair that renewed it during the deletion is followed.
+- Ends with the next sign-in on the page, or the next session the app's shell hands over. A reload drops it too, and startup then handles the dead token as before.
+- Unchanged: nothing more is removed or written, the token itself stays where it was. Another tab's different token keeps its device and its day, also when it signs in after the fault. Refused deletions, a session replaced before the reply, the guest key's own cleanup, plain sign-out, the attempt count everywhere else.
+- Tests: in `scripts/test-guest-save.ts`, "the patrol after a crew preview is the live one" now also flies that guest three times after a failed read and after a failed removal, with no fourth ranked start, and checks another tab's sign-in and a later sign-in that ended. "a late startup repair never revives a deleted guest" adds the renewed token. The counts failed on the code before. No earlier expectation changed. Fake replies and simulated pages only, not checked in a browser or on a device. Full `npm test` not run here.
+- Limits: storage that stays unavailable is not covered, nor is a failure during a plain sign-out. The end of the exception through the shell's handover has no test of its own.
+- No new copy, stored shape unchanged. Commit: `git log --grep "leftover token"`.
+
+## 2026-12-20 PT: A deletion after a crew preview lands on the live lobby
+
+- Why: a crew preview can swap the lobby's layout (`ui.lobby`). A pilot who pressed Delete account, then Back before the reply, kept the preview's layout once it came. With the newer layout kept over a live older one, the old pilot, the rehearsal controls and the free label stayed too, and that button asked for a ranked token and spent a guest attempt. The other way round only the layout was wrong. Same with or without a change to the day's mutator. Not covered by the entry "A sign-out or a deletion keeps its own next screen" below, which fixed the same reply on the profile and under the Full Board.
+- What (`src/ui.ts`): `refreshDailyLobby()` first compares the layout on screen with the one `showDailyLobby()` would pick. If they differ it paints the lobby again through `showDailyLobby()`, from the info and board already kept. No extra read, no navigation.
+- Unchanged: a lobby already in the right layout is still mended in place, with its focus and board rows. Any other screen stays in front. The "sign-out" reason is as it was.
+- Applies to every refresh of a lobby in front, not only a deletion: if the layout switch changed since it was painted, the next refresh repaints it whole, which closes an open menu and drops focus that once.
+- Tests: the case "the patrol after a crew preview is the live one" in `scripts/test-guest-save.ts` now also checks a deletion answered after Back, both layouts, with a preview that swaps the layout, the mutator or both: layout, controls, label, one board read, then one ranked flight. It failed on the code before. No earlier expectation changed. Fake replies and simulated pages only, not checked in a browser or on a device. Full `npm test` not run here.
+- No new copy, stored shape unchanged. Commit: `git log --grep "lands on the live lobby"`.
+
+## 2026-12-20 PT: A sign-out or a deletion keeps its own next screen
+
+- Why: corrects the entry "The patrol after a crew preview is the live one" below. Ending a preview that had swapped the day's mutator repainted the lobby in the middle of the sign-out, before the sign-out's own next step. The board was read twice, and losing just the second read could block the guest's next launch. A deletion answered after Back put the lobby over the Full Board. One answered on the profile could leave the lobby in the preview's layout.
+- Why (storage): since that same change the stored token and guest key were cleared before the page signed out. If storage failed on either, the deletion stopped there: the page stayed signed in as the deleted pilot, crew controls included.
+- What (`src/flags.ts`, `src/api.ts`, `src/main.ts`): `clearLocalSession()` gives `setCreatorPreview(null)` a reason, "sign-out", which reaches the flags listeners. Only the overlay listener reads it, and only to skip its final lobby repaint. It still compares the picks, refreshes the preview, drops the cache and takes an outdated briefing down. Other flag changes repaint as before.
+- What (`src/api.ts`): after a successful deletion, the token and the key are each compared and removed on their own (`dropStored()`). A value that cannot be read or removed, or that changed, is left alone, with no retry. The page's session then ends as usual.
+- Unchanged: which token and key a deletion may take, a refused deletion, another pilot's session and preview, expiry and sign-out ending the preview, a late preview closing a ranked briefing.
+- Tests: the case "the patrol after a crew preview is the live one" in `scripts/test-guest-save.ts` now also checks, both layouts and both directions, one board read on sign-out, the same Full Board after Back and a late deletion, and one storage failure, on the read or the removal of the token. It failed on the code before. No earlier expectation removed or loosened. Fake replies and simulated pages only, not checked in a browser or on a device. Full `npm test` not run here.
+- Limits: a storage operation that fails can leave the deleted account's token or guest key on the device. While that dead token is stored, this page's later guest launches are not counted on the device. Storage that fails elsewhere, such as before the deletion is sent or during a plain sign-out, is not covered here.
+- No new copy, stored shape unchanged. Commit: `git log --grep "keeps its own next screen"`.
+
+## 2026-12-20 PT: A ranked briefing never turns into a free flight
+
+- Why: a crew preview that leaves the day's mutator alone, such as OVERDRIVE only, can arrive with a slow profile while the ranked briefing is open or after Launch. The flight then took off unscored, with no PREVIEW tag on the briefing the pilot answered, and the day was marked as briefed.
+- What (`src/main.ts`): `briefingOutdated()` also says so when a preview is on and the briefing did not show it. So the checks already there do the rest: the open briefing closes, a confirmed launch stops before takeoff, the lobby comes up with the preview on offer, nothing spent, sent or marked. The next press shows the PREVIEW tag and flies free.
+- One way only: a preview that ends under its own briefing is still refused at Launch by `previewChoiceOver()`, with the briefing left open.
+- Unchanged: a profile that brings nothing new keeps the same briefing and flies once, launches with no briefing, a flight in progress, who gets a preview.
+- Tests: one new case in `scripts/test-guest-save.ts`, both layouts: the preview and an ordinary profile, under the briefing and in the warp. It failed on the code before. No earlier expectation changed. Fake replies and simulated pages only, not checked in a browser or on a device. Full `npm test` not run here.
+- Limits: a launch with no briefing still flies free if a preview arrives during its warp. The warp sound of a refused takeoff plays to its end, and nothing says why the lobby came back, there is no copy for it.
+- No new copy, stored shape unchanged. Commit: `git log --grep "never turns into a free flight"`.
+
+## 2026-12-20 PT: The patrol after a crew preview is the live one
+
+- Why: a crew preview can swap the day's mutator. When it ran out by the clock nothing dropped that pick, and the next ranked patrol was briefed, flown and filed as THE PASSAGE instead of TITANFALL, or the reverse. Signing out left the preview on: the guest who stayed on the page was offered the crew's free preview. This closes the limit listed under "Seen, not changed" in the entry "A briefed launch flies only the patrol it showed" below.
+- What (`src/main.ts`): `refreshPreviewActive()` drops the overlay cache when a preview goes from on to off. The two listeners for switch and preview changes are now one, which reads the old pick before the preview is refreshed. The other way round, a reply that ends a preview would compare the new pick with itself, and the lobby would keep the old one.
+- What (`src/api.ts`): `clearLocalSession()` ends the creator preview, last, once the token and profile are gone. A repaint that fails there does not stop the sign-out. A deletion now clears the stored token and guest key before that call, not after. Corrected later on Dec 20: this line said "same conditions, same result", which held only while storage worked. A failed read or removal of either value then left the page signed in as the deleted pilot. See the entry "A sign-out or a deletion keeps its own next screen" above.
+- Unchanged: the press on an offer that ended still only brings the live lobby, a flight in progress, a preview that runs out under its own briefing or warp still flies that one free, how a preview's result files, sign-in, who gets a preview.
+- Tests: one new case in `scripts/test-guest-save.ts`, both layouts and both directions: expiry with and without a briefing and after Fly again, then sign-out, deletion and the shell's sign-out, also in the warp. It failed on the code before. No earlier expectation changed. Fake replies and simulated pages only, not checked in a browser or on a device. Full `npm test` not run here.
+- Limits, as of this change: if the preview had swapped the day's mutator, the sign-out itself repainted the lobby, then the usual follow-up painted it again. Corrected later on Dec 20: that was more than a second paint. The board was read twice, and losing only the second read could block the next guest launch. A deletion answered while that pilot was on another menu screen, such as the Full Board, brought them to the lobby. Crew accounts only. Both ended with the entry "A sign-out or a deletion keeps its own next screen" above.
+- No new copy, stored shape unchanged. Commit: `git log --grep "after a crew preview is the live one"`.
+
+## 2026-12-20 PT: A briefed launch flies only the patrol it showed
+
+- Why: the day's conditions can change after the briefing showed them, when newer switch rows land or a crew preview starts or ends. TITANFALL on the briefing then flew THE PASSAGE, or the reverse, with an attempt spent, also when the change came during the warp. This closes the limit listed in the entry "The open briefing stays in charge of its launch" below.
+- What (`src/main.ts`): the launch remembers what its briefing showed (`briefed`). `briefingOutdated()` compares its patrol date and its mutators, in order, with what would fly now, previews included.
+- What (under the briefing): a change closes it through its own Back (`cancelBriefing()` in `src/lobby/briefing.ts`): one lobby, no key still armed, nothing spent, marked or launched. The next press shows the patrol as it is now. With the same conditions, the same briefing and focus stay.
+- What (after Launch): `launchAllowed()` asks the same at Launch and at the end of the warp, before the world is replaced. Refused, the lobby comes up with no flash, token or attempt.
+- What (seen mark): the day is marked as briefed when the confirmed launch ends, not when Launch is pressed, and not at all if the patrol changed. A launch refused for another reason, such as the last attempt spent elsewhere, still marks it, so practice after it starts at once as before. Same key, same rule (never for a preview), and nothing removes a mark another tab left.
+- Midnight: a briefing that names yesterday's patrol launches nothing. It stays up until it is answered, then the lobby comes back.
+- Unchanged: flights with no briefing, a flight already in progress, quick retries, Restart, past patrols, First Flight, practice, the app's play page, Back, Escape, held keys, the ready delay, the last attempt, who gets a preview.
+- Tests: one new case in `scripts/test-guest-save.ts`, both layouts: both directions, under the briefing and in the warp, the same rows again, a creator preview, a crew link, midnight, another tab's mark, the flight after. It failed on the code before. No earlier expectation changed. Fake replies and simulated pages only, not checked in a browser or on a device. Full `npm test` not run here.
+- Limits: the warp sound of a refused takeoff plays to its end, and nothing says why the lobby came back, there is no copy for it. A launch with no briefing still flies the day as it stands at takeoff, whatever the lobby showed.
+- Seen, not changed: a creator preview that swaps the day's mutator and runs out by the clock leaves that mutator in the overlay cache until the switch rows or the profile load again. The crew pilot's next ranked patrol is then briefed and flown with it.
+- No new copy, stored shape unchanged. Commits: `git log --grep "only the patrol it showed"`. The second one only puts back the seen mark of a launch refused over an unchanged patrol: the first left it out, and practice was briefed again.
+
+## 2026-12-20 PT: The open briefing stays in charge of its launch
+
+- Why: a reply that landed while the briefing was open (the profile at startup, a challenge link) painted the lobby over it. Launch then did nothing, and Enter, still heard by the hidden briefing, flew the ranked patrol and spent an attempt. In the app's shell, a sign-in asked for from the profile or Wingmates did the same once its profile landed.
+- What (`src/main.ts`): `repaintMenu()` is the one way these replies paint the menu, and it leaves an open briefing alone. Their data is kept: Back leads to a lobby that shows it.
+- What (native sign-in): its follow-up runs only if no launch was asked for since. Dropped, it is not replayed: a reply after Back stays on the lobby.
+- What (launch): a new launch asked for under an open briefing is ignored before it changes anything. It already could not fly, but it replaced what Launch on the briefing would fly.
+- Unchanged: the briefing itself, its keys and focus, Back, the follow-up of a sign-in with no launch since, the lobby's own redraws, First Flight, Training Ground, Pause, the calendar. Nothing changed in Swift or the bridge.
+- Tests: one new case in `scripts/test-guest-save.ts`, both layouts. It failed on the code before. No earlier expectation changed. Fake replies and simulated pages only, not checked in a browser or on a device. Full `npm test` not run here.
+- Limits: switch rows or a preview that change the day's conditions under the open briefing still paint the lobby over it, or fly a patrol it did not show. Left for the next change.
+- No new copy, stored shape unchanged. Commit: `git log --grep "stays in charge of its launch"`.
+
+## 2026-12-20 PT: A launch chosen as a free preview never takes off ranked
+
+- Why: a crew preview can end while the lobby or a preview's result still offers it. Launch, Fly again and Space then refreshed the mode and flew a ranked patrol: a run token asked for, an attempt spent. The same happened when it ended while the launch waited for the switch rows, or when another pilot signed in during the warp.
+- What (`src/main.ts`): every new launch notes whether it was chosen as a free preview (`pendingPreview`) before the mode is refreshed: the lobby button said so, a preview's own result offered it, or the preview was still on as far as the page knew. `launchAllowed()` and the checks before the warp ask `previewChoiceOver()`. Over, the lobby comes up as it stands now, nothing spent, sent or launched by itself, and the next press flies ranked. The app's play page leaves once, as before. Nothing changed in Swift or the bridge.
+- What (briefing): its PREVIEW tag counts as the choice. An account event in the app's shell no longer paints the lobby over an open briefing: that left the briefing unanswered and every later press on Launch ignored, preview or not.
+- What (`src/ui.ts`): the lobby's Launch passes on whether it said PREVIEW. The mode can be refreshed under that button without a repaint, by a Training Ground press still waiting for the switch rows.
+- Past patrols follow the same rule: one chosen while the preview was on is not filed after it ended. Picked again, it flies.
+- Unchanged: a replay in a preview still on, ordinary live launches and results, practice, Training Ground, First Flight, Restart from Pause, sign-in, who gets a preview, the attempt rules.
+- Tests: one new case in `scripts/test-guest-save.ts`, both layouts: website and shell, lobby, result and Space, the wait, the warp, the briefing, past patrols, training, the play page, each with the next deliberate launch. It failed on the code before. No earlier expectation changed. Fake replies and simulated pages only, the account change is a simulated event: nothing here says when the real app sends it. Not checked in a browser or on a device. Full `npm test` not run here.
+- Limits: a preview whose time runs out during the warp or under the briefing, with nothing else refreshing the mode, still flies that one free, as before. Nothing says why the lobby came back, there is no copy for it. The warp sound of a refused takeoff plays to its end.
+- Correction: the entry "A paused Daily restarts only in the mode it was flown in" below says a result's challenge line, share and clip date read the mode the flight took off in. That is not fully covered: challenge links, clip details and the rating prompt still read the current mode in places. Not changed here.
+- No new copy, stored shape unchanged. Commit: `git log --grep "chosen as a free preview"`.
+
+## 2026-12-20 PT: The briefing leaves the focus on Back
+
+- Why: a pilot who moved the focus to Back while the briefing was still animating lost it to Launch when the briefing became ready. Enter or Space then launched the ranked patrol and spent an attempt. The entry "A ranked Daily takes off only if chosen" below listed this as a limit.
+- What (`src/lobby/briefing.ts`): becoming ready focuses Launch only if Back does not have the focus.
+- Unchanged: the rest of the key handling, the ready delay, Launch focused by default, Escape, the pointer, the day the briefing was seen.
+- Tests: the Back case in `scripts/test-guest-save.ts`, both layouts and both keys, now also focuses Back first and presses once the briefing is ready. It failed on the code before. No earlier expectation changed. Fake replies and simulated pages only, not checked in a browser or on a device. Full `npm test` not run here.
+- No new copy, stored shape unchanged. Commit: `git log --grep "leaves the focus on Back"`.
+
+## 2026-12-20 PT: A paused Daily restarts only in the mode it was flown in
+
+- Why: a crew preview can end while its flight is paused, by its expiry or because another pilot signed in. Restart then replaced the free flight with a ranked one and spent an attempt. The other way round, a preview that arrived over a paused ranked flight let Restart replace it with a free one. An expiry during the warp kept sandboxing the next flight.
+- What (`src/main.ts`, Restart): `restartAllowed()` also compares the mode the flight took off in (`runIsPreview`) with the one on at that moment (`previewOnNow()`, the same rule `PREVIEW_ACTIVE` is refreshed from, clock included). So it is asked when Pause is drawn, at the press, after a wait and at the end of the warp. Refused, Pause stays or comes back over the same world, time, score, day, mode and token.
+- What (`src/main.ts`, result): a flight ends in the mode it took off in. Its score, local best, day record, medal, challenge line, share and clip date read `runIsPreview`, not the preview on by then. Without it a resumed rehearsal (`?day=`) could file as ranked, and a ranked flight under a new preview was never filed.
+- What (`src/ui.ts`, `src/style.css`): a disabled Restart on Pause looks off: muted label, dark fill, quiet border, no pointer, no gold on hover or press. Only that button.
+- Unchanged: Restart of a preview still on, practice, Training Ground, First Flight, past patrols, ordinary live flights, what Fly again on a result offers (the mode on by then), sign-in and who gets a preview.
+- Tests: one case in `scripts/test-guest-save.ts`, both layouts: a preview and a rehearsal that stay, end or arrive, then Resume and the result. It failed on the code before. No earlier expectation changed. Fake replies and simulated pages only, not checked in a browser or on a device: the style was checked in source. Full `npm test` not run here.
+- Limits: a preview that expires during the takeoff of a new launch still flies that one free, as before. Pause open while a preview ends keeps Restart enabled until it is pressed. Nothing says why it is off, there is no copy for it.
+- No new copy, stored shape unchanged. Commit: `git log --grep "in the mode it was flown in"`.
+
+## 2026-12-20 PT: A ranked Daily takes off only if chosen and still left to fly
+
+- Why: Enter or Space on the briefing's focused Back button launched the ranked patrol once the briefing was ready. And when another tab spent the last attempt while the briefing was open or during the takeoff, this page flew a fourth and asked for a run token.
+- What (`src/lobby/briefing.ts`): the same key handler goes back when Back is the button pressed, ready or not. A key held from before still does nothing.
+- What (`src/main.ts`): `launchAllowed()` asks the live attempt count again at Launch on the briefing and at the end of the warp, before the world is replaced. Refused, the lobby comes up with practice as usual, nothing spent or sent. The app's play page leaves once: the warp is cleared first, or it would leave on every frame. Nothing changed in Swift or the bridge.
+- Unchanged: the checks before the warp, Launch by key or pointer, Escape, the ready delay, the day the briefing was seen, the last attempt when it is still there, Gold with and without a cap, First Flight, Training Ground, practice, previews, past patrols, Restart from Pause.
+- Tests: one case in `scripts/test-guest-save.ts`, both layouts: both keys on Back and Launch, the last attempt gone under the briefing, after it and in a plain warp, then practice, the play page and First Flight. It failed on the code before. No earlier expectation changed. Fake replies and simulated pages only, not checked in a browser or on a device. Full `npm test` not run here.
+- Limits: two tabs that take off in the same instant can still both fly, the stored day has no lock. The briefing still moves the focus to Launch when it becomes ready, also from Back. The warp sound of a refused takeoff plays to its end. Nothing says why, there is no copy for it.
+- No new copy, stored shape unchanged. Commit: `git log --grep "only if chosen"`.
+
+## 2026-12-20 PT: A refused Restart keeps the paused flight
+
+- Why: Restart on a paused Daily ended the flight even when it could not start another. On the last attempt, or in practice after midnight, it went to Base (in the app, it left the play page). If another sign-in or midnight came first, it spent that pilot's attempt, or one of the next day. If another tab spent the last attempt during the warp, it flew a fourth.
+- What (`src/main.ts`): `restartAllowed()` answers for the flight in progress: same pilot, same patrol date, same kind (ranked or practice), and an attempt left if it needs one. It is asked when Pause is drawn, at the press, after a wait and at the end of the warp. Refused, Pause stays or comes back over the same world, time, score, token, date and pilot, with nothing spent or sent. This is shared code, so it covers the app's play page too. Nothing changed in Swift.
+- What (`src/ui.ts`): Restart stays in its place and is disabled when it cannot fly. After a refusal Pause is drawn again with no button focused.
+- What (pilot): the same sign-in, the same pilot signed in again, or a guest who signed up in flight may restart. A past patrol keeps its stricter rule: only the sign-in that picked it.
+- What (First Flight): its Restart stays free when the day's attempts were spent elsewhere. It went to Base.
+- What (resize): a resize during any Restart warp keeps the day's arena size.
+- Unchanged: Restart with an attempt left, practice, Gold with and without a cap, Training Ground, previews, past patrols, Fly again from a result, the lobby and calendar launches, Resume and Main menu over a waiting Restart.
+- Tests: one case in `scripts/test-guest-save.ts`, both layouts: ranked and practice, with the last attempt, the pilot or the day gone before the press or during the warp. It failed on the code before. No earlier expectation changed. Fake replies and simulated pages only, not checked in a browser or on a device. Full `npm test` not run here.
+- Limits: no style was added, and the plain button style has none for disabled, so a disabled Restart should look like an enabled one that does not answer. Nothing says why it is off, there is no copy for it. Pause open while the day or the last attempt goes keeps Restart enabled until it is pressed. The warp sound of a refused Restart plays to its end.
+- No new copy, stored shape unchanged. Commits: `git log --grep "refused Restart keeps"`. The second one only puts back the line that spends an attempt as `scripts/test-first-flight.ts` reads it.
+
+## 2026-12-20 PT: The briefing holds First Flight until it is answered
+
+- Why: with the lobby briefing on and the plain Skip, the briefing opened over a First Flight that kept flying. The end of the lesson, or hiding the tab, took the briefing off the screen but left it waiting: a touch pilot was stuck, and Enter over Pause launched the ranked patrol and spent an attempt.
+- What (`src/main.ts`): while the briefing is up the First Flight under it stands still, like behind a Flight School message, with no time to catch up afterwards. Pause does nothing over the briefing. Music comes back with the tab, as it does on the lobby.
+- Unchanged: the briefing itself (`src/lobby/briefing.ts`), its Back and Launch, the day it was seen, Pause everywhere else, the quick Skip, the briefing over the lobby or the calendar.
+- Tests: one case in `scripts/test-guest-save.ts`, both layouts. It failed on the code before. No earlier expectation changed. Fake replies and simulated pages only, not checked in a browser or on a device. Full `npm test` not run here.
+- Limits: First Flight stays marked done from the Skip, so Back from the briefing does not bring it back, as before.
+- No new copy, stored shape unchanged. Commit: `git log --grep "briefing holds First Flight"`.
+
+## 2026-12-20 PT: A launch taken back spends no attempt
+
+- Why: Back during the takeoff of today's patrol from the calendar showed the lobby, then took off anyway and spent an attempt. Resume while a Restart waited for the switch rows lost the flight to that Restart and spent a second one, or went to Base after the last one. A First Flight Skip waiting the same way could launch the ranked patrol over Pause or after Resume, and Restart from that Pause flew the patrol.
+- What (`src/main.ts`, calendar): Back during any takeoff leaves through `quitToMenu()`, as it already did for a past patrol.
+- What (Resume): leaving Pause always drops a Restart still waiting, not only on a past patrol. This is shared code, so it covers the app's play page too. Nothing changed in Swift, the bridge or the exit.
+- What (First Flight): Pause drops a Skip still waiting, and Restart flies First Flight again, free. First Flight stays marked done from the Skip, so a reload does not bring it back.
+- Unchanged: Restart left alone, Skip left alone or pressed again, the end of First Flight, Main menu, the waits before the warp, the briefing, past patrols.
+- Tests: one case in `scripts/test-guest-save.ts`, both layouts: Back during the takeoff, then Resume over a waiting Restart. It failed on the code before. No earlier expectation changed. The First Flight and play page scenarios are kept outside this repo, with Sam. Fake replies and simulated pages only, not checked in a browser or on a device. Full `npm test` not run here.
+- Limits: the warp sound already started still plays to its end. Resume cannot stop a Restart whose warp has begun. A direct Restart with no attempts left still goes to Base.
+- No new copy, stored shape unchanged. Commit: `git log --grep "launch taken back"`.
+
+## 2026-12-20 PT: A refused Restart leaves the paused past patrol to resume
+
+- Why: with a past patrol paused, another sign-in landing before Restart or during its warp sent the pilot to the lobby, and the flight was lost.
+- What (`src/main.ts`): the pilot who picked the patrol is checked at the press, after a wait and at the end of the warp. If Restart is refused, Pause stays or comes back with Resume and Main menu, over the same world, time, score, token, date and pilot. Nothing is flown, spent or handed to the new pilot, Gold or not.
+- What (waiting Restart): Resume on a past patrol drops a Restart still waiting, as Main menu already did.
+- What (resize): a resize during that warp keeps the day's arena size. It used the plain size, so THE PIT would have come back wider.
+- Unchanged: Restart by the same pilot, Fly again from a result, the calendar's own launches, live Daily, practice, arcade and native flights.
+- Tests: `npm run test:guest-save` unchanged. The Pause scenarios are kept outside this repo, with Sam: fake replies and simulated pages only, both lobbies, not checked in a browser or on a device. Full `npm test` not run here.
+- Limits: a refused Restart says nothing, there is no copy for it. The same pilot signing in again counts as another sign-in, so they can resume but not restart. Resume on a live flight still does not stop a waiting Restart, as before.
+- No new copy, stored shape unchanged. Commit: `git log --grep "refused Restart leaves"`.
+
+## 2026-12-20 PT: Calendar Back stops a past patrol's takeoff
+
+- Why: Escape still works on the calendar while it fades for a launch. It dropped the past patrol's date but not the warp, so the lobby came up and the flight took off anyway as today's ranked run, spending an attempt, even past the cap or for a pilot who had signed in since.
+- What (`src/main.ts`): Back during the warp of a past patrol leaves through `quitToMenu()`, which stops the warp and cancels the launch before the date goes. No flight, run token or attempt. The next launch is a new one, within its budget.
+- Unchanged: Back with no launch or with one still waiting, today's live patrol from the calendar, Escape in flight, the cap, keyboard navigation.
+- Tests: `npm run test:guest-save` unchanged. The Escape scenarios are kept outside this repo, with Sam: fake replies and simulated pages only, both lobbies, not checked in a browser or on a device. Full `npm test` not run here.
+- Limits: the warp sound already started plays to its end (2.1 s at most, plus its fade). Back during the warp of today's live patrol still shows the lobby and takes off, as before.
+- No new copy, stored shape unchanged. Commit: `git log --grep "calendar Back stops"`.
+
+## 2026-12-20 PT: The calendar and a picked past patrol stay with their pilot
+
+- Why: the calendar kept its server months for the whole page. After another sign-in it showed the earlier pilot's scores, their Gold controls, or an empty month it never asked for again, and a late month could cover a paywall or a flight. A past patrol picked by a Gold pilot still took off if another sign-in landed during the wait or the warp, or after Back.
+- What (`src/api.ts`): the page knows whether the GET /api/me of the sign-in held now was applied, and whether one is still out. Billing replies do not count, nor does a reply cut short.
+- What (`src/main.ts`, months): server rows and month reads belong to one sign-in, with one read at a time per month. A new pilot's visible month is asked for at once, in the background. Opening the calendar or turning to a month that failed asks again. All other redraws go through one check, each frame and when a month settles, only with the calendar in front. The briefing is never painted over.
+- What (`src/main.ts`, Gold): until the profile lands there is no archive launch, lock, offer, infinity or future day, unless the app itself says Gold. A token whose profile failed says the server could not be reached instead of "Signed out", and each opening tries that profile once more.
+- What (`src/main.ts`, launch): a past patrol keeps the sign-in that picked it, checked after the waits and at the end of the warp. If it no longer fits, the menu opens with nothing flown or spent. Each launch has a number, so a wait that was cancelled (Back, the menu) or replaced (a second tap, a refusal) stops there and never becomes today's ranked run. Fly again on a past patrol's result counts as a new pick by whoever presses it.
+- Unchanged: local days without an owner, `joinedAt` on a direct switch, tiers outside the calendar, billing sync, live Daily launches, attempts, native dates and the shell's returns to the menu.
+- Tests: one case in `scripts/test-guest-save.ts`, both layouts: an answered, an empty and a pending month across a pilot change, then reopened. It failed on the code before. No earlier expectation changed. Fake replies and simulated pages only: no real sign-in, not checked in a browser or on a device. Full `npm test` not run here.
+- Limits: a month that gets no reply at all after a press still counts as offline, so it is asked for again only once another request gets through. This device's own days can still be an earlier pilot's.
+- No new copy, stored shape unchanged. Commit: `git log --grep "calendar and a picked past patrol"`.
+
+## 2026-12-20 PT: The lobby tabs keep the board, the week and the launch
+
+- Why: going from Board to Patrol reads the board and the week again. If either reply was lost, the app counted as offline and refused the ranked launch; a lost board also hid the rows. A guest going from Wingmates to Board found an empty list. After a sign-in from Wingmates, Board showed no place for the new pilot and asked for nothing.
+- What (`src/main.ts`): the Patrol tab's refresh is a background read, so losing it keeps the rows, the week and the launch. Only that tab does this: `showMenu` takes no option, because buttons call it with their click event. The Board tab reads the board and the week once for a sign-in the lobby has not read for yet.
+- What (`src/ui.ts`): guest Wingmates keeps the lobby's rows, like the other pages opened from it. A sign-in still drops the week and the place of the pilot before.
+- Unchanged: the online check at launch, startup and every other way to the menu (a read lost there still counts as offline), attempts, the calendar and the popups.
+- Tests: one case in `scripts/test-guest-save.ts`, both result layouts on the tabbed lobby. It failed on the code before. No earlier expectation changed. Fake replies and simulated pages only, not checked in a browser or on a device. Full `npm test` not run here.
+- Limits: other requests lost on a tab (wingmates, the dossier) still count as offline until one gets through. After a lost read for a new pilot, their place waits for the next menu paint.
+- No new copy, stored shape unchanged. Commit: `git log --grep "lobby tabs keep"`.
+
+## 2026-12-20 PT: A checkout reply stays with its own paywall and pilot
+
+- Why: a checkout asked for before leaving the paywall still acted when its reply came. The address took the pilot away from a flight or a newer paywall, or opened the previous pilot's checkout under another sign-in. A refusal put its error on a reopened paywall and freed its buttons, or opened the password step over a flight, marking the pilot then signed in as a guest.
+- What (`src/main.ts`, `src/ui.ts`): a checkout remembers the paywall element and the sign-in it was sent from. Its reply counts only while that same paywall is in front, under that same sign-in, and no launch has begun (a launch keeps the old paywall attached while it fades). Otherwise there is no redirect, no `checkout_redirect` or `checkout_error` event, no error and no password step. If that paywall is still in front under another sign-in, the menu opens with the current pilot, and no dismissal is counted.
+- Unchanged: a pilot who waits gets the redirect, the error with another try, or the password step. The app guards, the manage portal, the billing sync, the server and the unused `onGoldPatrolWebCheckout` callback behave as before.
+- Tests: one case in `scripts/test-guest-save.ts`, both layouts: each answer while waiting, over a flight, on a reopened paywall, after a replaced sign-in and during a launch. It failed on the code before. No earlier expectation changed. Fake replies and simulated pages only: no real sign-in or checkout, not checked in a browser or on a device. Full `npm test` not run here.
+- Limits: ignoring a reply does not cancel a request the server already handled. A redraw that removes the paywall also drops its redirect, so the pilot chooses again. Space can still start a replay from behind a paywall. A page change already started, and coming Back from the checkout page, are separate.
+- No new copy, stored shape unchanged. Commit: `git log --grep "checkout reply stays with"`.
+
+## 2026-12-20 PT: A late sign-in keeps off the next screen, and the lobby shows the right pilot
+
+- Why: a login left with Back still opened its next screen when its reply came: the menu, the country step, Wingmates or the paywall with a checkout, even over a flight or another form. That late menu was also what showed the new pilot, so dropping it alone would leave the lobby on the old name, week and rank.
+- What (`src/community.ts`): a plain sign-in goes on only if its own form is still up, Back was not pressed and its session still holds. Otherwise the session is kept and nothing moves. A form whose sign-in was replaced waits for its last answer, then shows the menu as the pilot signed in. A refusal alone keeps its form and reason. The sign-in opened from a result is unchanged.
+- What (`src/main.ts`, `src/ui.ts`): after a sign-in, a late profile or a sign-out, the lobby in front is updated where it stands: header, launch, offers, orders, rank, week and board. Controls that did not change keep their focus. A launch, a flight or a result is never painted over. Another sign-in drops the server week and the personal rank, and a reply asked for by an earlier one no longer paints.
+- What (reads): a sign-in that lands with the menu, or a page opened from it, in front gets one background read of the board and history. If it is lost, the rows stay and the app does not count as offline (`dailyHistory` takes the same optional flag as the board). A later board that loads shows a card hidden by a failed one.
+- What (ways back): Powers, Settings, Feedback and the dossier keep the board rows and return to the current pilot. PATROL paints the menu with its reads. On `/fullgame` the badge follows a late sign-in, and its pages go back to it.
+- Tests: one case in `scripts/test-guest-save.ts`, both lobbies (the suite can now open the tabbed one on the website). It failed on the code before. No earlier expectation changed. Fake replies and simulated pages only: no real sign-in or checkout, not checked in a browser or on a device. Full `npm test` not run here.
+- Limits: a checkout already asked for before leaving can still redirect. The calendar's months and device history without an owner can be an earlier pilot's. An open dossier or Settings keeps the details it was drawn with. If a late profile is lost, the lobby shows offline until the menu is painted after another request gets through. A lobby painted offline has no board card until its next paint.
+- No new copy, stored shape unchanged. Commit: `git log --grep "late sign-in keeps off"`.
+
+## 2026-12-20 PT: A lobby read lost in flight no longer holds back a signed-in score
+
+- Why: the lobby's board and Daily history reads can still be out at launch. If one was lost during the flight, the app counted as offline and a signed-in pilot's score was never sent: the result stayed on "Scoring…" with no Retry.
+- What (`src/main.ts`, `submitRun`): a flight flown by the signed-in pilot always makes its first send, whatever the last request did. If that send fails, the existing message and Retry appear. Nothing is sent again without a press.
+- Unchanged: the launch gate, the pilot check, guest and practice flights, refusals, attempts and Retry itself.
+- Tests: one case in `scripts/test-guest-save.ts`, both layouts, each read lost in flight, with the first send answered or lost. It failed on the code before. No earlier expectation changed. Fake replies and simulated pages only, not checked in a browser or on a device. Full `npm test` not run here.
+- Limits: a pilot who really is offline at the end of a flight now sees the error and Retry instead of "Scoring…". The score still lives only on that result: leaving it or reloading loses the Retry, as before.
+- No new copy, stored shape unchanged. Commit: `git log --grep "lobby read lost in flight"`.
+
+## 2026-12-20 PT: A startup repair never creates a pilot
+
+- Why: an older guest with no key asks for a first one at startup, with the same request as a signup. If the account was deleted or renamed before the server handled it, the server created a new empty account under the old name. And if another tab signed in or out while the profile loaded, the repair put the earlier guest's sign-in back over that choice.
+- What (`src/api.ts`): startup asks only if this page's sign-in is still the device's, and sends only `{repairCallsign}`. The checks on the reply are unchanged. The result screen's save sends what it did before.
+- What (`server/index.mjs`, `POST /api/auth/guest`): a body with `repairCallsign`, whatever its value, is a repair and never a signup. The account is looked up once the body is in, and must be the one the session was for. Otherwise 409: missing, renamed, another pilot's, registered or already holding a key. Never a 401, which the app reads as signed out. A malformed name, or any signup field beside it, is a 400. Same rate limit, same code to bind and answer.
+- Tests: `scripts/test-guest-reclaim.mjs` against the real route with its own temporary database, including an account removed, renamed or replaced while the request body is on its way. It no longer prints the reply that holds a key. `scripts/test-guest-save.ts` checks the startup message and the other tab, in both layouts. No earlier expectation changed. Synthetic accounts and simulated pages only, not checked in a browser or on a device. Full `npm test` not run here.
+- Older clients: they still send a signup at startup, which the server cannot tell from a press, so they can still create the empty account until they reload or the app is updated.
+- Older servers: they answer the new request with a 400. The guest stays signed in without a key, and the next startup asks again.
+- Limits: the first key is handed out once. If that reply is lost the server holds a key the device never got, and only a sign-in still held there opens the account. Still one key slot per device, so a guest is not repaired while another guest's key is in it.
+- No new copy, no migration, stored shape unchanged. Commit: `git log --grep "startup repair never creates"`.
+
+## 2026-12-20 PT: A form acts only for the pilot it shows
+
+- Why: a sign-in that landed late could sit behind a form opened for an earlier one. Save, Set password, Sign out, the password step before Gold and the country step then acted on the new pilot, and country Confirm or Skip filed an unsaved score for them. With two sign-ins out at once, the first profile to arrive filed the score for the other pilot or opened the country step over their login. A save that answered after Back put the menu over a later screen or flight, and a pilot renamed in mid-flight was asked to save instead of being filed.
+- What (`src/community.ts`): each form keeps the session it was built for and compares it at the press. A stale profile (its Unlock Gold Patrol button too) sends nothing and shows the current profile or the login. A stale password step returns to the paywall. A stale country step returns to the unsaved result, which asks before saving, or to the menu. After a save, the page moves on only if that same screen is still up and Back was not pressed. Delete keeps its check.
+- What (sign-ins, `src/api.ts` and `src/community.ts`): `login`, `register` and `googleSignIn` return the session they made. If another one replaced it while the profile loaded, the reply goes no further: an unsaved result comes back and asks, a plain login stays up for the sign-in that holds.
+- What (`src/main.ts`, `flownByCurrentPilot`): the same session is the same pilot, whatever the name. Under a later session the name at launch still decides, and a guest's flight is still never filed without asking.
+- Tests: three "session:" cases in `scripts/test-guest-save.ts`, in both layouts. No earlier expectation changed. Fake replies and simulated pages only: no real sign-in, account change or checkout, not checked in a browser or on a device. Full `npm test` not run here.
+- Limits: a session renewed at startup under an open form costs one extra press. After a rename whose screen was left, the lobby can show the old name until it is drawn again. A login given up on with no score waiting can still open its next screen late. The trail picker, a rename after a score was sent, and a checkout request already sent are separate work.
+- No new copy, stored shape unchanged. Commit: `git log --grep "acts only for the pilot it shows"`.
+
+## 2026-12-20 PT: Deleting a guest also ends the sign-in their own repair brought
+
+- Why: an older guest with no key gets a new sign-in and their first key at startup. If that reply came while Delete account was out, the deletion no longer recognized the page's sign-in: the deleted pilot still showed as signed in, with a dead sign-in and key on the device. Also, a new guest whose signup left under the session of an account then deleted lost their only key.
+- Correction to the two entries below: the first gap was not "as before". At `ca863966` a deletion cleared whatever the page and device held, this guest's renewal included. It broke in `2619001`, which limited a deletion to the sign-in that asked.
+- What (`src/api.ts`): the server gives an existing guest a first key only with a session of their own, so a reply with `existing` and a key is for the account that asked. A deletion still out for that session takes over the new sign-in and key, and ends those when it succeeds. The page's sign-in, the device's token and the key are still compared one by one, so a later sign-in, another tab or another key stays. A refused deletion changes nothing. The proof is in memory and goes with the deletion's reply.
+- What (late keys, `src/api.ts`): after a deletion, only an existing guest's late key is dropped. A new guest's is kept in an empty slot. The abandoned sign-in and score stay abandoned.
+- Tests: the startup repair case in `scripts/test-guest-save.ts`, both layouts, now also has the repair answer first: deletion succeeds, is refused, another tab signs in, a later login, and a sign-out before the repair. All but the refused one failed on the code before. No earlier expectation changed. The new guest's late key has no permanent case here.
+- Fake replies and simulated pages only: no account was deleted, not checked in a browser or on a device. Full `npm test` not run here.
+- Limits: still one key slot per device. A repair made in another tab is not seen by this page's deletion, so it can leave a dead sign-in or key there. A guest who signs out and back in with their key while the deletion is out counts as a later sign-in and stays until the server refuses it.
+- No new copy, stored shape unchanged. Commit: `git log --grep "sign-in their own repair brought"`.
+
+## 2026-12-20 PT: A deletion holds back only its own guest's late key
+
+- Why: a guest who left the result before the signup reply came could lose the name for good. If any account was deleted from the page meanwhile, the late key was dropped, even when the deleted pilot was someone else. The server hands a new guest's key out once, so the next save under that name was refused.
+- What (`src/api.ts`): the page remembers the sessions whose account it deleted (their page numbers, in memory only) in place of one count of deletions. A late key is dropped only when the session that asked for it is one of them. Sign-out and refused deletions hold nothing back. Still never over another key, and the abandoned sign-in and score stay abandoned.
+- Tests (`scripts/test-guest-save.ts`, both layouts): the case that required the unrelated guest's key to be lost is renamed and now requires it to be kept, the later sign-in to stay, and one filing when the guest saves again. It fails on the code before. A new case covers a late startup repair: nothing comes back for a deleted guest, and the key is kept after a plain sign-out. In the late deletion case, the same name saved again is now a new account with a new key, as on the server.
+- Fake replies and simulated pages only: no account was deleted, not checked in a browser or on a device. Full `npm test` not run here.
+- Limits: one key slot per device, so a late key that finds another key there is still lost. A startup repair that answers before the deletion does still leaves its new sign-in and key behind, as before. A guest deleted under another session, or in another tab, can leave a dead key. Edits from a stale profile and a reopened profile are separate work.
+- No new copy, stored shape unchanged. Commit: `git log --grep "holds back only its own guest"`.
+
+## 2026-12-20 PT: Delete account only ever deletes the pilot on screen
+
+- Why: a login that landed late could leave the earlier pilot's profile up while Delete account asked for, and deleted, the pilot signed in now. A deletion's reply also cleared whatever sign-in and guest key the device held by then, another tab's included, and put the menu over a later flight. Deleting a password pilot took an earlier guest's key, so that guest could never sign back in.
+- What (`src/community.ts`): the profile remembers the session it was built for. If it differs at the press, the current profile or the login comes up, with no question and no request. After a deletion, the account bookkeeping runs only if it ended this page's session, and the menu comes up only if the profile is still on screen.
+- What (`src/api.ts`, `deleteAccount` only): success ends the page's session only if it is still the one that asked, and drops the device's token only if it is still that one. It drops the guest key only if the pilot was a guest, this page owned the device at the press, and the same key is still stored. It returns whether it ended the page's session.
+- Tests: seven "session:" cases in `scripts/test-guest-save.ts`, in both layouts. Six failed on the code before; ordinary guest deletion passed and stays covered. No earlier expectation changed. Fake replies and simulated pages only: no account was deleted, not checked in a browser or on a device. Full `npm test` not run here.
+- Limits: a guest with no key of their own, or two guests saved in a row on one device, share one key slot, so a deletion can keep a dead key or drop the other guest's. Comparing a stored value and removing it are two steps, so another tab writing exactly between them can still lose. Someone who left the profile for the menu before the reply sees the deleted pilot there until it is drawn again.
+- No new copy, stored shape unchanged. Commit: `git log --grep "only ever deletes the pilot on screen"`.
+
+## 2026-12-20 PT: An earlier pilot's request no longer blocks the next pilot's score
+
+- Why: a profile save still out when its pilot signed out could fail during the next pilot's flight. It marked the server offline, so that flight's score was never sent and the result stayed on "Scoring…". In the app, a 401 to an earlier sign-in's request also reported the new one as rejected.
+- What (`src/api.ts`, `request` only): a lost request marks the server offline, and a 401 is reported, only while the sign-in that sent it is still the one held. The 401 check runs after the body is read. Any reply still marks the server online, whoever sent the request: after a lost connection, the sign-out's own reply can be the only one that opens the Daily again.
+- Tests: two "session:" cases in `scripts/test-guest-save.ts`, in both layouts; they failed on the code before. No earlier expectation changed. Simulated pages only: not checked in a browser or on a device. Full `npm test` not run here.
+- Limits: a lost connection first noticed by an earlier sign-in's request now shows only at the current pilot's next request. Clip uploads keep their own rule. Account deletion, and a late reply that moves the same pilot off their screen, are separate work.
+- No new copy, stored shape unchanged. Commit: `git log --grep "no longer blocks the next pilot"`.
+
+## 2026-12-20 PT: A session that ends takes only itself along
+
+- Why: Sign out waited for the server, then cleared whatever sign-in the page and the device held by then. A pilot who signed in meanwhile, on the page or in another tab, was signed out, and the late menu could cover another screen or a flight. A sign-in refused at startup removed another tab's newer one. A profile save that answered late put the old pilot back on the page, and the password step before Gold went on to checkout as the next pilot.
+- What (`src/api.ts`): `logout` sends its request with the old token, clears the page at once and ignores the reply. It and the startup refusal drop the device's token only while it is still this page's. `updateProfile` writes nothing if the session changed while it was out. A lost sign-out request no longer marks the server offline.
+- What (`src/community.ts`): the web Sign out button goes to the menu at once. The password step, the country step and the profile's Save stop when the session changed. Same-session flows, Skip and the app's native account route are as before.
+- Tests: three "session:" cases in `scripts/test-guest-save.ts`, in both layouts; they failed on the code before. The fixture now handles sign-out and never repeats a token. No earlier expectation changed. Simulated pages only: not checked in a browser or on a device. Full `npm test` not run here.
+- Limits: if the sign-out request is lost, the old token stays valid on the server. Comparing the device's token and removing it are two steps, so a sign-in from another tab exactly between them can still be lost. A tab never adopts another tab's pilot: it shows signed out until it is reloaded. Deleting an account still removes whatever token the device holds.
+- No new copy, stored shape unchanged. Commit: `git log --grep "takes only itself along"`.
+
+## 2026-12-20 PT: The daily board test no longer depends on the time of day
+
+- Why: `test:slice4-funnel` needed at least one bot on the live daily board. Bots join through the day, so the board is rightly empty early in a patrol. On December 20 the first arrives at 3:27:45 AM Vancouver time, and the test failed before that. The game is right.
+- What (`scripts/test-slice4-funnel.ts` only): the test's own server runs on the December 20 patrol with a stopped clock that only the test moves. The same real route is read 1 ms before the first arrival (the guest, no bots), 5 seconds after it (exactly the bots due), and 5 seconds after the last (all 21). The 5 seconds is the board's own cache. Rows are compared with the schedule by name, score and time.
+- The check on times (35 to 170 seconds) and ladder tiers (1 to 4) is unchanged and now always reads the full board.
+- Checked by changing the server in memory: a late, early, missing or stale bot, a 300 second time and a tier 5 each fail the test.
+- Limits: one fixed patrol, so the live part no longer samples a new date each day. Arrivals come from the game's own schedule, so this does not judge the schedule itself. Full `npm test` not run here.
+- No server, scheduling or CI change. Commit: `git log --grep "no longer depends on the time of day"`.
+
+## 2026-12-20 PT: The challenge server test passes between the two midnights
+
+- Why: `test:challenge-server` failed in winter from midnight to 1 AM Vancouver time. Challenge links are counted by patrol date (Los Angeles). The dashboard with no date opens on the Vancouver day, which is then already the next date, so the test read a day with no links. Both dates are intentional and the server is right.
+- What (`scripts/test-challenge-server.mjs` only): the event totals and patrol number are read through the admin route with the fixture's patrol date. The switch-off case reads the same date and now compares every counter, where it only checked `on`. A new check opens the dashboard with no date, on the day `ptDateBounds()` gives, after that day gets one link of its own. It expects only that link when the dates differ, and the fixture totals plus that link when they agree.
+- Checked at simulated times before, inside and after the gap in December, and in July. Full `npm test` not run here.
+- For the dashboard's reader: during that hour its default view does not include the patrol still being flown. Pick the previous date to see it.
+- No server, timezone or CI change. Commit: `git log --grep "between the two midnights"`.
+
+## 2026-12-19 PT: A past patrol keeps its own result, today keeps its record
+
+- Why: a past patrol flown from the calendar, or on the app's `?date=` page, was recorded as one of today's flights. A tied or higher score replaced today's best and rank, and a low one showed today's medal. Its share and the app's `gameOver` message named today's patrol, medal and attempt. With Gold and the three ranked attempts spent, its result said "All patrols complete" instead of offering Fly again. A past patrol refused offline stayed selected, so the next Daily launch flew it.
+- What (`src/main.ts`): the frozen flight's `archive` flag now keeps it out of today's best and off today's share rank. Its medal and goal come from its own score and that patrol's thresholds, with no rivals and no "best today". Its share has no attempt number (0, which the text already leaves out). Web and app shares take the patrol number from the flight's own day. Its result shows no attempts left, also when a live reply corrects today behind it. The offline refusal clears the selected date.
+- Same rules as before for who may fly a past patrol, filing, the rank and date on its result, all-time bests, free deaths, and today's cap and practice at Base.
+- Side effect: the app's page opened on today's date counts as a past patrol once midnight passes, as it already did for filing. A flight that ends there after midnight no longer writes to the new day, and its share has no attempt number.
+- Tests: four "past patrol" cases in `scripts/test-guest-save.ts`, in both layouts. No earlier expectation changed. Simulated page only: not checked in a browser, in Swift or on a device. Full `npm test` not run here.
+- Follow-up: the original square card labels the mutator "TODAY'S MUTATOR" on a past patrol too. Copy was out of scope.
+- No new copy, stored shape unchanged. Commit: `git log --grep "past patrol keeps its own result"`.
+
+## 2026-12-19 PT: A guest's launches move whole to the pilot they are saved as
+
+- Why: on a device where another pilot flew today and signed out, a guest who saved as someone new got the right count but the other pilot's attempt number ("attempt 3/3" for a first flight) in the stored best, both shares and the app's copy. With a second flight launched while the signup was out, an early death there was not handed back, so ranked play locked after two filings.
+- Cause: the new pilot's profile makes the day theirs before the first score is sent, when the guest's launches have no sign-in yet. The send then bound them to the new pilot and the count included them, but each still named the old owner, so the refund check refused it. The number a launch took on the old owner's day was also kept for good, by the launch and by the result's share.
+- What (`src/save.ts`): one step, `adoptSpends`, charges a pilot's day with the launches of their sign-in it does not count yet, in launch order, after what the day already holds. It runs when a day is claimed, and when a score leaves on a device that is still this page's with the day already under that pilot's name. Only a launch that cannot be on the board yet adds to the count. A launch from another owner's day is renumbered and marked as moved. A day nobody owned, and a pilot coming back to their own day, keep their quits and numbers.
+- What (`src/main.ts`): a moved flight's share takes its new number instead of the larger of the two, also when a profile lands under the result. If the first send fails, the result and the app get the corrected day without waiting for a reply.
+- Tests: three new "day:" cases in `scripts/test-guest-save.ts`, in both layouts. No earlier expectation changed. Not checked in a browser or on a device. Full `npm test` not run here.
+- Limits: memory only, as before. After a reload an earlier launch is only part of the stored count. A guest flight from before the one that is saved does not move to the new pilot. Switching to another pilot and back starts the day over from the server's count, so a quit can be missing there. Until a guest picks a pilot, the result still counts on the day of the pilot who signed out.
+- No new copy, stored shape unchanged. Commit: `git log --grep "launches move whole"`.
+
+## 2026-12-19 PT: Attempts, refusals and bests stay with the flight's own pilot
+
+- Why: review of the attempt correction found five gaps. A signed-in score refused for good (a two second flight, a rejected session) kept a Retry that could not work and blocked the next key. A tab left open under one pilot could charge, refund or record on the day of the pilot who had since signed in on the device. An attempt number could be refreshed from another pilot's flight. A flight sent third before reset but filed first after it was shared as attempt 3. A best known only from the server was shared with time 0:00 and x1.0.
+- What (refusals, `src/main.ts`): signed-in refusals use the guest path's refused line and reason, with no Retry, and Space or Enter flies again. The Daily cap is handled first. Any other 429, an offline send and an uncertain reply keep Retry as before.
+- What (stored day, `src/save.ts`, `src/main.ts`): launch, refund and death write to the stored day only when the device is still this page's, or the day carries this pilot's callsign. Each launch remembers which day counted it, so a refund goes back there or nowhere. A refund never takes the day below what the server counted. A stale tab keeps flying, and its medal and attempt come from its own flights. Its launch check still reads the stored count, so no launch is newly blocked.
+- What (matching): attempt refreshes and dropped results prefer the flights of the sign-in that sent them, among launches the stored day counted. A guest flight keeps its attribution after sign-in. A flight with no known pilot is not filed under one the device switched to.
+- What (after reset): a flight filed on another patrol takes the attempt number the server counted there, first send or Retry. A late reply to another flight no longer changes the result in front. Signed-in sends stay undated.
+- What (`src/share.ts`, `src/shareCardV2.ts`, `src/ui.ts`): time 0 means unknown, so the lobby omits the time, and the share text and both cards omit time and peak. A real x1.0 peak, or a run with attempt 0, keeps its details. The stored shape is unchanged.
+- Tests: seven new cases in `scripts/test-guest-save.ts`, in both layouts, and a time 0 block in `scripts/test-share-card.ts`. The fake page gained a `FileReader`. No earlier expectation changed. `npx tsc --noEmit` and the related share, practice, result, lobby and shell tests pass. Full `npm test` not run here. Not checked in a browser.
+- Limits: a stored day with no owner is still taken over by whoever signs in. A stale tab numbers its launches from its own page and the server's replies, so a quit before a reload is unknown to it. An older server sends no `daily`, so a flight filed after midnight there keeps its launch number.
+- No new copy. Commit: `git log --grep "flight's own pilot"`.
+
+## 2026-12-19 PT: A filed Daily corrects the day's attempts and best
+
+- Why: a guest who signed in to file a Daily kept the guest's own count. With earlier filings from another device, the result offered ranked flights the server would refuse, held practice back, and showed a refused score as the day's best with a medal. The old sync also lent one flight's time, rank and attempt to another's score.
+- What (`server/index.mjs`): a ranked Daily filing answers with `daily: { date, used, best }`, read in the same transaction. The cap refusal keeps its 429 and sentence, and adds `code: "DAILY_LIMIT"` and the same `daily`. Nothing else in the replies, the rules or the database changes.
+- What (`src/save.ts`): each ranked launch from this page is remembered in memory with what is proven about it, and the count is worked out from those facts plus what the server reports. Adding the reply to the local count charges a flight twice; taking the larger of the two drops a quit. The stored shape is unchanged. A best this device cannot place has time 0, multiplier 1, no rank and attempt 0 (unknown).
+- What (`src/api.ts`, `src/main.ts`): replies write only under the sign-in that sent them, on a device still theirs, and on the day the server names. At the cap there is no Retry, and no medal, rank or attempt is claimed for the refused score. An older server's cap is known by its exact sentence only. The app's copy of the day is sent again after a correction.
+- What (`src/ui.ts`): both result layouts and an open lobby are corrected in place. The two layouts now share the code for their main action.
+- What (keys): Space and Enter no longer leave a score that waits for its Retry, wherever the focus is. The buttons still do.
+- Also: an early death on a past patrol no longer hands back one of today's attempts.
+- Tests: new "day:" cases in `scripts/test-guest-save.ts` in both layouts, the real route on a temporary database in `scripts/test-slice2-gameplay.ts`, the share's attempt line in `scripts/test-share-card.ts`. One earlier expectation changed: after a cap refusal the day has no best instead of the refused one. `npx tsc --noEmit` passes. Full `npm test` not run here. Not checked in a browser.
+- Limits: launches in another tab, or before a reload, are known only through the stored count, so a quit there can be missing next to another device's filings. A launch made while a save is still out can be refused later. An unplaced best is shared with time 0:00 and x1.0. A callsign change counts as another owner of the stored day.
+- No new copy. Commit: `git log --grep "Daily attempts follow the server"`.
+
+## 2026-12-19 PT: A result stays on its own patrol, and its actions work when shown
+
+- Why: review of the first guest save found five gaps. A signed-in flight filed after midnight was labelled with the day before and left out of the new day's record. Space did nothing on a saved rank despite the hint. The challenge button asked for a name with no field left. An older guest's first key was dropped when the session changed during startup repair. A direct login showed the save question again while the score was already out.
+- What (patrol date, `src/main.ts`): the signed-in web request is unchanged and still undated, so the server files it on its own day. The result now takes the patrol date of each send, Retry included, and uses that one date for the rank, the local record, the share and the challenge link. A late reply keeps the date of its send. A guest flight that ends after its patrol keeps that patrol's mutators, medal and share number, and no longer enters the new day's record, where it could take a later flight's rank. A closed patrol is shared without "#N today".
+- What (keys, `src/main.ts`, `src/ui.ts`): a new Space on a settled rank flies again. Ignored: any key within half a second of the form being replaced or of coming back from sign-in (the existing intro skip beat), held keys, Enter on the rank slot, and Space there while a score can still be saved or retried.
+- What (challenge button): it offers the name only while there is a form to type it in, is held while a save is out, is hidden when neither applies, comes back with the form, and becomes the send-back after a save.
+- What (login, `src/main.ts`): after a direct login the result comes back on "Scoring…". A login that lands after Back still asks first.
+- What (`src/api.ts`): a first key that arrives after the session changed is kept for an older guest too, only in an empty slot and never after an account was deleted on this page.
+- Tests: eight new cases in `scripts/test-guest-save.ts`, in both layouts. 38 of its 342 checks fail on the 8bcf904 client. No earlier check changed. Pictures on the fake page now fail to load instead of never answering, so the share can be read. Not checked in a browser.
+- Limits: the reply does not name the day it was filed on, so a wrong device clock, or a request on its way as midnight passes, can still show the other day. A signed-in Retry after a lost reply can still file twice. One device holds one guest key, so the first key stored wins. Attempt counts across midnight are unchanged.
+- Commit: `git log --grep "Result lifecycle"`.
+
+## 2026-12-19 PT: First guest save keeps its flight, pilot and keys straight
+
+- Why: a guest's first save could send twice, launch a flight from Enter or Space, file or rank the wrong flight, adopt a pilot after leaving, store a cut signup reply, or claim a save that was not confirmed. The Save button also squeezed the name field in the current result layout.
+- What (`src/main.ts`): each result is frozen as a `FinishedRun` (numbers, patrol date, run token, run index, pilot). Replies act on that record and paint only while its result is up. One guest signup at a time across results. A flight that began as a guest asks before filing under a pilot who signed in later. Flights started signed in still file themselves.
+- What (`src/api.ts`): signup replies are checked before the session or device key changes, and ignored if either changed meanwhile. `scoreFailure()` allows a guest-flow Retry only for the exact per-minute 429 or a request that never left the device. A failed background board read no longer marks the server offline.
+- What (`src/ui.ts`, `src/input.ts`, `src/community.ts`, `src/style.css`): the form stays in place through both requests and focus moves to the rank slot when it is replaced. Enter and Space on buttons, links and community screens no longer reach the launch shortcut. Back from a result's sign-in restores that result without replaying it. Save is sized to its label in the guest row.
+- Tests: new `scripts/test-guest-save.ts` (in `npm test`) runs the real client on a small fake page (`scripts/lib/fake-page.ts`) in both result layouts, plus one pass against the real server on loopback. A run of the 254-check draft against the 64669bc client failed 122 checks. `test-app-shell.ts` follows the new `showAuth` signature. `npx tsc --noEmit` and `npm test` pass. Not checked in a browser.
+- Limits: a signup reply lost after the server made the account leaves that name without a key, which needs server support. A score whose reply is lost stays unconfirmed and is not resent. Attempt-count reconciliation and the midnight policy are unchanged.
+- Follow-ups: new result copy needs approval. Commit: `git log --grep "First guest save"`.
 
 ## 2026-12-06 PT: Slice 5 iOS 1.2 web-shell edge-case fixes
 

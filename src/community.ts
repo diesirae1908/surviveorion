@@ -281,6 +281,7 @@ export class CommunityUi {
     this.root.appendChild(screen);
 
     this.currentScreen = screen;
+    this.leaving = null;
     this.backAction = onBack;
     if (onBack && this.navDepth === 0) {
       history.pushState({ orion: "community" }, "");
@@ -350,7 +351,7 @@ export class CommunityUi {
     return {
       press,
       /** `ends`: the work signs the pilot out, so `next` also runs when nobody is signed in after it. */
-      act: (work: () => Promise<void>, next: () => void, ends = false): void =>
+      act: (work: () => Promise<unknown>, next: () => void, ends = false): void =>
         press(() => {
           void this.guard(error, async () => {
             await work();
@@ -380,7 +381,7 @@ export class CommunityUi {
     if (hasGoogle) {
       const gwrap = this.el("div", "google-wrap hero");
       body.appendChild(gwrap);
-      void this.mountGoogleButton(gwrap, auth, onDone);
+      void this.mountGoogleButton(gwrap, auth, onDone, onBack);
       body.appendChild(this.el("div", "field-hint center", "One tap, takes 5 seconds"));
     }
 
@@ -519,6 +520,7 @@ export class CommunityUi {
     wrap: HTMLElement,
     auth: AuthForm,
     onDone: () => void,
+    onBack?: () => void,
   ): Promise<void> {
     const google = await this.loadGoogle();
     if (!google) {
@@ -536,7 +538,7 @@ export class CommunityUi {
           ["google", resp.credential],
           () => this.api.googleSignIn(resp.credential, guessCountry()),
           // Google gives us no reliable location: confirm country for new pilots
-          (isNew) => (isNew ? this.showConfirmCountry(onDone) : onDone()),
+          (isNew) => (isNew ? this.showConfirmCountry(onDone, onBack) : onDone()),
         );
       },
     });
@@ -550,11 +552,12 @@ export class CommunityUi {
 
   /**
    * Post-signup step: confirm the guessed country (all-cases geo). It has no Back, so once another pilot is
-   * signed in both buttons go to the menu. `onDone` can file a guest's score, and that was for this pilot.
+   * signed in both buttons leave the way the login form's Back would (a result that sent it asks who its
+   * score is for; else the menu). `onDone` can file a guest's score, and that was for this pilot.
    */
-  showConfirmCountry(onDone: () => void): void {
+  showConfirmCountry(onDone: () => void, leave: () => void = this.onBack): void {
     const { screen, body, error } = this.screen("WHERE DO YOU FLY FROM?", null);
-    const account = this.accountScreen(error, this.onBack);
+    const account = this.accountScreen(error, leave);
     body.appendChild(
       this.el("div", "field-hint", "Your country places you in its country leaderboard. You can change it anytime."),
     );
@@ -602,10 +605,13 @@ export class CommunityUi {
       if (!this.api.goldPatrolUnlimited) {
         body.appendChild(
           this.button("Unlock Gold Patrol", false, () => {
-            this.onBack();
-            window.dispatchEvent(
-              new CustomEvent("orion-open-gold-patrol-paywall", { detail: { source: "wingmates" } }),
-            );
+            // the paywall opens for the pilot on screen only
+            account.press(() => {
+              this.onBack();
+              window.dispatchEvent(
+                new CustomEvent("orion-open-gold-patrol-paywall", { detail: { source: "wingmates" } }),
+              );
+            });
           }),
         );
       }
@@ -650,7 +656,15 @@ export class CommunityUi {
     } else {
       body.appendChild(
         this.button("Sign out", false, () => {
-          account.act(() => this.api.logout(), done, true);
+          account.press(() => {
+            // signed out here at once (Api.logout clears before it sends): the menu now, once. Its reply
+            // settles with the network and navigates nothing; it is announced only if nobody signed in since
+            const out = this.api.logout();
+            if (this.stillUp(error)) this.onBack();
+            void out.then(() => {
+              if (!this.api.holdsSession) this.onAuthChange();
+            });
+          });
         }),
       );
     }

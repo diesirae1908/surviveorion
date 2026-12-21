@@ -998,17 +998,26 @@ const routes = {
   // only when the request carries a valid session for that same user id.
   // Names protected by a password, Google, or Clerk stay locked to their
   // owner as before.
+  // `reopenCallsign` in place of `callsign` only ever reopens an existing
+  // guest, never creates one: with its device secret (an explicit reopen),
+  // or, for the app's own startup request for a pre-lock guest's first
+  // secret (no key), only for the session holder of that same account.
   "POST /api/auth/guest": async (req, res, user) => {
     if (!authRateLimitOk(clientIp(req), "guest", 10)) return json(res, 429, { error: "slow down" });
     const { callsign: newName, reopenCallsign, country = "", guestSecret } = await readBody(req);
     // Recovery deliberately omits the signup field so even an older server cannot create a replacement.
     const reopening = reopenCallsign !== undefined;
+    // a reopen and a signup are separate requests: both names at once is neither
+    if (reopening && newName !== undefined) return json(res, 400, { error: "a reopen takes no signup callsign" });
     const callsign = reopening ? reopenCallsign : newName;
     if (typeof callsign !== "string" || !CALLSIGN_RE.test(callsign.trim()))
       return json(res, 400, { error: "callsign must be 3-20 letters, digits, - or _" });
     if (typeof country !== "string" || !COUNTRY_RE.test(country))
       return json(res, 400, { error: "invalid country" });
 
+    // `user` was read before the body arrived: the account may be gone, renamed
+    // or replaced since. Each refusal below is a 409, never a 401, which the
+    // app would take for a sign-out.
     const existing = store.getUserByCallsign(callsign.trim());
     if (existing) {
       // Reclaiming an already-existing account, not creating or renaming
@@ -1540,7 +1549,14 @@ const routes = {
           }
           return {
             errorStatus: 429,
-            errorBody: { error: "daily attempt limit reached, next patrol at midnight Pacific", code: "DAILY_LIMIT" },
+            errorBody: {
+              // clients already out there match this sentence: keep it word for word
+              error: "daily attempt limit reached, next patrol at midnight Pacific",
+              code: "DAILY_LIMIT",
+              // used: attempts charged on this patrol (stored scores or the callsign ledger, the higher).
+              // Not the stored count a conditional save compares: that is `filed`, on its own replies.
+              daily: { date: dailyDate, used: filedBefore, best: store.getUserCombinedDailyBest(user.id, dailyDate) },
+            },
           };
         }
       }
@@ -1591,7 +1607,12 @@ const routes = {
         store.awardBadge(user.id, id),
       );
       const best = store.getUserBest(user.id, run.mode, gameMode);
-      return { errorStatus: 0, unrankedLegacy: false, worldRank, newBadges, ordersResult, best };
+      // The day as this filing left it, read under the lock so no other filing slips in between.
+      // `used` counts the ledger too (the cap's view); `filed` in the reply is stored scores only.
+      const daily = dailyDate
+        ? { date: dailyDate, used: filedBefore + 1, best: store.getUserCombinedDailyBest(user.id, dailyDate) }
+        : null;
+      return { errorStatus: 0, unrankedLegacy: false, worldRank, newBadges, ordersResult, best, daily };
     });
 
     if (txResult.receipt) return replyFromReceipt(res, txResult.receipt, user, run, body);
@@ -1608,7 +1629,7 @@ const routes = {
     }
 
     if (dailyDate) invalidateDailyBoard(dailyDate);
-    const { worldRank, newBadges, ordersResult, best } = txResult;
+    const { worldRank, newBadges, ordersResult, best, daily } = txResult;
 
     // Daily Patrol returns combined daily rank and skips all-time worldRank /
     // countryRank scans; non-daily Classic and Iron Rain keep all-time ranks.
@@ -1628,6 +1649,7 @@ const routes = {
           }),
       newBadges,
       ...(ordersResult ? { orders: ordersResult } : {}),
+      ...(daily ? { daily } : {}),
     });
   },
 

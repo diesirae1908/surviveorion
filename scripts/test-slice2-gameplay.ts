@@ -839,6 +839,61 @@ try {
     archiveOk && archiveScores[0]?.n === 4,
     `archiveCount=${archiveScores[0]?.n}`,
   );
+
+  // How a Daily filing leaves the day, and how the limit says it: `daily`
+  const register = async (callsign: string): Promise<string> =>
+    (await srv!.call("POST", "/api/auth/register", { body: { callsign, password: "password123", country: "CA" } })).body.token;
+  const file = (token: string, score: number, extra: Record<string, unknown> = {}) =>
+    srv!.call("POST", "/api/scores", { token, body: sampleRun(score, { fairnessAware: true, ...extra }) });
+  const saysDay = (r: { body: any }, used: number, best: number) =>
+    JSON.stringify(r.body.daily) === JSON.stringify({ date: today, used, best });
+  const sentence = "daily attempt limit reached, next patrol at midnight Pacific";
+
+  const dayToken = await register("DayFactsS2");
+  // the best is on the other board: one Daily best covers both
+  for (const [i, [score, mode]] of ([[30, "mobile"], [10, "desktop"], [20, "desktop"]] as const).entries()) {
+    const r = await file(dayToken, score, { mode });
+    check(`Daily filing ${i + 1} says used ${i + 1}, best 30`, r.status === 200 && saysDay(r, i + 1, 30), JSON.stringify(r.body));
+  }
+  const capped = await file(dayToken, 62);
+  check(
+    "the limit says DAILY_LIMIT, used 3 and the filed best, in the same words as before",
+    capped.status === 429 && capped.body.error === sentence && capped.body.code === "DAILY_LIMIT" && saysDay(capped, 3, 30),
+    JSON.stringify(capped.body),
+  );
+  const oldClient = await file(dayToken, 62, { fairnessAware: undefined });
+  check(
+    "an old client's reply past the limit is unchanged: unranked, no day",
+    oldClient.status === 200 && oldClient.body.ranked === false && !("daily" in oldClient.body) && !("code" in oldClient.body),
+    JSON.stringify(oldClient.body),
+  );
+  const endless = await file(dayToken, 5000, { daily: false });
+  check("a flight outside the Daily has no day to tell", endless.status === 200 && !("daily" in endless.body), JSON.stringify(endless.body));
+  const busy = await file(dayToken, 62);
+  check(
+    "too many submissions is a 429 of its own: no code, no day",
+    busy.status === 429 && JSON.stringify(busy.body) === JSON.stringify({ error: "too many submissions" }),
+    JSON.stringify(busy.body),
+  );
+  const dayRows = await peekDb(
+    `SELECT s.score FROM scores s JOIN users u ON u.id = s.user_id WHERE u.callsign_lower = 'dayfactss2' AND s.daily_date = ?`,
+    today,
+  );
+  check("nothing refused was stored", dayRows.length === 3 && !dayRows.some((r: any) => r.score === 62), JSON.stringify(dayRows));
+
+  // A name used again after its account was deleted: its filings count, its scores are gone
+  let nameToken = await register("SameNameS2");
+  for (const score of [9000, 8000]) await file(nameToken, score);
+  await srv.call("DELETE", "/api/me", { token: nameToken });
+  nameToken = await register("SameNameS2");
+  const reused = await file(nameToken, 40);
+  check("same name again: third filing, only its own best", reused.status === 200 && saysDay(reused, 3, 40), JSON.stringify(reused.body));
+  const reusedCap = await file(nameToken, 62);
+  check("and the limit says the same", reusedCap.body.code === "DAILY_LIMIT" && saysDay(reusedCap, 3, 40), JSON.stringify(reusedCap.body));
+  await srv.call("DELETE", "/api/me", { token: nameToken });
+  nameToken = await register("SameNameS2");
+  const unfiled = await file(nameToken, 62);
+  check("refused with nothing of its own filed: best 0", unfiled.body.code === "DAILY_LIMIT" && saysDay(unfiled, 3, 0), JSON.stringify(unfiled.body));
 } finally {
   srv?.child.kill();
 }

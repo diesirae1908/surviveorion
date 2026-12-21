@@ -8,6 +8,7 @@
 // drawShareCardV2 only maps a model to canvas calls.
 
 import { MEDAL_LABEL, type MedalTier } from "./medals";
+import { hasRunDetails } from "./save";
 import type { ShareStats } from "./share";
 
 export const CARD_W = 1080;
@@ -256,8 +257,9 @@ export function shareCardV2Model(s: ShareStats, format: ShareCardFormat): ShareC
   const footerW = estTextWidth(footer.text, footerSize, 3);
 
   // without a time only the points are known (see ShareStats.time): the row can be empty
-  const cols: Array<[string, string]> = [];
-  if (s.time > 0) cols.push(["SURVIVED", fmtClock(s.time)], ["PEAK", `×${s.maxMultiplier.toFixed(1)}`]);
+  const cols: Array<[string, string]> = hasRunDetails(s)
+    ? [["SURVIVED", fmtClock(s.time)], ["PEAK", `×${s.maxMultiplier.toFixed(1)}`]]
+    : [];
   if (s.rank !== null) cols.push(["RANK", `#${s.rank.toLocaleString("en-US")}`]);
   else if ((s.kills ?? 0) > 0) cols.push(["KILLS", String(s.kills)]);
   const colGap = 44;

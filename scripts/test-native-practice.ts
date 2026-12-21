@@ -51,6 +51,8 @@ const LIFTED = [
   "isArchiveRun", "archivePatrolDate", "currentPatrolDateStr", "beginLaunch", "doLaunch", "startRun", "emitNativePlayGameOver",
   "currentPilot", "launchPilot", "knownPilot", "flightPilot", "pilotOwner", "fitsPilot", "holdsDay", "pilotDay", "rankedAttemptsLeft", "earlyFlights", "catchUpDays",
   "budgetUnchecked", "holdLaunch", "checkBudget", "clearedToLaunch", "pilotStillOn", "scoreGoesFirst",
+  // the merged archive, briefing and preview steps behind them (real code, over the state in page())
+  "setWebArchive", "webArchiveAllowed", "briefingOutdated", "previewChoiceOver", "settleBriefed", "briefingHoldsBudget", "mutatorIds",
 ];
 const js = LIFTED.map((name) => {
   const fn = main.code.match(new RegExp(`^(?:async )?function ${name}\\([\\s\\S]*?^}`, "m"));
@@ -82,7 +84,9 @@ function page(over: Env = {}): { env: Env; left: () => number; results: any[]; c
     isTouchDevice: () => false, TiltControl: { supported: () => false }, input: { tiltActive: false },
     activeChallengeTarget: () => null, loadChallengeContext: () => null, sessionStorage: {},
     shouldSkipFirstFlightForChallenge: () => false, shouldShowControlModal: () => false,
-    briefing: { shouldShow: () => false }, settings: {},
+    briefing: { shouldShow: () => false, recordSeen: () => {} }, settings: {},
+    // merged state: the briefing shown, the preview chosen and flown (unknown names here stand in as truthy)
+    briefed: null, pendingPreview: false, runIsPreview: false, menuFront: false,
     doLaunchAfterBriefing: () => void (env.launched = true), launched: false,
     quitToMenu: () => void left++,
     createWorld: () => ({ score: 900, time: 60, kills: 4, rules: { overdrive: null, preview: false } }),

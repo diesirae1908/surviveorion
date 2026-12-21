@@ -4,7 +4,7 @@ import "./styles/pilot.css"; // pilot dossier (lobby v3 PILOT tab)
 import "./styles/lobby.css"; // lobby v3 + tab bar (ui.lobby)
 import "./styles/briefing.css"; // mission briefing (ui.lobby.briefing)
 import "./styles/orders.css"; // orders panel, result block, ladder, board chips (orders)
-import { Api, ApiError, COUNT_UNKNOWN, sameSignIn, type BoardMode, type DailyCombinedResponse, type DailyHistoryEntry, type PaywallSource, type PaywallStep, type SignIn, type SubmitResult } from "./api";
+import { Api, ApiError, COUNT_UNKNOWN, sameSignIn, type BoardMode, type DailyCombinedResponse, type DailyHistoryEntry, type DailyTodayInfo, type PaywallSource, type PaywallStep, type SignIn, type SubmitResult } from "./api";
 import { AudioSystem, PATROL_COMPLETE_TRACK, PATROL_COMPLETE_VOLUME } from "./audio";
 import { badgeInfo } from "./badges";
 import { CommunityUi } from "./community";
@@ -122,11 +122,13 @@ import {
   saveGameMode,
   nextSenseLevel,
   assignKey,
+  bareBest,
   bumpRunCount,
   changeDailyDay,
   dayBestWithout,
   dropRecords,
   filedAndQuits,
+  sameFlight,
   saveBestScore,
   saveBestTime,
   saveControlPrefs,
@@ -143,6 +145,7 @@ import {
   recordDailyQuit,
   recordDailyResult,
   refundDailyAttempt,
+  renumberDailyBest,
   restoreDailyDay,
   sameDailyOwner,
   shouldStartFirstFlight,
@@ -152,6 +155,7 @@ import {
   withEarlyFlights,
   withKnownDay,
   withServerDay,
+  withAttemptOf,
   DAILY_ATTEMPTS_KEY,
   DAILY_FREE_DEATH_SECONDS,
   DAILY_MAX_ATTEMPTS,
@@ -218,7 +222,7 @@ import { calmForReview, reviewDecision, type ReviewReason } from "./reviewPrompt
 import { TiltControl } from "./tilt";
 import { Tutorial } from "./tutorial";
 import type { FxContext, World } from "./types";
-import { deriveGameOverRank, Ui, type CalendarCell, type MenuCommunity, type PatrolCalendarMonth } from "./ui";
+import { deriveGameOverRank, rankSlotHolds, Ui, type CalendarCell, type MenuCommunity, type PatrolCalendarMonth } from "./ui";
 import type { DailyLobbyInfo, RestartOffer } from "./ui";
 import { buildPilotDossier, pilotDossierModel, type PilotDossierCallbacks, type PilotDossierData } from "./lobby/pilotView";
 import { DAILY_HISTORY_MAX_SPAN_DAYS, patrolCalendarBoundsFor } from "./dailyHistory";
@@ -277,6 +281,23 @@ const PHONE_LANDING = shouldShowPhoneLanding({
 /** Account holds Gold Patrol / admin entitlement (archive access, analytics, no upsell). */
 function isGoldPatrol(): boolean {
   return nativeGold() || api.goldPatrolUnlimited;
+}
+
+/** The same for the calendar's archive: never on a tier kept from an earlier sign-in. */
+function archiveGold(): boolean {
+  return nativeGold() || (api.profileReady && api.goldPatrolUnlimited);
+}
+
+function setWebArchive(date: string | null): void {
+  webArchiveDate = date;
+}
+
+/**
+ * False once the past patrol waiting to launch may no longer fly: a profile that has loaded proves
+ * its Gold is gone. Whose launch it is stays holdLaunch's to say (samePilot), as for every flight.
+ */
+function webArchiveAllowed(): boolean {
+  return !webArchiveDate || !api.profileReady || archiveGold();
 }
 
 /** Active `daily.fairness` params for a live patrol (today's by default), or null when off. */
@@ -375,14 +396,16 @@ function trackPaywall(step: PaywallStep, source: PaywallSource = paywallSource):
   api.logPaywallEvent(source, step);
 }
 
-async function startStripeCheckout(plan: "monthly" | "yearly"): Promise<void> {
+/** `wanted`: the paywall and the sign-in that asked are still the ones up. A reply for neither redirects or counts nothing. */
+async function startStripeCheckout(plan: "monthly" | "yearly", wanted = (): boolean => true): Promise<void> {
   if (isAppBinary()) throw new ApiError("Not available in the app", 403);
   try {
     const url = await api.startStripeCheckout(plan);
+    if (!wanted()) return;
     trackPaywall("checkout_redirect");
     location.assign(url);
   } catch (e) {
-    trackPaywall("checkout_error");
+    if (wanted()) trackPaywall("checkout_error");
     throw e;
   }
 }
@@ -395,6 +418,7 @@ async function startStripePortal(): Promise<void> {
 
 function openWebGoldPatrolPaywall(source: PaywallSource = paywallSource): void {
   if (isAppBinary()) return;
+  menuFront = false; // every way out of the paywall paints the menu again
   trackPaywall("open", source);
   let checkoutInFlight = false;
   const onDismiss = (): void => {
@@ -407,6 +431,16 @@ function openWebGoldPatrolPaywall(source: PaywallSource = paywallSource): void {
   const runCheckout = (plan: "monthly" | "yearly"): void => {
     if (checkoutInFlight) return;
     trackPaywall(plan === "monthly" ? "plan_monthly" : "plan_yearly");
+    // a request below leaves in this same step: its reply is for this paywall and this sign-in only
+    const screen = ui.paywallScreen;
+    const signIn = api.signIn;
+    // a launch keeps the paywall attached while it fades
+    const inFront = (): boolean => !!screen && ui.paywallScreen === screen && state !== "launching";
+    const wanted = (): boolean => inFront() && api.signIn === signIn;
+    const dropReply = (): void => {
+      checkoutInFlight = false;
+      if (inFront()) showMenu(); // still waiting here under another sign-in: name that pilot
+    };
     void (async () => {
       try {
         if (!api.signedIn) {
@@ -427,8 +461,10 @@ function openWebGoldPatrolPaywall(source: PaywallSource = paywallSource): void {
         }
         checkoutInFlight = true;
         ui.setPaywallState({ loadingPlan: plan, error: null });
-        await startStripeCheckout(plan);
+        await startStripeCheckout(plan, wanted);
+        if (!wanted()) dropReply();
       } catch (e) {
+        if (!wanted()) return dropReply();
         checkoutInFlight = false;
         if (e instanceof ApiError && e.code === "RECOVERABLE_ACCOUNT_REQUIRED") {
           api.isGuest = true;
@@ -739,6 +775,8 @@ interface HeldLaunch {
   dropped: () => void;
   /** Restart on Pause: the paused flight is kept until this one starts, and refused means back to it. */
   overPause?: boolean;
+  /** Its briefing opened while the account was loading: takeoff waits for the count (startRun). */
+  waitsForAccount?: boolean;
 }
 /** The launch being held, until startRun. The latest press wins. */
 let launchCheck: HeldLaunch | null = null;
@@ -747,24 +785,27 @@ let launchCheck: HeldLaunch | null = null;
 function holdLaunch(): HeldLaunch {
   const askedIn = state;
   const pilot = launchPilot();
-  // a guest's press is not the go of whoever has signed in since, nor is one under a session refused meanwhile
-  const samePilot = (): boolean => (knownPilot(pilot) ? pilotStillOn({ pilot }) : !launchPilot());
+  // a guest's press is not the go of whoever has signed in since, nor is one under a session refused meanwhile.
+  // A Daily launched under a session still loading flies on as a guest's once the server refuses it; an archive
+  // day does not: only that session could have opened it, and the server has said it was nobody's.
+  const refusedArchive = (): boolean => !!webArchiveDate && !!pilot?.signIn?.refused;
+  const samePilot = (): boolean => (knownPilot(pilot) ? pilotStillOn({ pilot }) : !launchPilot() && !refusedArchive());
   const held: HeldLaunch = {
     screen: ui.frontScreen(),
     inLobby: ui.lobbyInFront(),
     here: () => state === askedIn && ui.frontScreen() === held.screen,
     wanted: () => held.here() && samePilot(),
     canFly: () => {
-      if (!samePilot()) return false;
+      if (!samePilot() || !webArchiveAllowed() || previewChoiceOver() || briefingOutdated()) return false;
       if (pendingUnranked) return unrankedDailyUnlocked();
-      return !pendingDaily || pendingTraining || !dailyLaunchBlocked();
+      return !pendingDaily || pendingTraining || !dailyLaunchBlocked() || (!!held.waitsForAccount && budgetUnchecked());
     },
     dropped: () => {
       if (IS_NATIVE_PLAY) {
         // nothing to press again here: back to Home
         if ((state === "gate" || state === "menu") && (held.here() || !ui.frontScreen())) quitToMenu();
       } else if (webArchiveDate && !held.here()) {
-        webArchiveDate = null; // the next Daily is today's, not the archive day left behind
+        setWebArchive(null); // the next Daily is today's, not the archive day left behind
         refreshLobby();
       }
     },
@@ -1004,25 +1045,37 @@ function previewOn(): boolean {
   );
 }
 
-/** Recompute PREVIEW_ACTIVE only (no URL re-parse), so a time-expired creator preview drops out. */
+/**
+ * Recompute PREVIEW_ACTIVE only (no URL re-parse), so a time-expired creator preview drops out. What
+ * it put in the overlay cache goes with it: an expiry sends no flags event to do that.
+ */
 function refreshPreviewActive(): void {
+  const was = PREVIEW_ACTIVE;
   PREVIEW_ACTIVE = previewOn();
+  if (was && !PREVIEW_ACTIVE) invalidateOverlayCache();
 }
 
 syncPreview();
-onFlagsChange(syncPreview);
 
 // Overlay Daily Mutators (THE PASSAGE): the `mutators.overlay` switch decides,
 // per patrol date, whether an overlay entry replaces the legacy pick. Off with
 // no row, so before the rows arrive the day is the legacy one (what older
-// bundles fly). When rows change the day, the lobby repaints once.
+// bundles fly). When rows or a preview change the day, the lobby repaints once.
+// Not for a preview ended by a sign-out or a deletion: what asked for it paints
+// the next screen, and the pilot can be on another one by then.
 setOverlayGate((date, id) => overlayEntryOn(date, id, PREVIEW_FLAGS));
-onFlagsChange(() => {
-  const before = getMutatorsForDateStr(patrolDateStr());
+onFlagsChange((reason) => {
+  const before = getMutatorsForDateStr(patrolDateStr()); // first: a preview that ends drops the old pick
+  syncPreview();
   invalidateOverlayCache();
   const after = getMutatorsForDateStr(patrolDateStr());
-  if (state === "menu" && before.map((m) => m.id).join() !== after.map((m) => m.id).join()) repaintMenu();
+  dropOutdatedBriefing();
+  if (reason !== "sign-out" && state === "menu" && mutatorIds(before) !== mutatorIds(after)) repaintMenu();
 });
+
+function mutatorIds(mutators: { id?: string }[]): string {
+  return mutators.map((m) => m.id).join();
+}
 
 function addIsoDays(dateStr: string, n: number): string {
   const [y, m, d] = dateStr.split("-").map(Number);
@@ -1043,6 +1096,7 @@ function upcomingPatrols(n = 14): Array<{ date: string; names: string }> {
 function applyCreatorAccess(on: boolean): void {
   creatorAccess = on;
   syncPreview();
+  dropOutdatedBriefing(); // a crew link's ?day= or ?mutator= starts or stops counting here
 }
 
 function setRehearsalDay(dateStr: string | null): void {
@@ -1127,6 +1181,10 @@ let recordBeaten = false;
 /** Daily Patrol: shared-seed run, files on today's board too. */
 let pendingDaily = false;
 let runIsDaily = false;
+/** The flight took off as a preview. It stays one, or stays real, whatever PREVIEW_ACTIVE says later. */
+let runIsPreview = false;
+/** The launch under way was chosen as a free preview. Set anew by every launch, see previewChoiceOver(). */
+let pendingPreview = false;
 /** Patrol date of the run in progress or on the result screen, read once at launch. */
 let runPatrolDate = patrolDateStr();
 /** Unranked practice replay of today's Daily Patrol (strictly after ranked cap). */
@@ -1198,8 +1256,21 @@ let activeFlight: {
   records?: RecordLanding;
   /** The server refused it for the cap. No copy is or will be stored, so it counts nowhere. */
   capped?: boolean;
+  /**
+   * A current server's reply to it (a filing or the cap) said how many attempts its patrol has charged this account:
+   * `daily.used`, the callsign's ledger included. With the sign-in it was sent on and the later flights already sent
+   * then. Only a least for that sign-in's budget (rankedAttemptsLeft): never a stored count, never with quits added.
+   */
+  counted?: { signIn: SignIn; date: string; used: number; best: number; sent: Set<object> };
+  /** Its result, once a Daily reply confirmed it filed: the number it carries can still move (keepLaunchOrder). */
+  confirmed?: FinishedRun;
   /** A free loss: its attempt was handed back, whatever was launched since. */
   refunded?: boolean;
+  /**
+   * A guest's launch with a sign-in still out (a login left with Back). If that choice is what signs in, the
+   * result asks before filing this flight for it: the pilot never chose to fly it under that name.
+   */
+  asks?: object;
 } = {};
 /** Every flight launched on this page, oldest first. In memory only, to undo one the server refuses. */
 let pageFlights: (typeof activeFlight)[] = [];
@@ -1319,11 +1390,28 @@ interface FinishedRun {
   repaint: () => void;
   /** Bring what this result offers to fly next up to the pilot's count, in place. Display only. */
   refreshNext: () => void;
+  /**
+   * The day's best changed under this result (an older flight was refused): its medal and share follow `best`, in
+   * place. Its own score, attempt and rank slot stay. Display and share only: records and sends nothing.
+   */
+  remedal: (best: number) => void;
   /** It waits for the account of the sign-in that is to save it: being asked for, or `now` can ask again after a failure. */
   save?: { asking: boolean; now: () => void };
+  /** A sign-in completed on this page while the result was up (its unsaved guest form asks before filing for it). */
+  signedIn?: () => void;
 }
+/**
+ * The server refuses anything shorter (server/validate.mjs). Compared with the exact time
+ * sent: 180 ticks add up to just under three seconds, whatever the result rounds it to.
+ */
+const MIN_FILED_SECONDS = 3;
 /** The run whose result screen is up; null once the pilot leaves it. */
 let finishedRun: FinishedRun | null = null;
+/**
+ * A guest name being signed up from a result. Base drops it: its late reply then signs nobody in. Fly again keeps it:
+ * the next result shows the name held until the reply (`out`), and asks before it files for that pilot.
+ */
+let guestClaim: { wanted: boolean; name: string; from: FinishedRun; out: Promise<void> } | null = null;
 /** A newer ranked result supersedes older replies even if the best score is tied or unchanged. */
 let latestDailyResult: FinishedRun | null = null;
 /** Game mode picked on the menu; retries reuse it (Daily is always Classic). */
@@ -1523,7 +1611,7 @@ function shareCurrent(format: ShareFormat): Promise<ShareOutcome> {
       maxAttempts: rankedDailyCap(runShare ? runPatrolDate : undefined),
       mutatorNames: sourceMutatorNames ?? todaysMutatorNames,
       medal,
-      preview: PREVIEW_ACTIVE,
+      preview: runShare ? !!runShare.preview : PREVIEW_ACTIVE,
       callsign: (otherPilot ?? api.user)?.callsign || undefined,
       resultParams: clientFlagsSnapshot(PREVIEW_FLAGS).result,
       ...extras,
@@ -1538,15 +1626,15 @@ function shareCurrent(format: ShareFormat): Promise<ShareOutcome> {
 
 const ui = new Ui(settings, {
   onPlay: (gameMode) => beginLaunch(false, gameMode),
-  onDaily: () => {
-    webArchiveDate = null; // today's patrol, also if an archive launch was left waiting for the motion sensor
-    beginLaunch(true);
+  onDaily: (preview) => {
+    setWebArchive(null); // today's patrol, also if an archive launch was left waiting for the motion sensor
+    beginLaunch(true, "classic", false, false, true, preview === true);
   },
   onLaunchUnranked: () => beginLaunch(true, "classic", false, true),
   onResume: resume,
   // restarts keep the mode chosen at launch (no picker friction) and use the
   // quick warp — the "one more go" loop stays under ~1.5s
-  onRestart: () => doLaunch(true),
+  onRestart: () => flyAgain(),
   onRestartPaused: (shown) => void restartPaused(shown),
   restartOffer: () => restartOffer(),
   onQuitToMenu: quitToMenu,
@@ -1589,7 +1677,11 @@ const ui = new Ui(settings, {
   },
   onProfile: () => (api.signedIn ? community.showProfile() : community.showAuth(showMenu)),
   onPilotTab: () => openPilotDossier(),
-  onBoardTab: () => ui.showFullBoardFromTab(),
+  onPatrolTab: () => openMenu(true),
+  onBoardTab: () => {
+    ui.showFullBoardFromTab();
+    readLobbyForNewPilot(); // a sign-in from Wingmates had its own screen over the lobby
+  },
   onPatrolCalendar: (focusDate) => openPatrolCalendar(focusDate),
   onPlayArchiveDay: (date) => playArchiveDay(date),
   onControlModeChange: async (mode) => {
@@ -1757,8 +1849,16 @@ const community = new CommunityUi(
     void recheckChallengeViewer();
     if (isShellHost() && api.user) shellSignedOutPosted = false;
     if (isShellHost()) exportNativeSession();
-    // a reply that comes after its screen was left opens nothing, but the lobby must show the pilot it brought
-    if (state !== "launching" && ui.lobbyInFront()) showMenu();
+    // a reply that comes after its screen was left opens nothing, but the lobby must show the pilot it brought:
+    // a new pilot signed in gets it painted for them (a focused control hands its focus to the same control
+    // there); a sign-out, a deletion or the same pilot's profile mends it in place (its focus stays), and a
+    // menu page in front keeps its place
+    const lobbyUp = state !== "launching" && !briefingOpen && ui.lobbyInFront();
+    if (lobbyUp && api.signedIn && lobbyPilot !== api.signIn) ui.repaintLobbyKeepingFocus(showMenu);
+    else syncLobbyPilot(lobbyUp || undefined);
+    // a guest result left for its sign-in and put back by Back: the pilot now signed in is asked, nothing is filed
+    if (state === "gameover") finishedRun?.signedIn?.();
+    queueMicrotask(readLobbyForNewPilot); // once the form took its own next step, often the menu
   },
 );
 
@@ -1821,7 +1921,52 @@ function dailyLobbyInfo(): DailyLobbyInfo {
   };
 }
 
+/** A menu, or a screen opened from it, is up: from its paint to the next launch. After a result too. */
+let menuFront = false;
+/** The sign-in the lobby's week and personal rank belong to. */
+let lobbyPilot: object = api.signIn;
+/** The last sign-in the lobby's reads went out for. */
+let lobbyReadFor: object | null = null;
+
+/**
+ * Bring what the menu kept in line with the account: the same one once its profile loads, or
+ * another. Repainted in place if a menu is in front, never over a launch, a flight or a result.
+ */
+function syncLobbyPilot(paint = menuFront && !briefingOpen && state === "menu"): void {
+  const switched = lobbyPilot !== api.signIn;
+  lobbyPilot = api.signIn;
+  if (DAILY_ONLY) ui.refreshLobbyPilot(dailyLobbyInfo(), switched, paint);
+  else ui.refreshMenu(menuCommunity(), paint);
+}
+
+/** The lobby's own reads. `extra`: in the background, for a sign-in no menu was painted for or a tab. */
+function readLobby(extra = false): void {
+  if (api.online) lobbyReadFor = api.signIn;
+  fillDailyBoard(extra);
+  fillLobbyWeek(extra);
+}
+
+function readLobbyForNewPilot(): void {
+  if (!DAILY_ONLY || !menuFront || briefingOpen || state !== "menu" || community.isOpen || lobbyReadFor === api.signIn) return;
+  readLobby(true);
+}
+
+function menuCommunity(): MenuCommunity {
+  return {
+    callsign: api.online ? (api.user?.callsign ?? undefined) : null,
+    pendingFriends: api.pendingFriends,
+    clipInbox: api.clipInbox,
+    ...menuCommunityExtras(),
+  };
+}
+
+/** Handed straight to buttons as their handler, so it takes no option: a click would pass its event as one. */
 function showMenu(): void {
+  openMenu(false);
+}
+
+/** `extra`: from the Patrol tab, over a lobby already read. A lost refresh keeps its data and the launch. */
+function openMenu(extra: boolean): void {
   // a late answer or the startup redraw must not wipe the briefing: its own buttons paint what comes next
   if (briefingOpen) return;
   if (PHONE_LANDING) {
@@ -1833,6 +1978,8 @@ function showMenu(): void {
     ui.clearScreens();
     return;
   }
+  syncLobbyPilot(false); // a guest save or a sign-out can have come since the last menu
+  menuFront = true;
   if (DAILY_ONLY) {
     void recheckChallengeViewer();
     ui.setChallengeBanner(currentChallengeBanner(), challengeRecheck !== null);
@@ -1845,20 +1992,14 @@ function showMenu(): void {
     ui.showDailyLobby(dailyLobbyInfo(), api.signIn);
     if (waiting) waiting.screen = ui.frontScreen();
     if (auth) auth.screen = ui.baseScreen();
-    fillDailyBoard();
-    fillLobbyWeek();
+    readLobby(extra);
     maybeShowPatrolComplete(false);
     maybeAskForReview();
     return;
   }
   bestScore = loadBestScore(pendingGameMode);
   bestTime = loadBestTime(pendingGameMode);
-  ui.showMenu(bestScore, isTouchDevice(), {
-    callsign: api.online ? (api.user?.callsign ?? undefined) : null,
-    pendingFriends: api.pendingFriends,
-    clipInbox: api.clipInbox,
-    ...menuCommunityExtras(),
-  });
+  ui.showMenu(bestScore, isTouchDevice(), menuCommunity());
   fillDailyHint();
 }
 
@@ -1942,12 +2083,13 @@ function fillDailyHint(): void {
  * Fill the daily-only lobby's inline leaderboard: one ranking merging every
  * device. The UI shows the top 10 by default; the full board is kept client-
  * side for search. The viewer's row is pinned below when their rank is outside
- * the top 10 (no pin if anonymous or no daily run today).
+ * the top 10 (no pin if anonymous or no daily run today). `extra`: a background read, whose loss
+ * keeps the rows and the online state (see Api.request).
  */
-function fillDailyBoard(): void {
+function fillDailyBoard(extra = false): void {
   if (!api.online) return;
   const viewer = api.signIn;
-  void readCombinedDaily()
+  void readCombinedDaily(extra)
     .then((d) => {
       if (viewer !== api.signIn) return;
       const myCallsign = api.user?.callsign;
@@ -1977,11 +2119,11 @@ function fillDailyBoard(): void {
       ui.setDailyBoard({ entries, pinned });
     })
     .catch(() => {
-      if (viewer === api.signIn) ui.setDailyBoard(null);
+      if (viewer === api.signIn) ui.setDailyBoard(null, extra);
     });
 }
 
-function fillLobbyWeek(): void {
+function fillLobbyWeek(extra = false): void {
   if (!api.signedIn || !api.online) return;
   const viewer = api.signIn;
   const today = patrolDateStr();
@@ -1994,7 +2136,7 @@ function fillLobbyWeek(): void {
     const from = shiftDate(to, -(DAILY_HISTORY_MAX_SPAN_DAYS - 1));
     const clampedFrom = from < DAILY_EPOCH_DATE ? DAILY_EPOCH_DATE : from;
     void api
-      .dailyHistory(clampedFrom, to)
+      .dailyHistory(clampedFrom, to, extra)
       .then((r) => {
         if (viewer !== api.signIn) return;
         all.push(...r.entries);
@@ -2030,10 +2172,25 @@ const calendarServerCache = new Map<string, DailyHistoryEntry>();
  * doesn't refire the request — including a month with zero entries, which
  * would otherwise look identical to "not fetched yet" and refetch forever. */
 const calendarFetchedMonths = new Set<string>();
+/** Months whose last read failed: shown as unavailable, and asked again only on a press. */
+const calendarFailedMonths = new Set<string>();
 /** Bumped on every navigation; a fetch response for a month the player has
  * since navigated away from is discarded instead of repainting a stale
  * screen (see renderPatrolCalendar). */
 let calendarFetchToken = 0;
+/** The calendar drawn last, with what it showed of the account. Forgotten once its screen is gone. */
+let calendarDrawn: { screen: unknown; view: CalendarView } | null = null;
+
+/** The rows held are the sign-in's held now: another pilot's are dropped before anyone reads them. */
+function calendarFor(viewer: object): void {
+  if (calendarViewer === viewer) return;
+  calendarServerCache.clear();
+  calendarFetchedMonths.clear();
+  calendarFailedMonths.clear();
+  // a read still out is the previous sign-in's: its answer is dropped, so it holds back none of this one's
+  calendarReading = null;
+  calendarViewer = viewer;
+}
 
 function monthKeyStr({ year, month }: MonthKey): string {
   return `${year}-${String(month + 1).padStart(2, "0")}`;
@@ -2073,7 +2230,9 @@ function openPatrolCalendar(focusDate?: string): void {
   const fromStrip = focusDate ? monthKeyFromDate(focusDate) : null;
   calendarMonth = fromStrip ? clampMonthKey(fromStrip, min, max) : (calendarMonth ?? max);
   calendarFocusDate = fromStrip ? focusDate ?? null : null;
-  renderPatrolCalendar();
+  // a profile that never landed gets one more try per opening
+  if (api.holdsSession && !api.profileReady && !api.profileLoading) void api.refreshAccount();
+  renderPatrolCalendar(true);
 }
 
 function calendarHandlers(): {
@@ -2082,25 +2241,33 @@ function calendarHandlers(): {
   onNextMonth: () => void;
   onPlayDay: (date: string) => void;
 } {
+  const viewer = api.signIn;
   return {
     onBack: () => {
       calendarMonth = null;
       calendarFocusDate = null;
+      if (state === "launching") {
+        quitToMenu(); // Escape still works during the fade: stop the warp before any past date is dropped
+        return;
+      }
+      cancelLaunch(); // a patrol picked here can still be waiting
       showMenu();
     },
     onPrevMonth: () => {
       if (!calendarMonth) return;
       calendarMonth = prevMonthOf(calendarMonth);
       calendarFocusDate = null;
-      renderPatrolCalendar();
+      renderPatrolCalendar(true);
     },
     onNextMonth: () => {
       if (!calendarMonth) return;
       calendarMonth = nextMonthOf(calendarMonth);
       calendarFocusDate = null;
-      renderPatrolCalendar();
+      renderPatrolCalendar(true);
     },
-    onPlayDay: (date) => playArchiveDay(date),
+    onPlayDay: (date) => {
+      if (api.signIn === viewer) playArchiveDay(date); // else the next frame redraws it
+    },
   };
 }
 
@@ -2109,27 +2276,55 @@ function playArchiveDay(date: string): void {
   const today = patrolDateStr();
   if (date > today) return;
   if (date === today) {
-    webArchiveDate = null;
-    calendarMonth = null;
+    setWebArchive(null);
     beginLaunch(true);
     return;
   }
-  if (!isGoldPatrol()) {
-    if (goldOfferAvailable()) openGoldPatrol("archive_day");
+  if (!archiveGold()) {
+    if (goldOfferAvailable() && !profileUnproven()) openGoldPatrol("archive_day");
     return;
   }
   // A refused offline launch must not redirect the next Daily to this date.
-  webArchiveDate = api.online ? date : null;
-  calendarMonth = null;
+  setWebArchive(api.online ? date : null);
   beginLaunch(true);
 }
 
+/** A sign-in is held and its own profile has not landed: no tier to show, neither Gold nor free. */
+function profileUnproven(): boolean {
+  return api.holdsSession && !api.profileReady;
+}
+
+/**
+ * What the calendar shows of the account right now. `loading` and `unavailable` follow the visible
+ * month for a named pilot, whatever their profile does, and the profile read for a token without one.
+ */
+function calendarAccount() {
+  calendarFor(api.signIn);
+  const mKey = calendarMonth ? monthKeyStr(calendarMonth) : "";
+  const failed = calendarFailedMonths.has(mKey);
+  return {
+    signIn: api.signIn,
+    gold: archiveGold(),
+    neutral: profileUnproven() && !nativeGold(),
+    loading: api.signedIn ? api.online && !!mKey && !calendarFetchedMonths.has(mKey) && !failed : api.profileLoading,
+    unavailable: api.signedIn ? failed : api.holdsSession && !api.profileLoading,
+  };
+}
+type CalendarView = ReturnType<typeof calendarAccount>;
+
+/** The same account as drawn: compared by value, with the sign-in by identity. */
+function sameCalendarView(a: CalendarView, b: CalendarView): boolean {
+  return a.signIn === b.signIn && a.gold === b.gold && a.neutral === b.neutral && a.loading === b.loading && a.unavailable === b.unavailable;
+}
+
 /** Build one month's grid from whatever data is available right now (local
- * history is synchronous; server rows already in calendarServerCache are
- * layered in immediately, everything else fills in once the fetch below
- * resolves). `loading` tells the UI a signed-in fetch for this exact month
- * is still in flight, so it doesn't look like a clean "no server data". */
-function buildCalendarMonth(key: MonthKey, loading: boolean, serverUnavailable: boolean): PatrolCalendarMonth {
+ * history is synchronous; server rows already fetched are layered in
+ * immediately, everything else fills in once its read settles). `loading`
+ * tells the UI that read is still in flight, so it doesn't look like a
+ * clean "no server data". */
+function buildCalendarMonth(key: MonthKey, account: CalendarView): PatrolCalendarMonth {
+  const { gold, neutral } = account;
+  const days = calendarServerCache;
   const bounds = patrolCalendarBounds();
   const today = patrolDateStr();
   const epochDate =
@@ -2140,7 +2335,7 @@ function buildCalendarMonth(key: MonthKey, loading: boolean, serverUnavailable: 
   const pad = leadingPadding(key.year, key.month);
   const total = daysInMonth(key.year, key.month);
 
-  const showFutureCalendarDays = api.tier === "admin" || creatorAccess;
+  const showFutureCalendarDays = api.profileReady && (api.tier === "admin" || creatorAccess);
   const cells: CalendarCell[] = [];
   for (let i = 0; i < pad; i++) cells.push(null);
   for (let d = 1; d <= total; d++) {
@@ -2150,7 +2345,7 @@ function buildCalendarMonth(key: MonthKey, loading: boolean, serverUnavailable: 
       epochDate,
       signedIn: api.signedIn,
       local: local.get(dateStr) ?? null,
-      server: calendarServerCache.get(dateStr) ?? null,
+      server: days.get(dateStr) ?? null,
     });
     if (showFutureCalendarDays && info.status === "future") {
       info = { ...info, mutators: getMutatorsForDateStr(dateStr) };
@@ -2165,61 +2360,87 @@ function buildCalendarMonth(key: MonthKey, loading: boolean, serverUnavailable: 
   const beforeMin = key.year < bounds.min.year || (key.year === bounds.min.year && key.month <= bounds.min.month);
   const afterMax = key.year > bounds.max.year || (key.year === bounds.max.year && key.month >= bounds.max.month);
 
-  const gold = isGoldPatrol();
   return {
     label: monthLabel(key.year, key.month),
     weeks,
     canGoPrev: !beforeMin,
     canGoNext: !afterMax,
     signedIn: api.signedIn,
-    loading,
-    serverUnavailable,
+    loading: account.loading,
+    serverUnavailable: account.unavailable,
     canFlyArchive: gold,
-    showWebGoldPatrol: goldOfferAvailable() && !gold,
+    showWebGoldPatrol: goldOfferAvailable() && !gold && !neutral,
     todayDate: today,
     attemptsLeft: rankedAttemptsLeft(),
-    unlimitedDaily: unlimitedDailyRuns(),
-    isPremiumOrAdmin: gold,
+    unlimitedDaily: gold && unlimitedDailyRuns(),
+    isPremiumOrAdmin: gold || neutral, // also what locks a past day and makes its card open the offer
     showFutureCalendarDays,
   };
 }
 
-/** Paint the calendar for calendarMonth, kicking off (or reusing) a
- * signed-in server fetch for that month if it hasn't been fetched yet. */
-function renderPatrolCalendar(): void {
+/**
+ * Paint calendarMonth, asking the server for it if needed (one read per sign-in and month).
+ * `pressed`: the pilot opened or turned to it, so a month that failed is asked for again.
+ */
+function renderPatrolCalendar(pressed = true): void {
   if (!calendarMonth) return;
+  readCalendarMonth(calendarMonth, pressed);
+  const account = calendarAccount();
+  const screen = ui.showPatrolCalendar(buildCalendarMonth(calendarMonth, account), calendarHandlers(), calendarFocusDate ?? undefined);
+  calendarDrawn = { screen, view: account };
+}
+
+/** The month read out now, under the latest token: a redraw nobody pressed for never sends it twice. */
+let calendarReading: string | null = null;
+
+/**
+ * Read a month of the sign-in held now, unless it is fetched. A press asks again for one that failed
+ * or is still out (the newest answer wins). A read nobody pressed for is a background one: losing it
+ * does not count as offline (see `Api.request`).
+ */
+function readCalendarMonth(key: MonthKey, pressed: boolean): void {
   const viewer = api.signIn;
-  if (calendarViewer !== viewer) {
-    calendarServerCache.clear();
-    calendarFetchedMonths.clear();
-    calendarViewer = viewer;
-  }
-  const key = calendarMonth;
+  calendarFor(viewer);
   const mKey = monthKeyStr(key);
-  const alreadyFetched = calendarFetchedMonths.has(mKey);
-  const loading = api.signedIn && api.online && !alreadyFetched;
-
-  ui.showPatrolCalendar(buildCalendarMonth(key, loading, false), calendarHandlers(), calendarFocusDate ?? undefined);
-
-  if (!api.signedIn || !api.online || alreadyFetched) return;
+  if (!api.signedIn || !api.online || calendarFetchedMonths.has(mKey)) return;
+  if (!pressed && (calendarFailedMonths.has(mKey) || calendarReading === mKey)) return;
   const token = ++calendarFetchToken;
-  const from = utcDateStr(key.year, key.month, 1);
-  const to = utcDateStr(key.year, key.month, daysInMonth(key.year, key.month));
-  void api
-    .dailyHistory(from, to)
-    .then((r) => {
-      // A slow first visit to this month must not replace a newer cached score.
-      if (api.signIn !== viewer || token !== calendarFetchToken) return;
+  calendarReading = mKey;
+  const settle = (entries: DailyHistoryEntry[] | null): void => {
+    // A slow first visit to this month must not replace a newer cached score, nor another pilot's.
+    if (api.signIn !== viewer || token !== calendarFetchToken) return;
+    calendarReading = null;
+    if (entries) {
       calendarFetchedMonths.add(mKey);
-      for (const entry of r.entries) calendarServerCache.set(entry.date, entry);
-      if (!calendarMonth || monthKeyStr(calendarMonth) !== mKey) return;
-      ui.showPatrolCalendar(buildCalendarMonth(key, false, false), calendarHandlers(), calendarFocusDate ?? undefined);
-    })
-    .catch(() => {
-      if (api.signIn !== viewer) return;
-      if (token !== calendarFetchToken || !calendarMonth || monthKeyStr(calendarMonth) !== mKey) return;
-      ui.showPatrolCalendar(buildCalendarMonth(key, false, true), calendarHandlers(), calendarFocusDate ?? undefined);
-    });
+      calendarFailedMonths.delete(mKey);
+      for (const entry of entries) calendarServerCache.set(entry.date, entry);
+    } else calendarFailedMonths.add(mKey);
+    if (calendarMonth && monthKeyStr(calendarMonth) === mKey && calendarInFront()) renderPatrolCalendar(false);
+  };
+  void api
+    .dailyHistory(utcDateStr(key.year, key.month, 1), utcDateStr(key.year, key.month, daysInMonth(key.year, key.month)), !pressed)
+    .then((r) => settle([...r.entries]))
+    .catch(() => settle(null));
+}
+
+/** The calendar drawn last is the screen in front: not covered by the briefing, a launch fade or a result. */
+function calendarInFront(): boolean {
+  const screen = calendarDrawn?.screen as { isConnected?: boolean } | undefined;
+  return !!screen && screen.isConnected !== false && state !== "launching" && !briefingOpen && !ui.hasPatrolComplete();
+}
+
+/** Each frame: a calendar in front that no longer shows the account as it is now is drawn again. */
+function syncPatrolCalendar(): void {
+  if (!calendarDrawn) return;
+  if ((calendarDrawn.screen as { isConnected?: boolean }).isConnected === false) calendarDrawn = null;
+  else if (calendarInFront() && !sameCalendarView(calendarDrawn.view, calendarAccount())) renderPatrolCalendar(false);
+}
+
+/** Drop a launch still waiting, with its past patrol and its briefing. */
+function cancelLaunch(): void {
+  launchCheck = null;
+  setWebArchive(null);
+  settleBriefed();
 }
 
 /**
@@ -2228,13 +2449,13 @@ function renderPatrolCalendar(): void {
  * Desktop has no sensor, so it goes straight in.
  * `tapped` is false when the press had to wait for the account: its tap may no longer count for the browser.
  */
-function beginLaunch(daily: boolean, gameMode: GameMode = "classic", training = false, unranked = false, tapped = true): void {
+function beginLaunch(daily: boolean, gameMode: GameMode = "classic", training = false, unranked = false, tapped = true, preview = false): void {
   ensureSessionRecording();
-  if (state === "launching" || scoreGoesFirst()) return;
+  if (state === "launching" || briefingOpen || scoreGoesFirst()) return; // the open briefing answers for its own launch
   launchCheck = null; // this press replaces one still being checked
   // before the offline gate: a profile lost to the connection is asked for again here
-  if (daily && !training && budgetUnchecked() && !(unranked && unrankedDailyUnlocked())) {
-    void checkBudget(() => beginLaunch(daily, gameMode, training, unranked, false));
+  if (daily && !training && budgetUnchecked() && !(unranked && unrankedDailyUnlocked()) && !briefingHoldsBudget(false)) {
+    void checkBudget(() => beginLaunch(daily, gameMode, training, unranked, false, preview));
     return;
   }
   if (daily && !training && !api.online) {
@@ -2243,6 +2464,13 @@ function beginLaunch(daily: boolean, gameMode: GameMode = "classic", training = 
   }
   const wantUnranked = unranked && daily && !training;
   if (wantUnranked && !unrankedDailyUnlocked()) {
+    quitToMenu();
+    return;
+  }
+  // `preview`: the button pressed said so, even if PREVIEW_ACTIVE was refreshed under it since
+  pendingPreview = daily && !training && !wantUnranked && (preview || PREVIEW_ACTIVE);
+  refreshPreviewActive(); // only now: it can erase what was offered
+  if (previewChoiceOver()) {
     quitToMenu();
     return;
   }
@@ -2267,7 +2495,7 @@ function beginLaunch(daily: boolean, gameMode: GameMode = "classic", training = 
   }
   // daily-only site: out of attempts -> back to the lobby (shows the countdown).
   // Preview runs and unlocked unranked replays never hit this lockout.
-  if (daily && !training && !wantUnranked && dailyLaunchBlocked()) {
+  if (daily && !training && !wantUnranked && dailyLaunchBlocked() && !briefingHoldsBudget(false)) {
     quitToMenu();
     return;
   }
@@ -2303,7 +2531,8 @@ function beginLaunch(daily: boolean, gameMode: GameMode = "classic", training = 
   ) {
     const archiveDay = webArchiveDate;
     ui.showModeSelect(controls.mode, (mode) => {
-      webArchiveDate = archiveDay; // an earlier choice dropped meanwhile must not turn this one into today's Daily
+      // an earlier choice dropped meanwhile must not turn this one into today's Daily
+      webArchiveDate = archiveDay;
       controls.tiltPromptSeen = true;
       saveControlPrefs(controls);
       if (mode === "tilt") {
@@ -2354,13 +2583,44 @@ async function launchOnTilt(tapped: boolean): Promise<void> {
 /** True while the mission briefing is up: launch handlers (Space, taps, retries) are ignored. */
 let briefingOpen = false;
 
+/** What the briefing of the launch under way showed, until that launch takes off or is dropped. */
+let briefed: briefing.BriefingContext | null = null;
+
+/**
+ * The patrol to fly is no longer the one the briefing showed: its date has passed, its conditions
+ * changed on the same patrol, or a preview came and it would not count. A briefed launch never flies
+ * a patrol it did not show: it stops with nothing spent, and the next press briefs the patrol now
+ * live. Midnight under a launch without a briefing stays the day model's (it flies the new patrol),
+ * and a flight already up is never stopped. A preview that ends is previewChoiceOver()'s to refuse.
+ */
+function briefingOutdated(): boolean {
+  if (!briefed) return false;
+  if (PREVIEW_ACTIVE && !briefed.preview) return true;
+  return briefed.patrolDate !== currentPatrolDateStr() || mutatorIds(briefed.mutators) !== mutatorIds(todaysMutators());
+}
+
+/**
+ * The launch its briefing confirmed is over: it took off, was refused or was stopped. The day counts
+ * as briefed, unless the patrol changed since: that one is briefed again.
+ */
+function settleBriefed(): void {
+  if (briefed && !briefingOutdated() && briefed.patrolDate === currentPatrolDateStr()) briefing.recordSeen(briefed);
+  briefed = null;
+}
+
+/** Take an outdated briefing down, through its own Back. The next launch shows the patrol as it is now. */
+function dropOutdatedBriefing(): void {
+  if (briefingOpen && briefingOutdated()) briefing.cancelBriefing();
+}
+
 /**
  * The gates of the pending launch. False if it is refused (back to the lobby), or has to wait for the
  * pilot's account first: `again` then runs once that is known.
  */
-function clearedToLaunch(again: () => void): boolean {
+function clearedToLaunch(again: () => void, quick = false): boolean {
   launchCheck = null;
-  if (pendingDaily && budgetUnchecked() && !(pendingUnranked && unrankedDailyUnlocked())) {
+  const briefingAsks = pendingDaily && !pendingTraining && !pendingUnranked && briefingHoldsBudget(quick);
+  if (pendingDaily && budgetUnchecked() && !(pendingUnranked && unrankedDailyUnlocked()) && !briefingAsks) {
     void checkBudget(again);
     return false;
   }
@@ -2370,33 +2630,83 @@ function clearedToLaunch(again: () => void): boolean {
     quitToMenu();
     return false;
   }
-  if (pendingDaily && !pendingUnranked && dailyLaunchBlocked()) {
+  if (pendingDaily && !pendingUnranked && dailyLaunchBlocked() && !briefingAsks) {
     quitToMenu();
     return false;
   }
   return true;
 }
 
+/**
+ * A ranked Daily whose briefing is to show, for a held session whose account is still loading: the
+ * briefing opens at once, and takeoff waits for the count at the end of the warp (startRun), so nothing
+ * ranked flies unchecked. Every other launch asks for the account first (checkBudget).
+ */
+function briefingHoldsBudget(quick: boolean): boolean {
+  return budgetUnchecked() && briefing.shouldShow({ ...buildBriefingContext(quick), mode: "daily", archive: false, quick });
+}
+
+/** The warp is over and the count is still loading: takeoff waits for it here, then the gates decide again. */
+function awaitAccountAtTakeoff(held: HeldLaunch): void {
+  launchCheck = held;
+  fx = null;
+  ui.toast("Checking your attempts…");
+  void api.confirmAccount().then(() => {
+    if (launchCheck !== held || state !== "launching") return;
+    ui.hideToast();
+    held.waitsForAccount = false; // a count still unknown now refuses the takeoff
+    fx = { kind: "flash", t: 0 };
+    startRun();
+    if ((state as AppState) !== "playing" && budgetUnchecked()) { // startRun moved it on, or back to the lobby
+      ui.toast(api.online ? "Couldn't check your attempts. Try again." : "Can't reach patrol command. Training Ground is open offline.");
+    }
+  });
+}
+
+/**
+ * The free preview this launch was chosen as is gone, by its expiry or with its pilot: it would take
+ * off ranked. The lobby then offers that flight, for another press.
+ */
+function previewChoiceOver(): boolean {
+  return pendingPreview && !PREVIEW_ACTIVE;
+}
+
+/** Fly again, by button or key: a new launch. A preview's result offers another preview, whoever is signed in by now. */
+function flyAgain(): void {
+  if (state === "launching" || briefingOpen) return;
+  const offered = PREVIEW_ACTIVE || (state === "gameover" && runIsDaily && runIsPreview);
+  pendingPreview = pendingDaily && !pendingTraining && !pendingUnranked && offered;
+  doLaunch(true);
+}
+
 function doLaunch(quick = false): void {
   if (state === "launching" || briefingOpen || scoreGoesFirst()) return;
   // An expired creator preview must not keep sandboxing the next real run.
   refreshPreviewActive();
+  if (previewChoiceOver()) {
+    quitToMenu();
+    return;
+  }
   // First launch of a session with stale or no switch rows: give the server a
   // moment (1.5 s max) so the run resolves today's rules, not yesterday's cache.
   if (flagsNeedWait()) {
     void launchWithFlags(quick);
     return;
   }
-  if (!clearedToLaunch(() => doLaunch(quick))) return;
+  if (!clearedToLaunch(() => doLaunch(quick), quick)) return;
   const held = holdLaunch(); // the briefing and the warp still belong to this press
+  if (pendingDaily && !pendingTraining && !pendingUnranked && budgetUnchecked()) held.waitsForAccount = true;
   // Mission briefing (ui.lobby, web only). Every early return above stays first,
   // so a blocked or waiting launch never opens it. The stub never shows.
   const briefingCtx = buildBriefingContext(quick);
   if (briefing.shouldShow(briefingCtx)) {
     audio.unlock();
     briefingOpen = true;
+    briefed = briefingCtx;
+    pendingPreview ||= briefingCtx.preview; // its own PREVIEW tag is what LAUNCH answers
     void briefing.maybeShowBriefing(briefingCtx).then((go) => {
       briefingOpen = false;
+      if (!go) briefed = null; // taken back: nothing was confirmed
       if (go && held.canFly()) return doLaunchAfterBriefing(quick);
       launchCheck = null;
       quitToMenu();
@@ -2436,6 +2746,8 @@ function buildBriefingContext(quick: boolean): briefing.BriefingContext {
 }
 
 function doLaunchAfterBriefing(quick: boolean): void {
+  menuFront = false;
+  calendarMonth = null; // kept until here, so a calendar that stays up after a refused press stays whole
   audio.unlock();
   audio.pauseMusic();
   warpSeconds = quick ? RETRY_WARP_SECONDS : WARP_SECONDS;
@@ -2550,7 +2862,7 @@ function currentCosmetics(): { trail: TrailCosmetic | null } {
 /** Seed for the run's Daily Patrol: same patrol date label → same opening script. */
 function dailySeed(): number {
   const dateStr =
-    runIsDaily && PREVIEW_ACTIVE && PREVIEW_REHEARSAL_DATE
+    runIsDaily && runIsPreview && PREVIEW_REHEARSAL_DATE
       ? PREVIEW_REHEARSAL_DATE
       : runPatrolDate;
   return hashString(`orion-daily-${dateStr}`);
@@ -2568,10 +2880,11 @@ function startRun(): void {
   reviewCandidate = null; // a new run voids any held review ask
   const held = launchCheck;
   launchCheck = null;
+  if (held?.waitsForAccount && budgetUnchecked() && held.canFly()) return awaitAccountAtTakeoff(held);
   if (held?.overPause && !held.canFly()) return backToPause();
   // during the launch warp the pilot changed, the last attempt was flown elsewhere, or the patrol
   // rolled over (practice is locked again on the new one)
-  if (held?.canFly() === false || (pendingUnranked && !unrankedDailyUnlocked())) {
+  if (held?.canFly() === false || briefingOutdated() || previewChoiceOver() || (pendingUnranked && !unrankedDailyUnlocked())) {
     state = "menu"; // the app's play page leaves without changing these itself
     fx = null;
     quitToMenu();
@@ -2591,7 +2904,9 @@ function startRun(): void {
   // so a run that lasts past midnight stays on the patrol it was launched on.
   runPatrolDate = currentPatrolDateStr();
   if (held?.overPause) noteQuit(); // the paused flight ends here
+  runIsPreview = PREVIEW_ACTIVE;
   activeFlight = { launchedBy: launchPilot(), preview: PREVIEW_ACTIVE };
+  if (!activeFlight.launchedBy && api.choosing) activeFlight.asks = api.choice;
   pageFlights.push(activeFlight);
   // an attempt is spent the moment a ranked daily run starts (quitting mid-run
   // counts); preview and unranked practice runs never spend attempts
@@ -2681,6 +2996,7 @@ function startRun(): void {
   popups.clear();
   accumulator = 0;
   state = "playing";
+  settleBriefed();
   ui.hideAll();
   if (runIsFirstFlight) {
     lastFirstFlightHint = firstFlightHint(0, isTouchDevice(), world.rules.overdrive !== null);
@@ -2780,7 +3096,7 @@ async function readCombinedDaily(optional = false): Promise<DailyCombinedRespons
 /** The run on screen is compared with today's live board (never archive, closed patrol, preview, unranked or refunded). */
 function comparesWithToday(run: FinishedRun): boolean {
   if (!run.daily || run.day !== patrolDateStr() || isArchiveRun()) return false;
-  return !PREVIEW_ACTIVE && shouldSubmit(world.rules) && !runIsUnranked && !runRefunded;
+  return !runIsPreview && shouldSubmit(world.rules) && !runIsUnranked && !runRefunded;
 }
 
 /**
@@ -2812,6 +3128,7 @@ async function refreshResultBoard(
 }
 
 function startTutorial(): void {
+  menuFront = false;
   audio.unlock();
   clearActiveMutators();
   currentViewScale = 1;
@@ -2848,8 +3165,10 @@ function finishTutorial(): void {
 }
 
 function pause(): void {
-  if (state !== "playing") return;
+  if (state !== "playing" || briefingOpen) return; // the briefing already holds First Flight still, see frame()
   state = "paused";
+  // a Skip still waiting stops there; Restart flies the paused flight again (see restartPaused)
+  launchCheck = null;
   audio.setThrustLevel(0);
   audio.pauseMusic();
   ui.showPause();
@@ -2857,6 +3176,7 @@ function pause(): void {
 
 function resume(): void {
   if (state !== "paused" || activeFlight.left) return; // the app's play page stays on Pause after it was left
+  if (launchCheck?.overPause) launchCheck = null; // a Restart still waiting stops there
   state = "playing";
   ui.hideAll();
   if (runIsFirstFlight) {
@@ -2906,8 +3226,10 @@ function quitToMenu(): void {
     noteQuit();
   }
   activeFlight.left = true; // no restart of it takes off any more
-  webArchiveDate = null;
+  setWebArchive(null);
+  settleBriefed(); // a refused launch that flies the patrol it showed still counts as briefed
   finishedRun = null;
+  if (guestClaim) guestClaim.wanted = false;
   pendingUnranked = false;
   runIsUnranked = false;
   if (IS_NATIVE_PLAY) {
@@ -2959,7 +3281,7 @@ function snapshotClipSidecar(): void {
     daily: runIsDaily,
     gameMode: runGameMode,
     powers: clipPowerLog.slice(),
-    now: PREVIEW_ACTIVE ? previewDailyDate() : runIsDaily ? new Date(`${runPatrolDate}T20:00:00Z`) : undefined,
+    now: runIsPreview ? previewDailyDate() : runIsDaily ? new Date(`${runPatrolDate}T20:00:00Z`) : undefined,
   };
   lastClipSidecar = buildClipSidecar(input);
   lastClipBasename = clipSidecarBasename(input);
@@ -2996,7 +3318,7 @@ function onGameOver(): void {
   // A preview run (creator preview or ?flags=) or unranked practice replay is
   // sandboxed: it never spent an attempt, so it refunds none, and it never
   // touches the run count or personal bests.
-  const recordLocal = shouldRecordLocalBest(world.rules, PREVIEW_ACTIVE) && !runIsUnranked;
+  const recordLocal = shouldRecordLocalBest(world.rules, runIsPreview) && !runIsUnranked;
   // Same for an archive run: it spent nothing, so today's count stays put.
   if (runRefunded && recordLocal && !isArchiveRun()) {
     activeFlight.refunded = true;
@@ -3017,8 +3339,13 @@ function onGameOver(): void {
       ) {
         const day = loadDailyAttempts();
         if (
+          // With quits, or on a record that never changed hands, at any count: a free death after this same account's
+          // profile counted scores filed on another device is never filed itself, and filings, the ledger and quits
+          // are each charges it was never one of, so the profile's count cannot exceed what the pilot spent. The
+          // refund above deleted `raisedTo`, so the sync cannot leave a proof marker on a count above zero. A record
+          // rebuilt after a handover can have lost a quit or a launch: without quits it is left as it is.
           day.date === spent.date && day.ownerSince !== undefined && day.ownerSince === pilot.ownerSince &&
-          ((day.quits ?? 0) > 0 || (day.used === 0 && !day.handovers)) && filed + (day.quits ?? 0) > day.used
+          ((day.quits ?? 0) > 0 || !day.handovers) && filed + (day.quits ?? 0) > day.used
         ) {
           // The refund above is already saved. This record is larger and may not fit: a full storage
           // must not stop the result screen, so only that refusal is ignored here.
@@ -3151,13 +3478,13 @@ function showGameOverUi(): void {
   const mutatorsToday = cappedDaily ? getActiveMutators() : [];
   const archive = isArchiveRun();
   // launched live, finished after its patrol closed: it still belongs to its own day
-  const closed = cappedDaily && !archive && !PREVIEW_ACTIVE && runPatrolDate !== patrolDateStr();
+  const closed = cappedDaily && !archive && !runIsPreview && runPatrolDate !== patrolDateStr();
   // a refunded, preview, or unranked practice run never updates its day's
   // best-of-day entry, medal record, or daily board submission. An archive run
   // files on its own date's board and never touches today's entry either.
   // Nor does one already refused for the cap, when the result is drawn again.
   const flight = activeFlight;
-  const countsToday = cappedDaily && !PREVIEW_ACTIVE && !runIsUnranked && !runRefunded && !archive && !flight.capped;
+  const countsToday = cappedDaily && !runIsPreview && !runIsUnranked && !runRefunded && !archive && !flight.capped;
   // Another account may have taken the local record over since launch, here or in another tab.
   // The result then shows the pilot's own day as this page knows it and leaves that record alone.
   // If the pilot has it back, it was rebuilt without this launch.
@@ -3172,7 +3499,7 @@ function showGameOverUi(): void {
   /** Set when the goal line names a pilot to chase, so a fresh board can change it. */
   let boardGoal: Parameters<typeof refreshResultBoard>[1] = null;
   // best-of-day before this run lands, for the review prompt's "first medal / upgrade" test
-  const dayBestBefore = cappedDaily && !PREVIEW_ACTIVE && !runIsUnranked && !archive ? (day.best?.score ?? 0) : 0;
+  const dayBestBefore = cappedDaily && !runIsPreview && !runIsUnranked && !archive ? (day.best?.score ?? 0) : 0;
   if (cappedDaily && !runRefunded && !runIsUnranked && !flight.capped) {
     if (countsToday) {
       // remember the run for the share card (rank arrives with the submit)
@@ -3196,7 +3523,7 @@ function showGameOverUi(): void {
       const thresholds = medalThresholdsFor(mutatorsToday, runPatrolDate, PREVIEW_FLAGS);
       resultThresholds = thresholds;
       const scoreNow = Math.floor(world.score);
-      const bestScoreToday = PREVIEW_ACTIVE || archive ? scoreNow : (day.best?.score ?? 0);
+      const bestScoreToday = runIsPreview || archive ? scoreNow : (day.best?.score ?? 0);
       const medalTier = medalForScore(bestScoreToday, thresholds);
       dailyMedal = {
         tier: medalTier,
@@ -3208,16 +3535,16 @@ function showGameOverUi(): void {
       if (!medalTier && goalUsesBoard(scoreNow, thresholds)) boardGoal = { thresholds, bestToday: bestScoreToday };
     }
     runShare = lastRunShare = {
-      dayNumber: PREVIEW_ACTIVE ? dailyNumber() : dailyNumber(new Date(`${runPatrolDate}T20:00:00Z`)),
+      dayNumber: runIsPreview ? dailyNumber() : dailyNumber(new Date(`${runPatrolDate}T20:00:00Z`)),
       score: Math.floor(world.score),
       time: world.time,
       maxMultiplier: world.maxMultiplier,
       rank: null,
       // no number when the attempt was never counted here
-      attempt: archive ? null : PREVIEW_ACTIVE ? 1 : ownDay ? day.used : day.used || null,
+      attempt: archive ? null : runIsPreview ? 1 : ownDay ? day.used : day.used || null,
       mutatorNames: mutatorsToday.length > 0 ? mutatorsToday.map((m) => m.name) : undefined,
       medal: dailyMedal?.tier,
-      preview: PREVIEW_ACTIVE,
+      preview: runIsPreview,
       trace: appendDeathPoint(traceToPath(world.shipTrack, world.clipArena, SHARE_TRACE_BOX), world.deathCause),
       kills: world.kills,
       grazes: world.grazes,
@@ -3241,6 +3568,17 @@ function showGameOverUi(): void {
       if (challengeResult && ownsChallenge()) ui.hideChallengeResult(true);
     },
     refreshNext: () => ui.refreshGameOverNext(resultStats()),
+    remedal: (best) => {
+      const thresholds = resultThresholds;
+      if (!countsToday || !thresholds || !dailyMedal) return;
+      const tier = medalForScore(best, thresholds);
+      const hint = closed
+        ? nextMedalHint(best, thresholds)
+        : goalLine(finished.score, thresholds, rivalsOn(finished.day, finished.score), best);
+      dailyMedal = { tier, hint };
+      if (runShare) runShare.medal = tier;
+      ui.setGameOverMedal(dailyMedal);
+    },
   };
   finishedRun = finished;
   if (countsToday) latestDailyResult = finished;
@@ -3248,7 +3586,7 @@ function showGameOverUi(): void {
   // after the death moment. Nothing below is submitted anywhere.
   const resultFlags = clientFlagsSnapshot(PREVIEW_FLAGS).result;
   // ui.challenge: win/lose line against the launch opponent (null when off, preview, archive, unranked or refunded)
-  const challengeEligible = cappedDaily && !runRefunded && !runIsUnranked && !closed && !flight.capped;
+  const challengeEligible = cappedDaily && !runRefunded && !runIsUnranked && !runIsPreview && !closed && !flight.capped;
   const challengeResult = challengeEligible ? challengeResultFor(finished.score, !api.signedIn && !finished.pilot) : null;
   const hideOpponent = !!challengeResult && ownsChallenge();
   if (challengeResult && runChallengeTarget && !hideOpponent) fireChallengeEvent(runChallengeTarget.code, challengeResult.outcome);
@@ -3284,14 +3622,14 @@ function showGameOverUi(): void {
     // what the next launch can use: today's budget, also after a run that crossed midnight.
     // a preview or archive run's retry never draws from the real budget
     attemptsLeft:
-      cappedDaily && !PREVIEW_ACTIVE && !archive && !runIsUnranked && !unlimitedDailyRuns()
+      cappedDaily && !runIsPreview && !archive && !runIsUnranked && !unlimitedDailyRuns()
         ? (rankedAttemptsLeft() ?? undefined)
         : undefined,
     showShare: cappedDaily && !runRefunded && !runIsUnranked && !flight.capped,
     refunded: runRefunded,
     mutatorNames: mutatorsToday.length > 0 ? mutatorsToday.map((m) => m.name) : undefined,
     dailyMedal: flight.capped ? undefined : dailyMedal,
-    preview: cappedDaily && PREVIEW_ACTIVE,
+    preview: cappedDaily && runIsPreview,
     unranked: runIsUnranked,
     canFlyUnranked: unrankedDailyUnlocked(),
     fairnessGoldCopy: todayFairness()?.enforceForGold === true,
@@ -3301,7 +3639,7 @@ function showGameOverUi(): void {
     clipReady: lastClipBlob !== null || sessionRecording !== null,
     clipCapped: lastClipCapped,
     clipInbox: api.clipInbox,
-    patrolDate: runIsDaily && !PREVIEW_ACTIVE ? runPatrolDate : undefined,
+    patrolDate: runIsDaily && !runIsPreview ? runPatrolDate : undefined,
     showGoldPatrolCta: shouldShowGoldPatrolOnResult({
       isGold: gold,
       offerAvailable: IS_NATIVE_PLAY || goldOfferAvailable(),
@@ -3420,6 +3758,9 @@ function pilotDay(): DailyAttempts | null {
   else if (pageDay?.day.date === stored.date && fitsPilot(pageDay.day)) day = pageDay.day;
   // nothing flown on this page: the server's count, or a day on which this device has no flights at all
   else if (server || (!stored.owner && !stored.used && !stored.best)) day = { date: stored.date, used: 0, best: null, ...pilotOwner() };
+  // a pilot named here with no profile yet (a guest just saved or signed in), whose launches here wait as this
+  // sign-in's early flights: those are all this page knows of their day. Nothing is stored under the name.
+  else if (pilotOwner().owner && earlyFlights()?.date === stored.date) day = { date: stored.date, used: 0, best: null, ...pilotOwner() };
   if (!day) return null;
   const early = earlyFlights();
   if (early && api.user && api.joinedAt !== null) {
@@ -3495,6 +3836,19 @@ function rankedAttemptsLeft(): number | null {
     for (const i of indices) if (from === undefined || i < from || !counts(pageFlights[i])) distinct++;
     used = Math.max(used, filedAndQuits(day, filed) + distinct);
   }
+  // What a current server's reply counted for a flight sent on this sign-in (its ledger included, so the profile
+  // need not have loaded), plus this pilot's ranked launches after that flight not sent when it came: their
+  // attempts are not in it. One more least, never added to the others.
+  for (let i = 0; i < pageFlights.length; i++) {
+    const counted = pageFlights[i].counted;
+    if (!counted || counted.date !== day.date || !api.signIn || counted.signIn !== api.signIn) continue;
+    let since = 0;
+    for (const f of pageFlights.slice(i + 1)) {
+      if (counted.sent.has(f) || f.preview || f.refunded || f.capped || f.launchedBy?.signIn !== api.signIn) continue;
+      if ((f.day ?? f.early)?.date === day.date) since++;
+    }
+    used = Math.max(used, counted.used + since);
+  }
   return Math.max(0, rankedDailyCap() - used);
 }
 
@@ -3503,6 +3857,104 @@ function flightDay(): DailyAttempts | undefined {
   const launch = activeFlight.day;
   if (!launch && activeFlight.early && activeFlight.early === earlyFlights()) return pilotDay() ?? undefined;
   return launch && pageDay?.day.date === launch.date && sameDailyOwner(pageDay.day, launch) ? pageDay.day : launch;
+}
+
+/**
+ * A guest's flight is being saved for a named pilot (its Save, a login from its result, or that pilot's explicit
+ * Save), on a device whose day was in another pilot's name when it was flown. Until now it counted on that device's
+ * day, as every signed-out launch does. From here it is the saving pilot's: it and every later guest launch of this
+ * page on that patrol, flown or still on, leave that day, in launch order. If this sign-in's profile has already put
+ * the pilot's own day on the device, they are charged on it now, after whatever it holds. Otherwise they wait as
+ * this sign-in's early flights, and the profile of the confirmed account (or pilotDay meanwhile) puts them there.
+ * Earlier guest flights, other pages' and the other pilot's stored day stay as they are: nothing is written to a day
+ * named for someone else or from a name alone, and nothing is filed here. `runs`: results of these flights still in
+ * memory, whose number and medal were the device's.
+ */
+function moveGuestLaunches(from: typeof activeFlight, runs: [typeof activeFlight, FinishedRun | null][]): void {
+  const to = pilotOwner();
+  const date = from.day?.date;
+  if (!to.owner || !date || from.launchedBy || from.pilot || from.early || !from.day?.owner || sameDailyOwner(from.day, to)) return;
+  const signIn = api.signIn;
+  const held = signIn?.early;
+  if (held && (held.day || held.date !== date)) return; // this sign-in's early flights have a day already
+  const moving = pageFlights.slice(pageFlights.indexOf(from)).filter((f) =>
+    (f === from || !f.pilot) && !f.launchedBy && !f.early && !f.preview && !f.refunded && !f.capped &&
+    !!f.day?.owner && f.day.date === date && !sameDailyOwner(f.day, to));
+  if (!moving.length) return;
+  const numbers = new Map<typeof activeFlight, number>();
+  let best: DailyBestResult | null;
+  const stored = loadDailyDay(date);
+  if (!held && holdsDay(stored) && sameDailyOwner(stored, to)) {
+    // The pilot's own day, already on this device (their profile put it there). Launches of theirs on this page since come after these
+    // flights, which were flown first: a result of theirs already on the day moves up, one still on is
+    // numbered by the day when it ends.
+    const later = pageFlights.slice(pageFlights.indexOf(from) + 1).filter((f) =>
+      !moving.includes(f) && !f.refunded && !f.preview && f.day?.date === date && sameDailyOwner(f.day, to));
+    const k = moving.length;
+    const base = Math.max(0, stored.used - later.length);
+    // a flight that lands past the patrol's cap is refused when it is sent (dropCappedRun): it never adds to a full day
+    let day: DailyAttempts = { ...stored, used: Math.min(stored.used + k, Math.max(stored.used, rankedDailyCap(date))) };
+    delete day.raisedTo; // `used` has more than filed scores now
+    for (const f of later) {
+      const own = f.dayBest?.own;
+      if (!own) continue;
+      const was = own.attempt;
+      f.dayBest = { before: f.dayBest!.before, own: { ...own, attempt: was + k } };
+      day = withAttemptOf(day, { ...day, best: f.dayBest.own }, was);
+      numbers.set(f, was + k);
+    }
+    moving.forEach((f, i) => {
+      numbers.set(f, base + i + 1);
+      const own = f.dayBest?.own;
+      if (own) {
+        const moved = { ...own, attempt: base + i + 1 };
+        f.dayBest = { before: day.best, own: moved };
+        day = withDailyResult(day, moved);
+      }
+    });
+    changeDailyDay(date, () => day);
+    for (const f of [...moving, ...later]) f.day = { ...day };
+    pageDay = { signIn, day };
+    best = day.best;
+  } else {
+    if (!signIn) return;
+    const early = held ?? (signIn.early = { date, used: 0, best: null });
+    for (const f of moving) {
+      f.early = early;
+      f.earlyIndex = ++early.used;
+      numbers.set(f, f.earlyIndex);
+      f.day = undefined;
+      // already sent with a known count before it was early: noted as send() notes it, so a profile that comes
+      // after that filing does not count it twice
+      if (f.filedBefore !== undefined && f.filedBefore !== COUNT_UNKNOWN) {
+        early.from ??= f.filedBefore;
+        (early.places ??= new Map()).set(f.earlyIndex, f.filedBefore + 1);
+      }
+      const own = f.dayBest?.own;
+      if (!own) continue;
+      const moved = { ...own, attempt: f.earlyIndex };
+      f.dayBest = { before: early.best, own: moved };
+      early.best = withDailyResult(early, moved).best;
+    }
+    best = early.best;
+  }
+  for (const [f, run] of runs) {
+    const n = numbers.get(f);
+    if (!run || !n) continue;
+    // early, the lowest number it can have on its pilot's day: a share only ever raises it once that day is known
+    run.attempt = n;
+    run.dayOwner = f.early ? {} : to;
+    run.dayBest = best?.score ?? 0;
+    if (run.share && run.share.attempt !== null) run.share.attempt = n;
+    try {
+      if (finishedRun === run) {
+        run.remedal(best?.score ?? 0);
+        run.refreshNext(); // the attempts left were the device's
+      }
+    } catch {
+      // display only: the flights have moved
+    }
+  }
 }
 
 /** Change this page's copy of a day, if that is the same pilot's. */
@@ -3548,12 +4000,28 @@ function dropCappedRun(run: FinishedRun, flight: typeof activeFlight): void {
   const stored = its(loadDailyDay(run.day));
   const bestLeft = dayBestWithout(flight.dayBest, newer.flatMap((f) => f.dayBest ?? []));
   const pilot = pilotOwner();
+  // The profile's day, only for a day already in this verified pilot's name below: a callsign alone never claims
+  // one. The cap reply's own count (flight.counted) is a least for the budget (rankedAttemptsLeft). Its best, as
+  // points alone, only fills a day left with no best at all: one this page vouches for stays until a fresh profile.
   const server = api.dailyToday?.date === run.day ? api.dailyToday : null;
+  const counted = flight.counted?.signIn === api.signIn && flight.counted.date === run.day ? flight.counted : null;
+  // The cap reply's best is the best of everything this account has filed on the patrol. A higher best left by an
+  // older flight of this page that was never sent, or was refused, was never filed for it, and no send can file it
+  // now: it gives way to the server's. A newer flight's result, and one still waiting for its reply, stay until then.
+  const waiting = pageFlights.filter((f) => f !== flight && !!f.pending && !f.confirmed && !f.capped);
+  const provisional = [...newer, ...waiting].flatMap((f) => (f.dayBest?.own ? [f.dayBest.own] : []));
+  const unfiled = (best: DailyBestResult | null): boolean =>
+    !!best && !!counted && best.score > counted.best && !provisional.some((own) => sameFlight(own, best));
   const without = <T extends DailyAttempts>(day: T, cap = rankedDailyCap(run.day)): T => {
     // its attempt was not one of the day's, which are all used (`cap`)
     const left = { ...day, used: Math.max(cap, day.used - 1), best: bestLeft(day.best) };
+    // A copy with no name yet (this page's guest launches, or early flights) goes to the pilot the flight was sent
+    // for: it only loses the best that account's filings disprove, and gets no account's best in its place.
+    const named = !!day.owner && sameDailyOwner(day, pilot);
+    if (counted && unfiled(left.best) && (named || !day.owner)) left.best = named && counted.best > 0 ? bareBest(counted.best) : null;
     // a guest's result can have opened before their profile told of a better one
     if (server && day.owner && sameDailyOwner(day, pilot)) left.best = withServerDay(left, server).best;
+    if (!left.best && counted && counted.best > 0 && day.owner && sameDailyOwner(day, pilot)) left.best = bareBest(counted.best);
     return left;
   };
   if (stored) changeDailyDay(run.day, (day) => without(day));
@@ -3563,6 +4031,17 @@ function dropCappedRun(run: FinishedRun, flight: typeof activeFlight): void {
   if (flight.early?.day) flight.early.day = flight.day;
   // still waiting for its pilot's name: there it is only this session's launches, not a whole day
   else if (flight.early) Object.assign(flight.early, without(flight.early, 0));
+  // A later result still up, of the same pilot and patrol: its medal and share follow the corrected best. Its own
+  // score, attempt and waiting rank slot stay. Display only: a failed paint keeps the corrected records.
+  const shown = finishedRun;
+  const later = activeFlight;
+  if (state === "gameover" && shown && shown !== run && shown.countsToday && shown.day === run.day && newer.includes(later)) {
+    try {
+      shown.remedal((later.day ?? (later.early && !later.early.day ? later.early : undefined))?.best?.score ?? 0);
+    } catch {
+      // keep the medal on screen; the stored day is already right
+    }
+  }
   if (flight.records) {
     dropRecords(flight.records, since.flatMap((f) => f.records ?? []));
     // what this page shows and compares with, also for a flight under way
@@ -3581,16 +4060,50 @@ function dropCappedRun(run: FinishedRun, flight: typeof activeFlight): void {
 }
 
 /**
+ * Crossed filings: two flights of one sign-in out on one patrol are stored in the order they reach the server,
+ * and each reply numbers its flight by that order. The pilot launched them in another, so the numbers confirmed
+ * so far are handed out again by launch: none is renumbered by arrival alone. Only this
+ * page's confirmed flights of that same sign-in and day take part; the set of numbers stays the server's.
+ */
+function keepLaunchOrder(flight: typeof activeFlight, owner: DailyOwner): void {
+  const signIn = flight.pilot?.signIn;
+  const day = flight.confirmed?.day;
+  if (!signIn || !day) return;
+  const mine = pageFlights.filter((f) =>
+    !!f.confirmed && f.confirmed.day === day && f.confirmed.countsToday && f.pilot?.signIn === signIn && !f.refunded && !f.capped);
+  const numbers = mine.map((f) => f.confirmed!.attempt).sort((a, b) => a - b);
+  mine.forEach((f, i) => {
+    const run = f.confirmed!;
+    const was = run.attempt;
+    const now = numbers[i]!;
+    if (was === now) return;
+    run.attempt = now;
+    if (run.share && run.share.attempt !== null) run.share.attempt = now;
+    if (f.dayBest?.own) f.dayBest.own = { ...f.dayBest.own, attempt: now };
+    if (!owner.owner) return;
+    const of: DailyAttempts = {
+      date: day, used: 0, owner: owner.owner, ownerSince: owner.ownerSince,
+      best: { score: run.score, time: run.time, maxMultiplier: run.maxMultiplier, rank: null, attempt: now },
+    };
+    renumberDailyBest(of, was);
+    keepPageDay(of, (d) => withAttemptOf(d, of, was));
+  });
+}
+
+/**
  * Apply a score-submit response to the run it belongs to: today's stored rank, then
  * the rank line + badge celebration if that run's result screen is still up. A rank
  * that lands after a change of pilot stays with the pilot who flew it.
  *
  * The reply is also the first to say which attempt this was: a guest who signs in to save it
  * may have scores from before. `flight` is the launch it came from.
+ *
+ * `handedOver`: it was sent on a sign-in replaced since, with the device's day given to another account in
+ * between. The result shows its own rank, and no day is written and nothing exported, even with its pilot back.
  */
-function renderRankResult(r: SubmitResult, run: FinishedRun, flight: typeof activeFlight): void {
+function renderRankResult(r: SubmitResult, run: FinishedRun, flight: typeof activeFlight, handedOver = false): void {
   const onScreen = finishedRun === run;
-  const ownRun = pilotStillOn(run);
+  const ownRun = pilotStillOn(run) && !handedOver;
   const pilot = ownRun ? api.user : knownPilot(run.pilot);
   const confirmed = DAILY_ONLY && run.countsToday && !!r.filed;
   const { early, earlyIndex = 0 } = flight;
@@ -3598,9 +4111,12 @@ function renderRankResult(r: SubmitResult, run: FinishedRun, flight: typeof acti
   // pilot's. Only this run's own confirmed account is sure, never whoever is signed in now.
   const flownBy = knownPilot(run.pilot);
   const verified: DailyOwner = early && flownBy && flownBy.joinedAt !== null ? pilotOwner(flownBy) : {};
-  if (confirmed) {
+  if (confirmed && handedOver) flight.confirmed = run;
+  else if (confirmed) {
     // the pilot's day can have missed this run: rebuilt since, or not known at launch
-    const { owner, ownerSince } = verified.owner ? verified : run.dayOwner.owner ? run.dayOwner : pilotOwner(flownBy);
+    // the same account renamed since launch (its creation time) goes by its current name
+    const renamed = !!run.dayOwner.owner && !!flownBy && flownBy.joinedAt !== null && flownBy.joinedAt === run.dayOwner.ownerSince;
+    const { owner, ownerSince } = verified.owner ? verified : renamed ? pilotOwner(flownBy) : run.dayOwner.owner ? run.dayOwner : pilotOwner(flownBy);
     const was = run.attempt;
     // The server files a Daily only in the place its count names. A higher total has scores filed after it,
     // which a redraw already has in `was`: then the number it landed with here is the one to compare.
@@ -3615,7 +4131,10 @@ function renderRankResult(r: SubmitResult, run: FinishedRun, flight: typeof acti
     // how many came before it, so `joined` goes first for every confirmed save.
     const joined = early?.day && sameDailyOwner(early.day, { owner, ownerSince }) ? (early.start ?? 0) + earlyIndex : undefined;
     const here = joined ?? (r.filed! > place ? (flight.dayBest?.own?.attempt ?? was) : was);
-    run.attempt = Math.max(here, filedAt); // launches and quits counted here stay counted
+    // The reply's own day counts what this account was charged on the patrol, its name's older filings
+    // included: for the page's latest launch, sent on this sign-in, that is its number at least. Never a count.
+    const charged = r.daily && r.daily.date === run.day && flight.pilot?.signIn === api.signIn && pageFlights.at(-1) === flight ? r.daily.used : 0;
+    run.attempt = Math.max(here, filedAt, charged); // launches and quits counted here stay counted
     // without a name yet, the share finds its number with the flight's day (shareCurrent)
     if (run.share && (owner || run.share.attempt !== null)) run.share.attempt = run.attempt;
     const best = { score: run.score, time: run.time, maxMultiplier: run.maxMultiplier, rank: null, attempt: run.attempt };
@@ -3624,6 +4143,19 @@ function renderRankResult(r: SubmitResult, run: FinishedRun, flight: typeof acti
       f.day?.date === run.day && !!owner && sameDailyOwner(f.day, known));
     // a flight launched while this reply was out, and not sent itself, comes on top of the server's count
     known.used += since.filter((f) => !f.pilot && !f.refunded).length;
+    // So does one of the same account and patrol sent on this same live sign-in and still waiting for its reply, when
+    // its score is above the best this reply gives the day: that best covers every score in the count (a Daily is
+    // Classic, and so is the server's best), so the count cannot hold it. A score is only ever used to show a flight
+    // is not in the count, never that it is. Equal scores prove nothing. Older servers send no day: nothing is added.
+    // One past the patrol's cap is refused when its reply comes (dropCappedRun): it never adds to a full day.
+    const day = r.daily?.date === run.day ? r.daily : null;
+    if (day && owner && flight.pilot?.signIn === api.signIn && flownBy?.joinedAt === ownerSince) {
+      const waiting = pageFlights.filter((f) =>
+        f !== flight && !!f.pending && !f.confirmed && !f.capped && !f.refunded && !f.preview && !f.early &&
+        f.pilot?.signIn === flight.pilot?.signIn && f.day?.date === run.day && sameDailyOwner(f.day, known) &&
+        (f.dayBest?.own?.score ?? 0) > day.best).length;
+      known.used = Math.min(known.used + waiting, Math.max(known.used, rankedDailyCap(run.day)));
+    }
     // a refusal can still put this run back as the best (dropCappedRun): under its confirmed number
     if (owner && flight.dayBest?.own) flight.dayBest.own = { ...flight.dayBest.own, attempt: run.attempt };
     for (const { dayBest } of since) {
@@ -3643,6 +4175,8 @@ function renderRankResult(r: SubmitResult, run: FinishedRun, flight: typeof acti
       if (ownRun && !pageDay && owner) pageDay = { signIn: api.signIn, day: known };
       else if (owner) keepPageDay(known, (day) => withKnownDay(day, known, was, filed, flying));
     }
+    flight.confirmed = run;
+    keepLaunchOrder(flight, { owner, ownerSince });
   }
   // daily-only site: the submit response carries the rank for the share card. An
   // archive rank belongs to another day's board, so it never reaches today's state.
@@ -3654,18 +4188,29 @@ function renderRankResult(r: SubmitResult, run: FinishedRun, flight: typeof acti
     // better run recorded since.
     const ranked = { score: run.score, time: run.time, maxMultiplier: run.maxMultiplier, rank: r.dailyRank, attempt: run.attempt };
     // until the account is confirmed, an early flight's rank waits with the flight (trySubmit)
-    const itsPilots = (day: DailyAttempts): boolean =>
-      sameDailyOwner(run.dayOwner, day) && (!early || !run.dayOwner.owner || (!!verified.owner && sameDailyOwner(verified, day)));
+    // A flight launched as a guest and filed under a sign-in (a save or the login from its result): once that account
+    // is confirmed, its day is the one this filing joined, so the rank goes there. An early flight whose day is not
+    // known yet keeps waiting with the flight (trySubmit).
+    const joinedAs = (): DailyOwner => {
+      const sender = ownRun && !run.dayOwner.owner && (!early || early.day) ? knownPilot(flight.pilot) : null;
+      return sender && sender.joinedAt !== null && sender.signIn === api.signIn ? pilotOwner(sender) : {};
+    };
+    const itsPilots = (day: DailyAttempts): boolean => {
+      if (sameDailyOwner(run.dayOwner, day) && (!early || !run.dayOwner.owner || (!!verified.owner && sameDailyOwner(verified, day)))) return true;
+      const as = joinedAs();
+      return !!as.owner && sameDailyOwner(as, day);
+    };
     const isItsBest = (day: DailyAttempts): boolean =>
       run === latestDailyResult && run.day === day.date && itsPilots(day) && (day.best?.score ?? 0) === run.dayBest;
-    if (isItsBest(loadDailyDay(run.day))) recordDailyResult(ranked, run.day);
-    if (pageDay && isItsBest(pageDay.day)) pageDay = { ...pageDay, day: withDailyResult(pageDay.day, ranked) };
+    if (!handedOver && isItsBest(loadDailyDay(run.day))) recordDailyResult(ranked, run.day);
+    if (!handedOver && pageDay && isItsBest(pageDay.day)) pageDay = { ...pageDay, day: withDailyResult(pageDay.day, ranked) };
     // ui.challenge: the score is on the board, so a link can be minted now (cached for share).
     // The send-back button is held disabled until the mint settles (capped at 3 s, then the
     // plain share), so a tap cannot go out without the link. The share never awaits in its handler.
     // A link always points at today's board, so a closed patrol mints none.
     if (closed || !ownRun) {
-      // nothing to send back
+      // nothing to send back: the button drawn with the result goes
+      if (onScreen) ui.replaceChallengeBack(null);
     } else if (challengeAllowed() && !onScreen) {
       void prefetchChallengeMint(true);
     } else if (challengeAllowed()) {
@@ -3686,7 +4231,25 @@ function renderRankResult(r: SubmitResult, run: FinishedRun, flight: typeof acti
   }
   if (confirmed && ownRun) {
     if (onScreen) run.refreshNext();
+    else {
+      // An earlier flight's reply landing under a later result of the same sign-in and patrol: that result's next
+      // action follows the live budget too. Never a guest's, another pilot's or another day's result.
+      const visible = finishedRun;
+      if (
+        state === "gameover" && visible && visible === latestDailyResult && visible.countsToday && visible.day === run.day &&
+        !!visible.pilot && knownPilot(visible.pilot)?.signIn === api.signIn && pilotStillOn(visible)
+      ) {
+        try {
+          visible.refreshNext();
+        } catch {
+          // keep the previous next action on screen: the live budget still decides a launch
+        }
+      }
+    }
     if (isShellHost()) exportNativeSession(); // the last copy Swift got was from before the reply
+    // The lobby in front is mended where it stands: count and best, no refetch, popup or new buttons. A screen
+    // opened from it keeps the lobby's info up to date for the way back.
+    if (!onScreen && state === "menu" && !briefingOpen) ui.refreshDailyLobby(dailyLobbyInfo(), ui.lobbyInFront());
   }
   if (!onScreen) return;
   ui.setGameOverRank(
@@ -3720,7 +4283,7 @@ function submitRun(finished: FinishedRun): void {
   // preview runs are sandboxed from every board: no submission, period.
   // A switch preview (rules.preview) never submits in any mode.
   if (!shouldSubmit(world.rules)) return;
-  if (runIsDaily && PREVIEW_ACTIVE) return;
+  if (runIsDaily && runIsPreview) return;
   // A mid-flight request can fail even when the score endpoint is reachable.
   // An eligible Daily still gets its guest form or a real submit and Retry.
   const flight = activeFlight;
@@ -3751,6 +4314,9 @@ function submitRun(finished: FinishedRun): void {
     void api.logRun({ ...run, daily: true, ranked: false }).catch(() => {});
     return;
   }
+  /** The server's exact words (422) for a run shorter than MIN_FILED_SECONDS, and for a run token already spent. */
+  const RUN_TOO_SHORT = "run too short";
+  const RUN_TOKEN_USED = "run token already used";
   /** The server has no board left for this run: say so, and never offer a retry. */
   const handlePatrolRefusal = (e: unknown): boolean => {
     if (!run.liveLaunch || !(e instanceof ApiError) || !e.code || !PATROL_CLOSED_CODES.has(e.code)) return false;
@@ -3771,7 +4337,11 @@ function submitRun(finished: FinishedRun): void {
     finished.dayOwner = local;
     finished.dayBest = local.best?.score ?? 0;
   };
-  let pilot = (finished.pilot = flightPilot(flight) ?? currentPilot());
+  /** A guest's launch whose sign-in, still out at takeoff, has signed in since: it asks before filing for them. */
+  const asksFirst = !flight.launchedBy && !flight.pilot && !!flight.asks && api.signIn.choice === flight.asks;
+  const launcher = flightPilot(flight);
+  // an account deleted here while it flew can never be signed back in: its score is nobody's, as a guest's
+  let pilot = (finished.pilot = launcher?.signIn?.deleted ? null : (launcher ?? (asksFirst ? null : currentPilot())));
   /** Who was signed in when this result was drawn: a score that is nobody's yet goes to no later session by itself. */
   const drawnFor = api.signIn;
   /** The result is still on screen. What is said here goes into its own line and covers nothing else. */
@@ -3783,13 +4353,62 @@ function submitRun(finished: FinishedRun): void {
     pendingNativeAuth.run = finished;
     launchCheck = null; // asked for after that launch, which must not go off under Settings
   };
-  const signInAsGuest = (): void => signInToSave(showGameOverUi);
+  /** The name typed in the guest form before its sign-in, put back with the result. */
+  let typedName = "";
+  /** From the guest form: a sign-in completed there files this result once; Back puts the result back. */
+  const signInAsGuest = (typed = ""): void => {
+    typedName = typed;
+    // signed in from this result to save it: its launches go to that pilot before it is drawn for them
+    signInToSave(() => {
+      moveGuestLaunches(flight, [[flight, finished]]);
+      showGameOverUi();
+    }, backToResult);
+  };
+  /** Back from the sign-in this result opened: the same result and typed name. Nothing is recorded or sent again. */
+  const backToResult = (): void => {
+    if (finishedRun !== finished || state !== "gameover") return showMenu();
+    finished.repaint();
+    paintUnsaved();
+  };
+  /** The slot of a result nobody has filed yet, for whoever is signed in now. */
+  const paintUnsaved = (): void => {
+    if (!shown() || finished.pilot || sent || saved) return;
+    if (api.signedIn && !sameSignIn(api.signIn, drawnFor)) askToSave();
+    else if (!api.holdsSession) promptGuest(true);
+  };
+  /**
+   * A pilot signed in since this guest result was drawn, or by a sign-in left with Back before it flew. Filing it under
+   * their name is their choice: one explicit Save files it once, for that pilot only.
+   */
+  const askToSave = (): void => {
+    const who = currentPilot();
+    if (!who || !shown()) return;
+    ui.showGameOverPilotSave(who.callsign, () => {
+      if (finishedRun !== finished || finished.pilot || sent || saved) return;
+      if (api.signIn !== who.signIn || !api.user) return paintUnsaved(); // someone else since: ask them, or the guest
+      pilot = finished.pilot = currentPilot();
+      syncDayRecord();
+      ui.showGameOverScoring();
+      void trySubmit();
+    });
+    // no name to give any more: the pilot is asked. A key that was on it moves to the question, not the page.
+    ui.hideChallengeNameAsk();
+  };
+  finished.signedIn = () => {
+    if (shown() && !finished.pilot && !sent && !saved && api.signedIn && !sameSignIn(api.signIn, drawnFor)) askToSave();
+  };
   const pilotChanged = (): void => {
     if (finishedRun !== finished) return;
-    ui.showGameOverSignIn("Score not saved. The pilot changed during signup.", { label: "Switch pilot", onClick: signInAsGuest });
+    ui.showGameOverSignIn("Score not saved. The pilot changed during signup.", { label: "Switch pilot", onClick: () => signInAsGuest() });
   };
-  const promptGuest = (): void => {
-    if (api.online) void api.logRun(run).catch(() => {}); // analytics only, fire-and-forget
+  /** `again`: the same form put back after a sign-in screen, with nothing logged twice. */
+  const promptGuest = (again = false): void => {
+    if (api.online && !again) void api.logRun(run).catch(() => {}); // analytics only, fire-and-forget
+    if (run.timeSurvived < MIN_FILED_SECONDS) {
+      ui.clearGameOverRankSlot(); // the server refuses it whoever asks: no name to give
+      ui.replaceChallengeBack(null);
+      return;
+    }
     // past midnight a guest can only be filed with launch proof and the switch on: without
     // them, do not ask for a name the score cannot use
     const closed = run.liveLaunch === true && finished.day !== patrolDateStr();
@@ -3799,6 +4418,8 @@ function submitRun(finished: FinishedRun): void {
       return;
     }
     const formSession = api.signIn;
+    /** An earlier result's name still signing up: this form shows it held, and asks once it lands. */
+    const claimed = guestClaim?.wanted && guestClaim.from !== finished ? guestClaim : null;
     const guestHandlers = {
       onSave: async (name: string) => {
         if (finished.pilot) return;
@@ -3810,10 +4431,18 @@ function submitRun(finished: FinishedRun): void {
             if (finishedRun === finished) ui.showGameOverPatrolClosed(finished.day);
             return;
           }
+          let over = (): void => {};
+          const claim = (guestClaim = { wanted: true, name, from: finished, out: new Promise<void>((r) => (over = r)) });
           try {
-            reusedName = await api.guestSignup(name, guessCountry());
+            reusedName = await api.guestSignup(name, guessCountry(), "save", () => claim.wanted);
             syncDayRecord();
+            if (guestClaim === claim) guestClaim = null;
+            over();
+            // a later result drawn while this was out asks before it files for the new pilot
+            if (finishedRun !== finished) finishedRun?.signedIn?.();
           } catch (e) {
+            if (guestClaim === claim) guestClaim = null;
+            over();
             if (e instanceof ApiError && e.code === "PILOT_CHANGED") return pilotChanged();
             // 409 = the name is locked to a registered pilot or another
             // device's guest — the server's message says which
@@ -3835,15 +4464,29 @@ function submitRun(finished: FinishedRun): void {
       },
       onSignIn: signInAsGuest,
       awaitingRank: comparesWithToday(finished),
+      name: claimed ? claimed.name : typedName,
+      held: claimed?.out,
     };
     ui.showGameOverGuestPrompt(guestHandlers);
   };
   // From here the run belongs to this pilot: no other account may file it.
   let saved = false;
   let sent = false; // in flight or filed; only a failure opens it again
+  /** How often the stored day of this run's patrol has gone to another account. */
+  const handovers = (): number => loadDailyDay(finished.day).handovers ?? 0;
+  /**
+   * A reply to a send from a sign-in replaced since, with the device's day given to another account in between.
+   * Even with the same pilot back, that day was rebuilt from the server without this page's sends: the reply is
+   * no evidence about it. A renewal of the same account with no other one in between is not this.
+   */
+  const handedOverSince = (session: SignIn, before: number): boolean => session !== api.signIn && handovers() !== before;
+  /** The sign-in the last send went out on, and the day's handovers then: what its reply is evidence about. */
+  let sender: { session: SignIn; held: number } | null = null;
   /** One send per flight at a time. It notes how it ended before any result reads it. */
   const send = async (): Promise<SubmitResult> => {
     const session = api.signIn;
+    const heldBefore = handovers();
+    sender = { session, held: heldBefore };
     // a Daily never goes out without its count, whatever the server answers
     const conditional = !!run.daily;
     flight.pilot ??= pilot;
@@ -3872,8 +4515,21 @@ function submitRun(finished: FinishedRun): void {
       // lost reply. A count above the server's (a restored database) never gets that word: filing
       // under the lower one would leave the first copy free to file later.
       if (conditional && !asking && (moved || patrolClosed)) flight.unsure = !refusal?.unfiled;
-      // a run known not to be stored goes out again once with the right count
-      const again = moved && !flight.unsure && !flight.recounted && refusal?.filed !== undefined;
+      // A run known not to be stored goes out again, once, with the right count. Overtaken again, it stops, unless
+      // every score filed since its count is one of this page's own flights of the same sign-in and patrol, confirmed
+      // in those places (crossed filings): then it goes out once more behind them. Each place counts once, and only
+      // from a flight whose filing is certain: two flights naming one place, or one that may be saved twice, prove nothing.
+      const ownPlaces = (from: number, to: number): number => new Set(pageFlights.flatMap((f) =>
+        f !== flight && !!f.confirmed && !f.unsure && f.confirmed.day === finished.day && !!flight.pilot?.signIn &&
+        f.pilot?.signIn === flight.pilot.signIn && f.filedBefore !== undefined && f.filedBefore >= from && f.filedBefore < to
+          ? [f.filedBefore] : [])).size;
+      // Sent before the device changed hands (see handedOverSince): the count is still this run's account's, so its
+      // own next send uses it, but nothing is sent again or redrawn from it for whoever is on now (trySubmit).
+      const stale = handedOverSince(session, heldBefore);
+      const again = moved && !flight.unsure && refusal?.filed !== undefined &&
+        (!flight.recounted ||
+          (flight.filedBefore !== undefined && refusal.filed > flight.filedBefore &&
+            ownPlaces(flight.filedBefore, refusal.filed) >= refusal.filed - flight.filedBefore));
       if (again) {
         flight.filedBefore = refusal.filed;
         flight.recounted = !asking;
@@ -3894,7 +4550,7 @@ function submitRun(finished: FinishedRun): void {
         // Only that display is guarded: a refused storage write during a handover or another render error must
         // not lose the corrected score. An old button can stay up (the live budget still decides); a lost score cannot.
         const visible = finishedRun;
-        if (flight.recounted && state === "gameover" && visible) {
+        if (flight.recounted && state === "gameover" && visible && !stale) {
           try {
             // Checked inside the catch: sessionReplaced reads storage, and a refused read only keeps the old button.
             // Its own result never needs that read.
@@ -3916,6 +4572,8 @@ function submitRun(finished: FinishedRun): void {
       // the place is taken, or no later answer could tell whether the lost one was saved
       if (moved && !again) flight.closed = true;
       if (flight.unsure && (!conditional || patrolClosed)) flight.closed = true;
+      // Its run token was spent: a copy may have been stored with it, and no send of this run can be now.
+      if (refusal?.status === 422 && refusal.message === RUN_TOKEN_USED) flight.unsure = flight.closed = true;
       flight.pending = undefined;
       throw e;
     }
@@ -3936,40 +4594,91 @@ function submitRun(finished: FinishedRun): void {
         syncDayRecord();
         if (isShellHost()) exportNativeSession();
       }
+      // The device says it is offline: nothing leaves it, and Retry sends the same frozen run once it is back.
+      // Only the browser's own word stops a send, never an earlier failed read (api.online).
+      if (navigator.onLine === false) {
+        if (finishedRun === finished) {
+          ui.replaceChallengeBack(null);
+          ui.showGameOverSubmitError(trySubmit, !!flight.unsure);
+        }
+        return;
+      }
+      // a guest's flight saved for the pilot signed in now: from here it and the guest launches after it are theirs
+      if (finished.countsToday && pilot.signIn === api.signIn) {
+        moveGuestLaunches(flight, [[flight, finished], [activeFlight, finishedRun]]);
+      }
     }
     sent = true;
     const session = api.signIn;
     let result: SubmitResult;
+    /** What the reply said its patrol has charged this account, kept for the budget of the sign-in that sent it. */
+    const noteCounted = (daily: DailyTodayInfo | undefined): void => {
+      if (!daily || daily.date !== finished.day || session !== api.signIn || !finished.countsToday) return;
+      const sent = new Set<object>(pageFlights.slice(pageFlights.indexOf(flight) + 1).filter((f) => !!f.pilot));
+      flight.counted = { signIn: session, date: daily.date, used: daily.used, best: daily.best, sent };
+    };
+    // the send-back waits for a score on the board (each of these leaves a screen without one alone)
+    if (finishedRun === finished) ui.holdChallengeBack();
     try {
       result = await (flight.pending ??= send());
     } catch (e) {
       sent = false;
       // also once the result is gone: the lobby and the next refresh must not keep claiming the run
-      if (e instanceof ApiError && e.status === 429 && e.code === "DAILY_LIMIT") {
+      if (e instanceof ApiError && e.dailyCap) {
+        noteCounted(e.daily);
         if (!flight.capped) {
           dropCappedRun(finished, flight);
           if (isShellHost()) exportNativeSession();
-          // this page's count was out of date: get the real one, and the best another device may have filed
-          if (pilotStillOn(finished)) void api.refreshAccount().then(refreshLobby);
-          else refreshLobby();
+          // This page's count was out of date: get the real one, and the best another device may have filed.
+          // A lobby in front is mended where it stands, count, best and launch controls, with no refetch,
+          // popup or move of the focus. A screen opened from it keeps the lobby's info for the way back.
+          const mend = (): void => {
+            if (state === "menu" && !briefingOpen) ui.refreshDailyLobby(dailyLobbyInfo(), ui.lobbyInFront());
+          };
+          if (pilotStillOn(finished)) void api.refreshAccount().then(mend);
+          else mend();
         }
-        if (finishedRun === finished && document.getElementById("rank-line")) finished.repaint();
-        return sayCapped();
+        // the key that pressed Retry stays on the slot through the repaint: the next one must not act on the page
+        const slot = finishedRun === finished ? document.getElementById("rank-line") : null;
+        const slotHadFocus = !!slot && !!document.activeElement && slot.contains(document.activeElement);
+        if (slot) finished.repaint();
+        if (finishedRun === finished) ui.replaceChallengeBack(null);
+        sayCapped();
+        if (slotHadFocus && finishedRun === finished) ui.focusRankSlot();
+        return;
       }
       if (finishedRun !== finished) return;
+      // not on the board: nothing to send back
+      ui.replaceChallengeBack(null);
       if (flight.closed) return sayClosed();
+      // Refused for its count after the device changed hands (see send), with the scores its own account had already
+      // filed reaching the patrol's cap, which binds every pilot: no send can file it, so nothing offers one. This
+      // says nothing of the pilot on now, whose day is left alone. Below the cap, Retry stays: it asks who is on first.
+      if (
+        e instanceof ApiError && e.code === "DAILY_COUNT_CHANGED" && sender && handedOverSince(sender.session, sender.held) &&
+        e.filed !== undefined && todayFairness(finished.day)?.enforceForGold === true && e.filed >= rankedDailyCap(finished.day)
+      ) {
+        ui.showGameOverSignIn(`${unsaved()} The pilot who flew it had no ranked attempts left on this patrol.`, null);
+        return;
+      }
       if (handlePatrolRefusal(e)) return;
       if (e instanceof ApiError && e.code === "RUN_ALREADY_FILED") {
         ui.showGameOverSignIn("This run was already filed. It can't be saved again.", null);
         return;
       }
-      if (!(e instanceof ApiError) || e.status !== 401) ui.showGameOverSubmitError(trySubmit, !!flight.unsure);
+      // shorter than the three seconds the server files: its own reason, and nothing to send again
+      if (e instanceof ApiError && e.status === 422 && e.message === RUN_TOO_SHORT && !flight.unsure) {
+        ui.showGameOverSignIn("Score not saved. Run too short", null);
+        return;
+      }
+      if (!(e instanceof ApiError) || e.status !== 401) ui.showGameOverSubmitError(trySubmit, !!flight.unsure, e instanceof ApiError && e.busy);
       else if (session === api.signIn && pilot.callsign) askForPilot();
       else if (session === api.signIn) void afterSignIn(); // never had a profile: /api/me says whose it is, or nobody's
       else void trySubmit(); // refused for a session already replaced: the new one decides
       return;
     }
     saved = true;
+    noteCounted(result.daily);
     // The profile can be in while another tab's pilot had the stored day: this flight joins its own day before the reply is applied.
     if (flight.early && flight.early === earlyFlights() && api.joinedAt !== null) pilotDay();
     const early = finished.countsToday && finished === latestDailyResult ? flight.early : undefined;
@@ -3987,7 +4696,8 @@ function submitRun(finished: FinishedRun): void {
       // saved before anyone's name is known: the rank waits with the flight
       early.best = withDailyResult(early, { ...early.best, score: finished.score, rank: result.dailyRank ?? null }).best;
     }
-    renderRankResult(result, finished, flight);
+    if (finishedRun === finished) ui.releaseChallengeBack(); // a mint below holds it again until the link is ready
+    renderRankResult(result, finished, flight, !!sender && handedOverSince(sender.session, sender.held));
   };
   const sayCapped = (): void => {
     if (finishedRun === finished) ui.showGameOverSignIn("All ranked attempts used for this patrol. Check the board for your best.", null);
@@ -4096,6 +4806,7 @@ function submitRun(finished: FinishedRun): void {
     trySubmit();
   };
   if (pilot) void trySubmit();
+  else if (asksFirst) askToSave(); // set with its session, so its pilot is named
   else if (api.holdsSession) {
     // a guest who signed in mid-flight: a name form would replace that session before its profile loads
     ui.showGameOverScoring();
@@ -4115,7 +4826,7 @@ document.addEventListener("visibilitychange", () => {
     audio.setThrustLevel(0);
   } else {
     audio.resume();
-    if (state === "menu" || state === "gameover" || state === "paused") {
+    if (state === "menu" || state === "gameover" || state === "paused" || briefingOpen) {
       if (!IS_NATIVE_PLAY) audio.resumeMusic();
     }
   }
@@ -4371,6 +5082,7 @@ function frame(now: number): void {
   const dt = Math.min((now - last) / 1000, 0.1);
   last = now;
   uiTime += dt;
+  syncPatrolCalendar();
 
   // cinematic transition timeline
   if (state === "intro" && fx?.kind === "intro") {
@@ -4390,9 +5102,9 @@ function frame(now: number): void {
     if (!gameOverUiShown && fx.t >= deathUiAt()) showGameOverUi();
   }
 
-  if (state === "tutorial" && tutorial?.waiting) {
-    // a lesson message is up: freeze the world (and drop banked time so
-    // dismissing doesn't trigger a burst of catch-up ticks)
+  if ((state === "tutorial" && tutorial?.waiting) || (state === "playing" && briefingOpen)) {
+    // a lesson message is up, or the briefing over First Flight: freeze the world (and
+    // drop banked time so dismissing doesn't trigger a burst of catch-up ticks)
     accumulator = 0;
     audio.setThrustLevel(0);
   } else if (state === "playing" || state === "tutorial") {
@@ -4703,6 +5415,24 @@ if (!IS_NATIVE_PLAY) {
     ui.showIntroGate(enterFromGate);
   }
 }
+/**
+ * Whether Space or Enter on a result asks for another flight (from the Web branch, read off the QA
+ * result). Not in the beat after the result changed under the keyboard (a form replaced by its rank,
+ * the way back from sign-in): that key was meant for what was there before. Never over a score that
+ * waits for its Retry, sign-in or a pilot's Save, wherever the focus is: only the buttons leave that one behind. With
+ * focus left on the rank slot only Space flies, as the hint says, and only once nothing is left to
+ * save or send there. Enter is the name form's own key.
+ */
+function resultTakesKey(e: KeyboardEvent): boolean {
+  if (performance.now() - ui.keysMovedAt < INTRO_SKIP_AFTER * 1000) return false;
+  const slot = document.getElementById("rank-line");
+  const form = !!slot?.querySelector(".guest-save-row");
+  // also a guest's score a pilot signed in since is asked to save: only its own Save files it. Nor while the
+  // score is out (Scoring…, Saving…): a key from the login that sent it is not a new flight. The hint follows the same rule.
+  if (rankSlotHolds(slot)) return false;
+  if (!(e.target instanceof HTMLElement) || !e.target.closest(".rank-line")) return true;
+  return e.code === "Space" && !form;
+}
 // keyboard players can enter with any key; any input after a short beat skips
 window.addEventListener("keydown", (e) => {
   if (e.repeat) return;
@@ -4715,7 +5445,8 @@ window.addEventListener("keydown", (e) => {
     endIntro();
   } else if (state === "gameover" && gameOverUiShown && (e.code === "Space" || e.code === "Enter")) {
     if (community.isOpen || ui.hasPatrolComplete()) return;
-    doLaunch(true); // instant retry without reaching for the mouse
+    if (!resultTakesKey(e)) return;
+    flyAgain(); // instant retry without reaching for the mouse
   } else {
     skipDeathCinematic();
   }
