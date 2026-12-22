@@ -262,7 +262,7 @@ export function updateDrones(world: World, dt: number): void {
     } else if (d.scriptMode === "straight" && d.scriptDirX !== undefined && d.scriptDirY !== undefined) {
       // serpent heads carve a smooth-noise curve; walls march dead straight
       if (d.scriptWander) {
-        const turn = smoothNoise(world.time * 0.9, d.jitterSeed) * d.scriptWander * dt;
+        const turn = smoothNoise(world.time * 0.9, d.scriptPhase ?? d.jitterSeed) * d.scriptWander * dt;
         const cos = Math.cos(turn);
         const sin = Math.sin(turn);
         const nx = d.scriptDirX * cos - d.scriptDirY * sin;
@@ -963,6 +963,18 @@ function fullFieldDraws(world: World, n: number): void {
   if (world.flightCourse) for (let i = 0; i < n; i++) rand();
 }
 
+/**
+ * The Daily flight's wander phase for a scripted drone, on jitterSeed's own
+ * 0..100 scale, read off a direction its formation already drew. A drone's
+ * jitterSeed comes from the sim sequence, which has moved further for a pilot
+ * who met more drones, so the same serpent curved differently for two pilots.
+ * No new draw. Every other run keeps jitterSeed (undefined here).
+ */
+function layoutPhase(world: World, v: { x: number; y: number }): number | undefined {
+  if (!world.flightCourse) return undefined;
+  return (Math.atan2(v.y, v.x) / (Math.PI * 2) + 0.5) * 100;
+}
+
 /** Which arena edge a wall marches in from. */
 type WallSide = 0 | 1 | 2 | 3; // left, right, bottom, top
 
@@ -1100,6 +1112,7 @@ function spawnSerpentFormation(world: World, minutes: number): void {
   head.scriptDirY = hdy;
   head.scriptTimer = cfg.duration;
   head.scriptWander = cfg.wander;
+  head.scriptPhase = layoutPhase(world, dir);
 
   let prev = head;
   for (let i = 1; i < count; i++) {
@@ -1177,6 +1190,7 @@ function spawnSwarmFormation(world: World, minutes: number): void {
     d.scriptDirY = Math.sin(a);
     d.scriptTimer = timer * randRange(0.9, 1.1);
     d.scriptWander = cfg.wander;
+    d.scriptPhase = layoutPhase(world, off);
   }
 }
 

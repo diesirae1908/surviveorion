@@ -39,6 +39,7 @@ export interface Drone {
   scriptDirY?: number;
   scriptTimer?: number; // seconds until the drone releases to homing
   scriptWander?: number; // rad/s curve amplitude for straight movers (serpent head)
+  scriptPhase?: number; // the Daily flight's own wander phase, from the formation's layout (else jitterSeed)
   followTarget?: Drone | null; // previous segment in a train
   /** Seconds until this drone can pay another graze reward. */
   grazeTimer?: number;

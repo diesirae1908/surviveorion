@@ -625,22 +625,40 @@ check("pops: the clearance a shared pop keeps is wider than contact", SHARED_POP
 // ---------------------------------------------------------------- a full field (the drone cap) spends the same draws
 {
   const kinds = new Set<string>();
-  const trial = (rules: RunRules, full: boolean): string => {
+  /** 60 late formations, each met with `have` drones already on the field: the streams after them all, and after each. */
+  const each: { kind: string; made: number; next: string }[] = [];
+  const trial = (rules: RunRules, have: number): string => {
     const { w } = daily("2026-12-22", rules, 11);
     const filler = w.drones[0];
+    each.length = 0;
     for (let i = 0; i < 60; i++) {
       w.time = 240;
-      w.drones = full ? Array.from({ length: SPAWNER.maxDrones }, () => filler) : [filler];
+      w.drones = Array.from({ length: have }, () => filler);
       w.formationTimer = w.nextFormationDelay;
       updateSpawner(w, FIXED_DT);
-      for (const e of w.events) if (e.type === "formation") kinds.add(e.kind);
+      for (const e of w.events) {
+        if (e.type !== "formation") continue;
+        kinds.add(e.kind);
+        each.push({ kind: e.kind, made: w.drones.length - have, next: `${rand()}|${scheduleRand()}` });
+      }
       w.events.length = 0;
     }
     return `${rand()}|${scheduleRand()}`;
   };
-  const flight = [trial(withFlight(), false), trial(withFlight(), true)];
-  const off = [trial(plain(), false), trial(plain(), true)];
+  const flight = [trial(withFlight(), 1), trial(withFlight(), SPAWNER.maxDrones)];
+  const off = [trial(plain(), 1), trial(plain(), SPAWNER.maxDrones)];
   check("full field: 60 late formations leave both seeded streams where an empty field does", flight[0] === flight[1] && ["wall", "serpent", "swarm", "pincer", "megawall"].every((k) => kinds.has(k)), { flight, kinds: [...kinds] });
+  // a nearly full field: the head or the first few land, the rest is cut
+  trial(withFlight(), 1);
+  const open = [...each];
+  for (const have of [545, 549, 550]) {
+    trial(withFlight(), have);
+    for (const kind of ["serpent", "swarm"]) {
+      const at = each.map((e, i) => ({ ...e, i })).filter((e) => e.kind === kind);
+      const wrong = at.filter((e) => e.next !== open[e.i].next || e.kind !== open[e.i].kind);
+      check(`full field: a ${kind} met with ${have} drones lands ${550 - have} and leaves both streams where an open field does`, SPAWNER.maxDrones === 550 && at.length > 0 && at.every((e) => e.made === 550 - have) && wrong.length === 0, { met: at.length, made: at.map((e) => e.made), wrong: wrong.length });
+    }
+  }
   check("full field: with the switch off the old cut stays (it skips draws)", off[0] !== off[1] && off[0] === flight[0]);
 }
 
