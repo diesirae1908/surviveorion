@@ -2497,15 +2497,74 @@ button.link-btn:active {
   letter-spacing: var(--orion-tracking-body);
 }
 
+.patrol-report-main {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 10px;
+}
+
+/* the other places to go: small text links under the actions, still 44 px to touch */
+.patrol-report-links {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: center;
+  gap: 0 18px;
+}
+
+.patrol-report-links button.link-btn,
+.patrol-report-link {
+  display: inline-flex;
+  align-items: center;
+  min-height: 44px;
+  padding: 0 4px;
+  color: var(--orion-bronze);
+  font-size: 13px;
+  font-weight: 600;
+  letter-spacing: var(--orion-tracking-body);
+  text-decoration: underline;
+  text-underline-offset: 3px;
+}
+
+.patrol-report-links button.link-btn:hover,
+.patrol-report-link:hover {
+  color: var(--orion-gold);
+}
+
+/* a card or form takes the keyboard itself, not one of its buttons: no ring around the whole of it */
+.patrol-complete-modal:focus,
+.field-update-modal:focus,
+.screen[tabindex="-1"]:focus {
+  outline: none;
+}
+
 @media (max-height: 520px) and (orientation: landscape) {
   .patrol-complete-catcher {
     align-items: flex-start;
     padding: 12px 0;
   }
 
+  /* the day on the left, what to do on the right, both on the first screen */
   .patrol-complete-modal.has-report {
-    gap: 8px;
-    padding: 16px 18px 14px;
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
+    align-items: center;
+    gap: 6px 24px;
+    width: min(700px, 94vw);
+    padding: 14px 20px 8px;
+  }
+
+  .patrol-complete-modal.has-report .heading,
+  .patrol-complete-modal.has-report .patrol-report-links {
+    grid-column: 1 / -1;
+  }
+
+  .patrol-complete-modal.has-report .heading {
+    font-size: 22px;
+  }
+
+  .patrol-report-main {
+    gap: 6px;
   }
 
   .patrol-report-score {
@@ -2569,23 +2628,96 @@ button.link-btn.creator-contact-link {
   color: var(--orion-bronze);
 }
 
-.feedback-screen .field-label {
-  align-self: center;
-  width: min(420px, 88vw);
+/* ui.lobby creatorContact: the form in one readable column, never wider than the screen's own padding */
+.feedback-screen.creator-contact {
+  gap: 10px;
+}
+
+.feedback-screen.creator-contact > :is(.field, .field-label, .field-hint, .form-error, .creator-contact-actions) {
+  width: 100%;
+  max-width: 480px;
+}
+
+.feedback-screen.creator-contact > .heading.gold.small {
+  margin: 0;
+  padding-inline: 0;
+  font-size: clamp(18px, 5.6vw, 38px);
+  text-wrap: balance;
+}
+
+.feedback-screen.creator-contact > .field-hint {
+  color: var(--orion-flare);
+  font-size: 14px;
+}
+
+.feedback-screen.creator-contact > .field-label {
+  margin-bottom: -4px;
   color: var(--orion-bronze);
   font-size: 12px;
   font-weight: 700;
   letter-spacing: var(--orion-tracking-label);
+  text-align: left;
   text-transform: uppercase;
 }
 
-.creator-contact-privacy {
+.feedback-screen.creator-contact > .creator-contact-privacy {
+  color: var(--orion-dust);
   font-size: 12px;
 }
 
 .creator-contact-privacy button.link-btn {
   min-height: 0;
   padding: 0 2px;
+}
+
+.feedback-screen.creator-contact > .form-error:empty {
+  display: none;
+}
+
+.creator-contact-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 10px;
+}
+
+.creator-contact-actions button {
+  flex: 1 1 72px;
+  min-width: 0;
+  min-height: 48px;
+  padding: 10px 8px;
+  font-size: 15px;
+  text-indent: 0;
+}
+
+.creator-contact-actions button.primary {
+  flex: 3 1 180px;
+}
+
+/* the fixed Back button sits in the corner: a narrow phone's title starts under it instead of around it */
+@media (max-width: 600px) {
+  .feedback-screen.creator-contact > .heading.gold.small {
+    margin-top: 36px;
+  }
+}
+
+@media (max-width: 600px), (max-height: 620px) {
+  .feedback-screen.creator-contact > .divider {
+    display: none;
+  }
+
+  .feedback-screen.creator-contact > textarea.field {
+    height: 96px;
+  }
+}
+
+@media (max-height: 520px) and (orientation: landscape) {
+  .feedback-screen.creator-contact {
+    gap: 8px;
+  }
+
+  .feedback-screen.creator-contact > .heading.gold.small {
+    font-size: 22px;
+  }
 }
 
 .tutorial-modal .tap-continue {
@@ -2834,6 +2966,18 @@ button.link-btn.creator-contact-link {
   background: rgba(10, 10, 18, 0.96);
   border: 1.5px solid rgba(255, 215, 0, 0.45);
   animation: modalPop 0.35s ease-out;
+}
+
+/* a longer article scrolls inside the card on a short screen: its button stays reachable */
+.field-update-modal {
+  max-height: calc(100dvh - 24px);
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  box-sizing: border-box;
+}
+
+.field-update-modal > * {
+  flex-shrink: 0;
 }
 
 .field-update-modal .heading {
