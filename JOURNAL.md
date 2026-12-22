@@ -4,6 +4,79 @@ Newest first. Every substantive change gets a dated entry here (what changed,
 why, commit hash, follow-ups), committed together with the work. See
 `AGENTS.md` -> "Recording your work".
 
+## 2026-12-22 PT | The 04c flight in the real Daily Patrol (default off, overdrive.dailyFlight gen 4)
+
+Local only, on `sam/orion-flight-lab-dec21` over 99b9753, per Sam's brief `reports/orion-daily-2026-12-22/gameplay-builder.md` and Sam's source-review note. Lucas loved 04c, especially the breathing time. The real web Daily Patrol and its unranked practice of the same course now fly it on the production play loop, behind a default-off switch. No server, score route, schema, auth, admin, native or mutator-pool change. Commit: d4cfa3f.
+
+**What ships**
+- `src/flightLab/flightLayer.ts` (new): the 04c step, moved verbatim out of `LabRun`. It runs the FOCUS pull-back, the director, one engine `tick`, graze matching, Ram tracking, the chargers on hostile time, FOCUS, and the burst hit stop. The offline lab (`LabRun`) and the real Daily share it. The lab keeps its own seeded course and rivalry (lab test 262/262 unchanged).
+- `src/patrolFlight.ts` (new): the page controller. `launch` decides once per run from the pinned rules. `tick` steps through the layer, or through the engine alone when the run does not fly it. `drain` presents events: the stage title only, the SIDESTEP cue on the first lock, CHARGER DOWN / ×N, FOCUS wave, release and sounds, and Ram hits. `frame` handles the 0.6 music duck and freezing. `overlay` draws the world and screen layers. `focusCount` returns the result's Focus count.
+- `src/main.ts`: one controller.
+  - The fixed-step loop and the DEV stepper call `patrolFlight.tick`, then `drainEvents`, then `patrolFlight.drain`. Nothing calls the bare `tick` anymore, and the off path is the same call.
+  - `startRun` calls `patrolFlight.launch(...)` right after `createWorld`.
+  - The render opts gain `overlay`.
+  - The engine's "+N" graze popup is quiet while the FOCUS label sits on the pilot. The points are still paid.
+- `src/render.ts`: an optional `overlay` with two hooks:
+  - `world` runs after the ship and before particles, clipped, with shake.
+  - `screen` runs before the HUD.
+- `src/audio.ts`:
+  - `setMusicDuck(level)`, a 0.08 s glide on the music bus. Only the flight writes it.
+  - `cueOutput()`: the flight's synth plays through the SFX bus, so the Sound setting covers it.
+- `labView.ts`: the slowed detail is shorter and thinner.
+  - The wake is a tapered wedge from the trailing edge, 0.38 long at most, never wider than the body.
+  - The ring sits inside the body edge, so it never implies a bigger hitbox.
+  - Both thin in a crowd (`FOCUS_CROWD`, `slowedCrowd`: from 2 to 6 neighbours within 1.2).
+  - The view also takes the field box offset.
+- No RAM chip: the HUD's Starshell bar already shows it. No teaching toast and no coaching subtitles on the Daily.
+
+**Gate (where it flies)**
+- The flight flies only when `overdrive.dailyFlight === true` in the rules pinned at launch, on a live Daily (`runIsDaily`, the unranked practice included) on the website.
+- It never flies on an archive day, Training, First Flight, Classic, Iron Rain, the app builds (`isAppBinary()`), previews without the param, or the tutorial.
+- `FinishedRun.focus` holds the Focus count: `number` (0 included) when the run flew the flight, `null` when it did not. It is display only and never sent; `src/api.ts` is untouched.
+
+**One script for every pilot (Director shared mode)**
+- Director drones pop from `unseeded` telegraphs and never draw from `rand`. `spawnAt` was split so the engine's own pops keep their single draw.
+- A drone about to pop within `SHARED_POP_CLEARANCE` (contact + 0.9) of the pilot moves out to that distance, or waits 0.25 s.
+- The post-dash breather runs on the course clock: windows are planned from each charger beat (arrival, windup, lock, dash, then 2 s). It no longer reads `lastImpactAt`.
+- Opening thinning reads the real ambient rate (`ambientSpawnRate`, extracted from `updateSpawner` with the same arithmetic). Extra ambient scales with the day's ambient rate.
+- Zero-ambient days (Flood, formation and creature days) get no director drones and no extra ambient.
+- The director places powers only on a standard drop day (`standardDropDay`: no weights, extra powers, pairs or hold-one). Monopower, Passage, twin-orb and hold-one days keep exactly their own drops.
+  - Relief and rhythm drops come at the same clock time for everyone, a few units from each pilot, as in 04c.
+- Cycle staged waves never repeat the pattern just flown. This applies to the Daily only; the lab keeps its rotation.
+- A charger kill pays `pointsScale` 3 (`SHARED_CHARGER_KILL_SCALE`). That is the validator's `MAX_KILL_SCALE`; the lab pays 4. `registerKill` counts the kill.
+
+**What FOCUS slows**
+- Slowed: the movement of hostile drones (free, scripted formation, assemblies and members) and the chargers' whole clock (aim, lock, dash).
+- Not slowed: the pilot, steering, score and survival clock, spawn and formation timers, telegraphs, pickups, powers, projectiles, blasts, mines, lighthouses, meteors or the Flood.
+
+**Rollout, rollback, limits**
+- Rollout uses the existing generation-capable gameplay switch, not a new key.
+  - `overdrive.dailyFlight` is a new param: `capsSince` 4, default `false`. `ENGINE_GEN` becomes 4.
+  - It turns on by writing a new overdrive row with `dailyFlight: true` and an `effective_from` at least two days ahead, after a release of this bundle.
+  - It needs Overdrive enabled on that row; 04c flew with Overdrive on.
+  - The row is resolved once at launch, so a mid-flight row change never alters a flight. A flight row is its own ruleset id (`overdrive@<id>#<hash>`) on client and server.
+- Rollback: a new overdrive row with `dailyFlight: false` from the next day. Same day, emergency off of Overdrive, which also turns Overdrive itself off.
+- Stale clients: a bundle from before gen 4 reads the row, flies Overdrive without the flight and stamps `+g3`. The server's day health counts it under `staleBundle` (requiredGen 4), and its score is accepted. Old and new bundles share one board that day.
+- Server gap, not done here: the ruleset id says the row, not whether the run flew the flight.
+  - App-build Dailies (no flight) and website Dailies (flight) on a flight day share the same id and board.
+  - A per-run flight marker or server ruleset logic is a follow-up for Sam. The server is untouched.
+
+**Checks** (Node 22.24.0, offline, TZ=UTC, this tree only)
+- `tsc --noEmit`: clean.
+- In-memory `vite build` (`write: false`): ok. The bundle has the flight, the SIDESTEP cue and `dailyFlight`, and no `orion.flightlab` key, FLIGHT LAB text, lab music, rivalry or lab page.
+- New `scripts/test-patrol-flight.ts`: 159/159 at the full 300 s sweep (`ORION_PF_SECONDS=300`, about 9 min); the default 90 s run also passes. It covers:
+  - The gate matrix, and the off path equal to the bare engine tick step for step over 60 s.
+  - 33 days covering every mutator pool entry, overlays on, two Sundays and a no-mutator day. Two different pilots (a skimming autopilot, a scripted wanderer) with and without the flight fly identical formations, pickups, flight drop times, mines, lighthouses, hazards, ambient spawns and seeded-stream positions.
+  - Channels that already differ between pilots in stock are compared with stock: assemblies on 28 days, pickups on gold-dash and ram-raid, and everything on the-lighthouse.
+  - No flight power on restricted-drop days, and none of the flight's own drones on zero-ambient days.
+  - No flight pop within contact of the pilot.
+  - FOCUS on the production path: hostiles at 0.25, pilot and clock at full speed.
+  - The duck: on in FOCUS, off on pause, on leave and on a new launch.
+  - The Focus count, `validateRun` on a charger-ramming flight and on autopilot flights on every swept day, and the main.ts wiring.
+- Lab sim 262/262. Passing: `sim-test`, `test-mutators`, `test-flags` (gen asserts now 4), `test-flag-parity` (two new dailyFlight checks), `test-archive-isolation` (new scenario: the real `startRun` flies today's Daily and practice, never an archive day), `test-result-board`, `test-guest-save`, `test-tilt-launch`, `test-touch-input`, `test-app-host`, `test-app-shell`, `test-first-flight`, `test-native-play`, `test-native-practice`, `test-challenge-flight`, `test-review-prompt`, `test-pace`, `test-graze-ceiling`, `test-overdrive`, `test-feel`, `test-no-em-dash` and `git diff --check`.
+- Harness stand-ins were added for `patrolFlight` (and `isAppBinary` in result-board).
+- Not run: no browser, device or server. The look, legibility and sound on a real page are traced from the drawing and audio code, not seen. The lab boot test was not rebuilt.
+
 ## 2026-12-21 PT | Flight Lab 04c: make FOCUS unmistakable
 
 Local only, on `sam/orion-flight-lab-dec21` over 0e300cb, per Sam's brief `reports/orion-flight-lab-2026-12-21/flight-lab-04c.md` plus Sam's QA note (graze points over the pilot). Lucas on 04b: "i didnt see any slow down or anything to be honest, it wasnt clear". Lab files and the two lab tests only. No change to the engine, tuning, spawns, timings, thresholds, score, storage (v4 keys), the build script, Ram or the music.
