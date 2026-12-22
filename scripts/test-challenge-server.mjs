@@ -297,6 +297,20 @@ try {
     offCounters?.on === false && Object.keys(c).every((k) => k === "on" || offCounters[k] === c[k]) &&
       Object.keys(offCounters).length === Object.keys(c).length, JSON.stringify(offCounters));
 
+  // back on for everything below: with the switch off, mint and resolve answer 200 before their limits
+  const again = await setSwitch(true);
+  const onAgain = await call("GET", `/api/challenge/${CODE}`);
+  check("ON again after the emergency path: the row is accepted and links resolve", again.status === 200 && again.body.ok === true && onAgain.status === 200 && onAgain.body.active === true, JSON.stringify(again.body));
+
+  // With no date the dashboard opens on the Vancouver day, which can already be
+  // the next patrol's date. Give that day a link of its own, sent back once.
+  const dashboardDay = store.ptDateBounds().dateStr;
+  store.bumpChallenge(store.mintChallenge(viewer.id, dashboardDay, () => "DASHDAY"), "backs");
+  const dflt = (await call("GET", "/api/admin/stats", { admin: true })).body.day;
+  const d = dflt?.challenge;
+  const n = dashboardDay === today ? 1 : 0; // the totals above count here only when both dates agree
+  check("admin stats with no date: the Vancouver day with its own challenge counters", dflt?.date === dashboardDay && d && d.on === true && d.minted === 3 * n + 1 && d.shared === n && d.opened === 2 * n && d.openedNew === n && d.flew === n && d.beat === n && d.lost === n && d.back === n + 1 && d.patrolNumber === ch.patrolNumberFor(dashboardDay), JSON.stringify(dflt && { date: dflt.date, ...d }));
+
   // rate limits (last: they exhaust per-IP buckets)
   const mintCodes = [];
   let mintRes;
