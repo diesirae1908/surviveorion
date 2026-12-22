@@ -15,6 +15,8 @@ type Listener = { fn: (e: any) => void; once: boolean; capture: boolean };
 class FakeEvent {
   defaultPrevented = false;
   stopped = false;
+  /** stopImmediatePropagation: the other listeners on the same target do not run either. */
+  halted = false;
   target: any = null;
   currentTarget: any = null;
   bubbles: boolean;
@@ -33,7 +35,7 @@ class FakeEvent {
     this.stopped = true;
   }
   stopImmediatePropagation(): void {
-    this.stopped = true;
+    this.stopped = this.halted = true;
   }
 }
 
@@ -48,12 +50,16 @@ class FakeTarget {
   removeEventListener(type: string, fn: any): void {
     this.listeners.set(type, (this.listeners.get(type) ?? []).filter((l) => l.fn !== fn));
   }
-  fire(e: FakeEvent): void {
+  /** `phase`: only the capture or only the bubble listeners. On the event's own target both run. */
+  fire(e: FakeEvent, phase?: "capture" | "bubble"): void {
     e.currentTarget = this;
     for (const l of [...(this.listeners.get(e.type) ?? [])]) {
+      if (phase && l.capture !== (phase === "capture")) continue;
       if (l.once) this.removeEventListener(e.type, l.fn);
       l.fn(e);
+      if (e.halted) return;
     }
+    if (phase === "capture") return;
     const inline = (this as any)[`on${e.type}`];
     if (typeof inline === "function") inline.call(this, e);
   }
@@ -176,6 +182,7 @@ export class FakeElement extends FakeNode {
     reflect("className", "class", "text");
     reflect("disabled", "disabled", "flag");
     reflect("hidden", "hidden", "flag");
+    reflect("inert", "inert", "flag");
     // tabIndex: only a set value matters here (what may take focus)
     Object.defineProperty(this, "tabIndex", {
       get: () => Number(this.attrs.get("tabindex") ?? (/^(button|input|select|textarea)$/.test(localName) ? 0 : -1)),
@@ -421,14 +428,18 @@ export class FakeElement extends FakeNode {
     return this.querySelectorAll(selector)[0] ?? null;
   }
 
-  /** Bubbles to the document and then the window, like the real thing. */
+  /** Captures from the window down, then bubbles to the document and the window, like the real thing. */
   override dispatchEvent(e: FakeEvent): boolean {
     e.target = this;
     const path: FakeTarget[] = [];
     for (let n: FakeElement | null = this; n; n = n.parentNode) path.push(n);
     if (this.isConnected) path.push(this.ownerDocument, this.ownerDocument.defaultView);
+    for (const t of path.slice(1).reverse()) {
+      t.fire(e, "capture");
+      if (e.stopped) return !e.defaultPrevented;
+    }
     for (const t of e.bubbles ? path : path.slice(0, 1)) {
-      t.fire(e);
+      t.fire(e, t === this ? undefined : "bubble");
       if (e.stopped) break;
     }
     return !e.defaultPrevented;
@@ -438,7 +449,7 @@ export class FakeElement extends FakeNode {
     if (!this.disabled) this.dispatchEvent(new FakeEvent("click", { bubbles: true }));
   }
   focus(): void {
-    if (this.isConnected && !this.disabled && this.tabIndex >= -1 && (this.attrs.has("tabindex") || this.tabIndex === 0)) {
+    if (this.isConnected && !this.disabled && !this.closest("[inert]") && this.tabIndex >= -1 && (this.attrs.has("tabindex") || this.tabIndex === 0)) {
       this.ownerDocument.focused = this;
     }
   }
@@ -493,10 +504,12 @@ class FakeDocument extends FakeTarget {
     this.head = this.documentElement.appendChild(new FakeElement(this, "head"));
     this.body = this.documentElement.appendChild(new FakeElement(this, "body"));
   }
-  /** The body once the focused element is gone or disabled: that is what makes lost focus dangerous. */
+  /** The body once the focused element is gone, disabled or inert: that is what makes lost focus dangerous. */
   get activeElement(): FakeElement {
     const f = this.focused;
-    return f && f.isConnected && !f.disabled ? f : this.body;
+    // for good: enabling or uncovering it later does not bring the focus back
+    if (f && !(f.isConnected && !f.disabled && !f.closest("[inert]"))) this.focused = null;
+    return this.focused ?? this.body;
   }
   createElement(tag: string): FakeElement {
     const t = tag.toLowerCase();
@@ -786,11 +799,18 @@ export class Page {
     const up = el.dispatchEvent(new FakeEvent("keyup", { code, key: code === "Space" ? " " : code, bubbles: true }));
     if (go && up && code === "Space" && el.localName === "button") el.click();
   }
+  /** Any other key, once, on whatever has focus. Nothing happens by default. True unless the page prevented it. */
+  press(code: string, init: Record<string, unknown> = {}): boolean {
+    const go = this.document.activeElement.dispatchEvent(new FakeEvent("keydown", { code, key: code, bubbles: true, ...init }));
+    this.document.activeElement.dispatchEvent(new FakeEvent("keyup", { code, key: code, bubbles: true }));
+    return go;
+  }
   /** A keydown alone; `repeat` is a key still held from before. */
   keydown(code: "Enter" | "Space", repeat: boolean): boolean {
     const el = this.document.activeElement;
     const go = el.dispatchEvent(new FakeEvent("keydown", { code, key: code === "Space" ? " " : code, repeat, bubbles: true }));
     if (go && code === "Enter" && el.localName === "button") el.click();
+    if (go && code === "Enter" && el.localName === "textarea") el.value += "\n";
     return go;
   }
 }
