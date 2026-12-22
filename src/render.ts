@@ -70,6 +70,8 @@ export interface RenderOpts {
   bestScore: number;
   /** Daily Patrol run/launch: tags the HUD and warp so the mode is visible. */
   daily: boolean;
+  /** The launch goes into First Flight: the warp names the tutorial, not the patrol. */
+  tutorial?: boolean;
   /** Unranked practice replay of today's Daily Patrol after ranked attempts are spent. */
   unranked?: boolean;
   touch: TouchStickView | null;
@@ -533,7 +535,7 @@ export class Renderer {
 
     // cinematic overlays (drawn above everything, below the DOM UI)
     if (opts.fx) {
-      if (opts.fx.kind === "warp") this.drawWarpFx(opts.fx.t, opts.uiTime, opts.daily);
+      if (opts.fx.kind === "warp") this.drawWarpFx(opts.fx.t, opts.uiTime, opts.daily, !!opts.tutorial);
       else if (opts.fx.kind === "flash") this.drawFlashFx(opts.fx.t);
       else if (opts.fx.kind === "intro") this.drawIntroFx(opts.fx.t, opts.uiTime);
       else this.drawDeathFx(opts.fx.t, opts.uiTime);
@@ -626,7 +628,7 @@ export class Renderer {
    * Launch warp: a golden stargate ring forms in the void, star lines
    * stretch into a hyperspace tunnel, and the view plunges into the core.
    */
-  private drawWarpFx(t: number, uiTime: number, daily: boolean): void {
+  private drawWarpFx(t: number, uiTime: number, daily: boolean, tutorial: boolean): void {
     const { ctx } = this;
     const cx = this.cssW / 2;
     const cy = this.cssH / 2;
@@ -710,8 +712,9 @@ export class Renderer {
     ctx.fill();
 
     // Daily Patrol briefing: name the mission during the jump so launching
-    // the daily never feels like a plain launch
-    if (daily) {
+    // the daily never feels like a plain launch. First Flight says tutorial
+    // here already, at a size a phone can read.
+    if (daily || tutorial) {
       const minDim = Math.min(this.cssW, this.cssH);
       const a = clamp01(t / 0.25) * (1 - clamp01((t - 0.75) / 0.15));
       if (a > 0) {
@@ -722,11 +725,15 @@ export class Renderer {
         ctx.fillStyle = `rgba(255, 215, 0, ${a})`;
         ctx.shadowColor = "rgba(255, 200, 60, 0.85)";
         ctx.shadowBlur = 24;
-        ctx.fillText("D A I L Y   P A T R O L", cx, cy - minDim * 0.16);
-        ctx.font = canvasFont(`${minDim * 0.022}px`);
+        ctx.fillText(tutorial ? "T U T O R I A L" : "D A I L Y   P A T R O L", cx, cy - minDim * 0.16);
+        ctx.font = canvasFont(`${tutorial ? Math.max(14, minDim * 0.022) : minDim * 0.022}px`);
         ctx.shadowBlur = 8;
         ctx.fillStyle = `rgba(255, 238, 136, ${a * 0.85})`;
-        ctx.fillText("same swarm for every pilot, today's board", cx, cy - minDim * 0.105);
+        ctx.fillText(
+          tutorial ? "a short practice flight, costs no attempt" : "same swarm for every pilot, today's board",
+          cx,
+          cy - minDim * 0.105,
+        );
         ctx.restore();
       }
     }

@@ -26,77 +26,11 @@
 }
 
 .result-v2 .rv-stage {
-  position: relative;
   width: min(420px, 100%);
-  min-height: clamp(280px, 42vh, 400px);
   display: flex;
   flex-direction: column;
   align-items: center;
   gap: 8px;
-  padding-top: 18px;
-}
-
-.result-v2 .rv-trace {
-  position: absolute;
-  inset: 0;
-  z-index: 0;
-  pointer-events: none;
-}
-
-.result-v2 .rv-trace svg {
-  width: 100%;
-  height: 100%;
-  display: block;
-  overflow: visible;
-}
-
-.result-v2 .rv-trace-glow,
-.result-v2 .rv-trace-line {
-  fill: none;
-  stroke-linecap: round;
-  stroke-linejoin: round;
-  stroke-dasharray: 1;
-  stroke-dashoffset: 1;
-  animation: rv-trace-draw 900ms var(--orion-ease-out, ease-out) 150ms forwards;
-}
-
-.result-v2 .rv-trace-glow {
-  stroke: rgba(255, 215, 0, 0.22);
-  stroke-width: 9;
-  filter: blur(3px);
-}
-
-.result-v2 .rv-trace-line {
-  stroke-width: 3;
-}
-
-@keyframes rv-trace-draw {
-  to {
-    stroke-dashoffset: 0;
-  }
-}
-
-.result-v2 .rv-impact {
-  opacity: 0;
-  animation: rv-impact-pop 420ms var(--orion-ease-out, ease-out) 900ms forwards;
-}
-
-@keyframes rv-impact-pop {
-  from {
-    opacity: 0;
-    transform: scale(0.4);
-  }
-  to {
-    opacity: 1;
-    transform: scale(1);
-  }
-}
-
-.result-v2 .rv-eyebrow,
-.result-v2 .rv-hero,
-.result-v2 .rv-tags {
-  position: relative;
-  z-index: 1;
 }
 
 .result-v2 .rv-eyebrow {
@@ -127,6 +61,13 @@
   filter: drop-shadow(0 0 28px rgba(255, 215, 0, 0.28));
 }
 
+/* phones on their side: 22vw alone would give the digits a quarter of the height */
+@media (max-height: 520px) and (orientation: landscape) {
+  .result-v2 .rv-score {
+    font-size: 64px;
+  }
+}
+
 .result-v2 .rv-sub {
   color: var(--orion-bronze);
   font-size: 13px;
@@ -140,7 +81,7 @@
   flex-wrap: wrap;
   justify-content: center;
   gap: 8px;
-  min-height: 22px;
+  min-height: 22px; /* the rank tag comes with the score's answer: nothing below may jump */
 }
 
 .result-v2 .rv-tag {
@@ -328,34 +269,12 @@
   letter-spacing: var(--orion-tracking-label);
 }
 
-/* effects lite (setting or reduced motion): no draw-in, no pops, no slide */
-.result-v2.rv-lite .rv-trace-glow,
-.result-v2.rv-lite .rv-trace-line {
-  animation: none;
-  stroke-dashoffset: 0;
-}
-
-.result-v2.rv-lite .rv-impact {
-  animation: none;
-  opacity: 1;
-}
-
+/* effects lite (setting or reduced motion): no slide */
 .screen.gameover-screen.rv-slide.rv-lite {
   animation: fadeIn 0.35s ease-out;
 }
 
 @media (prefers-reduced-motion: reduce) {
-  .result-v2 .rv-trace-glow,
-  .result-v2 .rv-trace-line {
-    animation: none;
-    stroke-dashoffset: 0;
-  }
-
-  .result-v2 .rv-impact {
-    animation: none;
-    opacity: 1;
-  }
-
   .screen.gameover-screen.rv-slide {
     animation: fadeIn 0.35s ease-out;
   }

@@ -1,6 +1,6 @@
 // Result screen v2 (switch `ui.result`, params `resultV2` / `deathMoment`).
 // Renders the content of the game-over screen: header, hero score with a
-// count-up, the flight trace, the medal bar, three chips and the cause line.
+// count-up, the medal bar, three chips and the cause line.
 // The actions (FLY AGAIN, SHARE, BASE, Details, Gold Patrol card) are wired in
 // ui.ts, which owns the callbacks; this module has no callbacks and no sim
 // state, only the stats it is handed. Presentation only: it never touches what
@@ -8,7 +8,6 @@
 // (a CSS import here would break the tsx tests that load this module).
 
 import type { FormationKind } from "./config";
-import { appendDeathPoint, pathData, traceToPath, type TraceBox, type TraceSample } from "./flightTrace";
 import { MEDAL_LABEL, type MedalThresholds, type MedalTier } from "./medals";
 import type { DeathCause } from "./types";
 import { ORDERS_UI_COPY, fill, tierName } from "./ladder";
@@ -31,9 +30,6 @@ export const SLIDE_MS = 400;
  * Lucas approved 2026-10-30). Same copy, same button, same callback.
  */
 export const GOLD_CARD_BELOW = true;
-/** Trace art box (SVG user units). */
-const TRACE_VIEW = { w: 360, h: 430 };
-const TRACE_BOX: TraceBox = { x: 36, y: 196, w: 288, h: 222 };
 
 // --- the data this screen reads (a slice of GameOverStats, kept local so this stays DOM-free to import) ---
 
@@ -54,8 +50,6 @@ export interface ResultViewStats {
   isNewBest: boolean;
   prevBest?: number;
   runCount?: number;
-  track?: ReadonlyArray<TraceSample>;
-  field?: { w: number; h: number };
   deathCause?: DeathCause | null;
   grazes?: number;
   hotCount?: number;
@@ -248,10 +242,9 @@ export function startCountUp(el: HTMLElement, target: number, lite: boolean): vo
   requestAnimationFrame(step);
 }
 
-/** Header, hero score, tags and the flight trace behind them. */
+/** Header, hero score and tags. */
 export function buildResultStage(s: ResultViewStats): HTMLElement {
   const stage = div("rv-stage");
-  stage.appendChild(buildTrace(s));
   stage.appendChild(div("rv-eyebrow", esc(headerLine(s))));
   const hero = div("rv-hero");
   const score = div("rv-score");
@@ -268,39 +261,6 @@ export function buildResultStage(s: ResultViewStats): HTMLElement {
   tags.appendChild(rank);
   stage.appendChild(tags);
   return stage;
-}
-
-function buildTrace(s: ResultViewStats): HTMLElement {
-  const wrap = div("rv-trace");
-  wrap.setAttribute("aria-hidden", "true");
-  if (!s.track || s.track.length < 1 || !s.field) return wrap;
-  const path = appendDeathPoint(traceToPath(s.track, s.field, TRACE_BOX), s.deathCause);
-  if (path.points.length < 2) return wrap;
-  const d = pathData(path);
-  const [sx, sy] = path.points[0];
-  let death = "";
-  if (path.death) {
-    const [x, y] = path.death;
-    const rays = Array.from({ length: 8 }, (_, i) => {
-      const a = (i * Math.PI) / 4;
-      return `<line x1="${(x + Math.cos(a) * 9).toFixed(1)}" y1="${(y + Math.sin(a) * 9).toFixed(1)}" x2="${(x + Math.cos(a) * 17).toFixed(1)}" y2="${(y + Math.sin(a) * 17).toFixed(1)}"/>`;
-    }).join("");
-    death =
-      `<g class="rv-impact" style="transform-origin:${x.toFixed(1)}px ${y.toFixed(1)}px">` +
-      `<circle cx="${x.toFixed(1)}" cy="${y.toFixed(1)}" r="15" fill="rgba(196,30,58,0.28)"/>` +
-      `<circle cx="${x.toFixed(1)}" cy="${y.toFixed(1)}" r="5" fill="#ff4455"/>` +
-      `<g stroke="#ff4455" stroke-width="2" stroke-linecap="round">${rays}</g></g>`;
-  }
-  wrap.innerHTML =
-    `<svg viewBox="0 0 ${TRACE_VIEW.w} ${TRACE_VIEW.h}" preserveAspectRatio="xMidYMid meet" focusable="false">` +
-    `<defs><linearGradient id="rv-trace-grad" x1="0" y1="1" x2="0" y2="0">` +
-    `<stop offset="0" stop-color="#cc8800" stop-opacity="0.25"/><stop offset="1" stop-color="#ffee88"/></linearGradient></defs>` +
-    `<path class="rv-trace-glow" d="${d}" pathLength="1"/>` +
-    `<path class="rv-trace-line" d="${d}" pathLength="1" stroke="url(#rv-trace-grad)"/>` +
-    `<circle cx="${sx.toFixed(1)}" cy="${sy.toFixed(1)}" r="4" fill="none" stroke="#ffd700" stroke-width="2"/>` +
-    death +
-    `</svg>`;
-  return wrap;
 }
 
 /** Copper / Silver / Gold track with this run's marker and "N to go". Null when the day has no medals. */

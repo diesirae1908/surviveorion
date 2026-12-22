@@ -3049,9 +3049,7 @@ function startRun(): void {
   ui.hideAll();
   if (runIsFirstFlight) {
     lastFirstFlightHint = firstFlightHint(0, isTouchDevice(), world.rules.overdrive !== null);
-    ui.showFirstFlightHud(() => skipFirstFlight(), {
-      skippable: clientFlagsSnapshot(PREVIEW_FLAGS).funnel?.skippableFirstFlight === true,
-    });
+    ui.showFirstFlightHud(() => skipFirstFlight());
     ui.setTutorialHint(lastFirstFlightHint);
   }
   audio.playTrack(runIsTraining ? "training" : "game");
@@ -3229,9 +3227,7 @@ function resume(): void {
   state = "playing";
   ui.hideAll();
   if (runIsFirstFlight) {
-    ui.showFirstFlightHud(() => skipFirstFlight(), {
-      skippable: clientFlagsSnapshot(PREVIEW_FLAGS).funnel?.skippableFirstFlight === true,
-    });
+    ui.showFirstFlightHud(() => skipFirstFlight());
     ui.setTutorialHint(lastFirstFlightHint || firstFlightHint(world.time, isTouchDevice(), world.rules.overdrive !== null));
   }
   audio.resumeMusic();
@@ -3655,8 +3651,6 @@ function showGameOverUi(): void {
     deathMoment: !!resultFlags?.deathMoment,
     stories: !!resultFlags?.shareV2 && !!resultFlags?.stories && (!isShellHost() || shellState.stories),
     effects: effectiveEffects(settings),
-    track: world.shipTrack,
-    field: world.clipArena,
     deathCause: world.deathCause,
     grazes: world.grazes,
     hotCount: world.overdrive.hotCount,
@@ -5437,6 +5431,7 @@ function frame(now: number): void {
       state === "launching"
         ? pendingDaily
         : (state === "playing" || state === "paused") && runIsDaily,
+    tutorial: state === "launching" && pendingFirstFlight,
     unranked:
       state === "launching"
         ? pendingUnranked

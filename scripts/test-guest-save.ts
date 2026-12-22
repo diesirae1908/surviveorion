@@ -3327,7 +3327,7 @@ const cases: Record<string, Case> = {
     await p.launch();
     const lesson = p.hook.world;
     lesson.time = 24.5; // its end is half a second away
-    page.tap(/^Skip$/);
+    page.tap(/^Skip tutorial Fly the real patrol$/);
     await settle();
     const briefing = page.$(".briefing");
     const { time } = lesson;

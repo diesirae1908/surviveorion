@@ -1,11 +1,14 @@
-// Result v2: flight trace maths, cause lines, medal bar, chips, death flash.
+// Result v2: what the screen is made of, cause lines, medal bar, chips, death
+// flash; and the flight trace maths, now for the share card only.
 import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
 import type { FormationKind } from "../src/config";
 import { FLASH_ALPHA, FLASH_MS, flashAlphaAt } from "../src/fx/deathFx";
 import { appendDeathPoint, traceToPath, TRACE_MAX_POINTS, type TraceSample } from "../src/flightTrace";
 import {
   CAUSE_LINES,
   RESULT_HEADER,
+  buildResultTop,
   causeParts,
   causeText,
   headerLine,
@@ -167,6 +170,65 @@ const box = { x: 10, y: 20, w: 100, h: 200 };
   assert.equal(flashAlphaAt(-1), 0);
   assert.equal(FLASH_MS, 150);
   assert.equal(FLASH_ALPHA, 0.2);
+}
+
+// --- the screen itself: score straight to medals, no drawing of the flight between them (Lucas, 2026-12-22) ---
+{
+  interface Part {
+    className: string;
+    innerHTML: string;
+    textContent: string;
+    children: Part[];
+  }
+  const g = globalThis as { document?: unknown };
+  const before = g.document;
+  g.document = {
+    createElement: () => {
+      const e = { className: "", innerHTML: "", textContent: "", children: [] as Part[], appendChild: (c: Part) => void e.children.push(c) };
+      return e;
+    },
+  };
+  const parts = buildResultTop({
+    score: 958346,
+    time: 145,
+    kills: 210,
+    maxMultiplier: 12.5,
+    grazes: 31,
+    daily: true,
+    gameMode: "classic",
+    mutatorNames: ["WHEELHOUSE"],
+    isNewBest: true,
+    prevBest: 100,
+    runCount: 5,
+    deathCause: { kind: "creature", detail: "wheel", time: 145, x: 3, y: 4 },
+    medalThresholds: { copper: 60000, silver: 130000, gold: 300000 },
+    effects: "lite",
+  }) as unknown as Part[];
+  g.document = before;
+  assert.deepEqual(
+    parts.map((p) => p.className),
+    ["rv-stage", "rv-medal chamfer", "rv-chips-wrap", "rv-orders-slot", "rv-cause"],
+    "score, medals, stats, orders, cause",
+  );
+  assert.deepEqual(
+    parts[0].children.map((p) => p.className),
+    ["rv-eyebrow", "rv-hero", "rv-tags"],
+    "the stage holds the header, the score and the tags, nothing else",
+  );
+  const words = (p: Part): string => [p.innerHTML, p.textContent, ...p.children.map(words)].join(" ");
+  const all = parts.map(words).join(" ");
+  for (const w of ["SIGNAL LOST · DAILY PATROL · WHEELHOUSE", "958,346", "SURVIVED 2:25", "NEW PERSONAL BEST", "ALL MEDALS EARNED", "210", "×12.5", "31", "WHEEL"]) {
+    assert.ok(all.includes(w), `still says ${w}`);
+  }
+  assert.ok(!/<svg|<path/.test(all), "no drawing on the result");
+
+  const css = readFileSync(new URL("../src/styles/result.css", import.meta.url), "utf8");
+  const stage = /\.result-v2 \.rv-stage \{([^}]*)\}/.exec(css)?.[1] ?? "";
+  assert.ok(stage.includes("display: flex") && !/height|padding/.test(stage), "the stage is as tall as its words: no room kept for a drawing");
+  assert.ok(!/rv-trace|rv-impact/.test(css), "no styles left for it");
+  // the card people share keeps its picture of the flight
+  const main = readFileSync(new URL("../src/main.ts", import.meta.url), "utf8");
+  assert.match(main, /trace: appendDeathPoint\(traceToPath\(world\.shipTrack, world\.clipArena, SHARE_TRACE_BOX\), world\.deathCause\)/);
 }
 
 console.log("PASS test-result-view");

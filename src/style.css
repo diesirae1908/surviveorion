@@ -2234,13 +2234,118 @@ button.link-btn:active {
   z-index: 6;
 }
 
-.first-flight-skip {
-  opacity: 1;
-  border-color: var(--orion-gold);
-  color: var(--orion-gold);
-  background: rgba(10, 10, 18, 0.9);
+/* First Flight. The tag hangs under the clock (canvas text, 18 to 45 px down),
+   between the score block and the skip. */
+.first-flight-tag {
+  --c: var(--orion-chamfer-sm);
+  position: absolute;
+  top: calc(48px + var(--safe-top));
+  left: 50%;
+  transform: translateX(-50%);
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  padding: 3px 8px 4px;
+  color: var(--orion-starlight);
+  font-size: 12px;
   font-weight: 700;
+  line-height: 1.2;
+  letter-spacing: 0.02em;
+  white-space: nowrap;
+  background: rgba(10, 10, 18, 0.72);
+  border: 1px solid var(--orion-gold);
+  pointer-events: none;
+  z-index: 5;
+}
+
+.first-flight-tag b {
+  color: var(--orion-gold);
+  font-size: 14px;
   letter-spacing: var(--orion-tracking-label);
+  margin-right: -0.14em;
+}
+
+button.first-flight-skip {
+  --c: var(--orion-chamfer-md);
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  min-height: 48px;
+  padding: 0 12px;
+  opacity: 1;
+  color: #1a1208;
+  background: var(--orion-gold);
+  border-color: var(--orion-gold);
+  font-size: 12px;
+  font-weight: 700;
+  line-height: 1.2;
+  letter-spacing: 0.02em;
+  text-indent: 0;
+  text-transform: none;
+  white-space: nowrap;
+}
+
+/* the plain button's hover turns its words gold: on gold they would vanish */
+button.first-flight-skip:hover,
+button.first-flight-skip:active {
+  color: #1a1208;
+  background: var(--orion-flare);
+}
+
+.first-flight-skip b {
+  font-size: 14px;
+  letter-spacing: var(--orion-tracking-display);
+  text-transform: uppercase;
+}
+
+/* inside the button: the chamfer would clip a ring around it */
+.first-flight-skip:focus-visible {
+  outline: 2px solid #1a1208;
+  outline-offset: -5px;
+}
+
+/* narrow phones: no room between the clock's column and the skip, so the tag goes under the skip */
+@media (max-width: 389px) {
+  .first-flight-tag {
+    top: calc(66px + var(--safe-top));
+    right: calc(12px + var(--safe-right));
+    left: auto;
+    transform: none;
+  }
+}
+
+/* phones on their side and up: one line, so it takes less of the field */
+@media (min-width: 600px) {
+  .first-flight-tag {
+    flex-direction: row;
+    align-items: baseline;
+    gap: 10px;
+  }
+}
+
+@media (min-width: 900px) {
+  .first-flight-tag,
+  button.first-flight-skip {
+    font-size: 14px;
+  }
+
+  .first-flight-tag {
+    padding: 4px 12px 5px;
+  }
+
+  .first-flight-tag b {
+    font-size: 18px;
+  }
+
+  button.first-flight-skip {
+    min-height: 52px;
+    padding: 0 20px;
+  }
+
+  .first-flight-skip b {
+    font-size: 17px;
+  }
 }
 
 .paywall-error {

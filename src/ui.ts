@@ -311,11 +311,9 @@ export interface GameOverStats {
   resultV2?: boolean;
   /** The death moment is on: the screen slides up out of the veil. */
   deathMoment?: boolean;
-  /** "lite" (setting or reduced motion): no count-up, no draw-in, no slide. */
+  /** "lite" (setting or reduced motion): no count-up, no slide. */
   effects?: "full" | "lite";
   /** Result v2 inputs, all read from the finished world (never submitted). */
-  track?: ReadonlyArray<[number, number, number]>;
-  field?: { w: number; h: number };
   deathCause?: import("./types").DeathCause | null;
   grazes?: number;
   hotCount?: number;
@@ -4820,17 +4818,25 @@ export class Ui {
     this.root.appendChild(skip);
   }
 
-  /** First Flight overlay: hint strip + immediate 1-click SKIP button to launch Today's Patrol. */
-  showFirstFlightHud(onSkip: () => void, opts?: { skippable?: boolean }): void {
+  /**
+   * First Flight overlay: the TUTORIAL tag, up for the whole flight (it opens by
+   * itself and looks like the real game), the hint strip, and a gold one-press
+   * skip that says where it goes. The space keeps the button's two lines apart
+   * when they are read out.
+   */
+  showFirstFlightHud(onSkip: () => void): void {
     this.clear();
     this.pauseBtn.style.display = "none";
+
+    this.root.appendChild(this.el("div", "first-flight-tag chamfer", "<b>TUTORIAL</b> <span>Costs no attempt</span>"));
 
     const hint = this.el("div", "tutorial-hint", "");
     hint.id = "tutorial-hint";
     this.root.appendChild(hint);
 
-    const skip = this.button(opts?.skippable ? "SKIP" : "Skip", false, onSkip);
-    skip.className = opts?.skippable ? "tutorial-skip first-flight-skip chamfer" : "tutorial-skip";
+    const skip = this.button("", false, onSkip);
+    skip.innerHTML = "<b>Skip tutorial</b> <span>Fly the real patrol</span>";
+    skip.className = "tutorial-skip first-flight-skip chamfer";
     skip.dataset.action = "skip-first-flight";
     this.root.appendChild(skip);
   }

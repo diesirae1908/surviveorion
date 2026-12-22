@@ -1,5 +1,5 @@
 // Flight trace: the run's ship track as a downsampled, fitted path for the
-// result screen. Pure (no DOM, no sim state, no RNG).
+// share card. Pure (no DOM, no sim state, no RNG).
 //
 // The sim samples the ship every 0.5 s into world.shipTrack and stops at
 // CLIP_TRACK_CAP samples, so a long run's track ends well before the ship does.
@@ -27,7 +27,7 @@ export interface TracePath {
   project(x: number, y: number): [number, number];
 }
 
-/** Hard cap on drawn points: the SVG stays light and the line stays smooth. */
+/** Hard cap on drawn points: the drawing stays light and the line stays smooth. */
 export const TRACE_MAX_POINTS = 180;
 
 /**
@@ -71,23 +71,4 @@ export function appendDeathPoint(path: TracePath, cause: DeathCause | null | und
   path.points.push(p);
   path.death = p;
   return path;
-}
-
-/**
- * SVG path data for a TracePath. Smoothed with quadratic curves through the
- * segment midpoints so the 0.5 s samples read as a flight line, not a polyline.
- */
-export function pathData(path: TracePath): string {
-  const pts = path.points;
-  if (pts.length === 0) return "";
-  const f = (n: number): string => n.toFixed(1);
-  if (pts.length < 3) return pts.map(([x, y], i) => `${i === 0 ? "M" : "L"}${f(x)} ${f(y)}`).join(" ");
-  let d = `M${f(pts[0][0])} ${f(pts[0][1])}`;
-  for (let i = 1; i < pts.length - 1; i++) {
-    const mx = (pts[i][0] + pts[i + 1][0]) / 2;
-    const my = (pts[i][1] + pts[i + 1][1]) / 2;
-    d += ` Q${f(pts[i][0])} ${f(pts[i][1])} ${f(mx)} ${f(my)}`;
-  }
-  const last = pts[pts.length - 1];
-  return `${d} L${f(last[0])} ${f(last[1])}`;
 }
