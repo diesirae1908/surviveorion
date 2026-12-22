@@ -34,7 +34,7 @@ const { dayUiFeatures } = await import("../src/flags.ts");
 const { menuRowSpecs } = await import("../src/lobby/menuRows.ts");
 const {
   buildDayReport, recordRunMeasure, loadDayMeasures, dropDayMeasures, resetDayMeasuresForTest, sameMeasureOwner,
-  previousPatrolBest, previousPatrolDate, reportDetailLines, formatFlight, deltaLine, nextPatrolLine, DAY_MEASURES_KEY,
+  previousPatrolBest, previousPatrolDate, reportDetailLines, reportKicker, formatFlight, deltaLine, nextPatrolLine, DAY_MEASURES_KEY,
 } = report;
 
 const ROOT = path.resolve(new URL(".", import.meta.url).pathname, "..");
@@ -84,11 +84,46 @@ check("the final-flight example reads in full", () => {
   assert.equal(r.closed, false);
   assert.deepEqual(reportDetailLines(r).map((l) => l.text), [
     "+900 vs previous patrol",
-    "#14 on the board at filing",
+    "#14 on the board at last filing",
     "Longest flight 2:41",
     "Focus ×4",
   ]);
   assert.equal(reportDetailLines(r)[0].tone, "up");
+});
+
+check("the place: at filing only when the best was the day's last flight, else at last filing", () => {
+  fresh();
+  const words = (day: object): string[] => reportDetailLines(buildDayReport(input({ day: day as never }))).map((l) => l.text);
+  assert.ok(words({ ...dayOf(), best: best(10_603, 3) }).includes("#14 on the board at filing"));
+  assert.ok(words({ ...dayOf(), best: best(10_603, 2) }).includes("#14 on the board at last filing"));
+  assert.ok(words({ ...dayOf(), best: best(10_603, 0) }).includes("#14 on the board at last filing"), "an unknown run claims nothing");
+});
+
+check("a best nobody confirmed says so, with no comparison and no place", () => {
+  fresh();
+  const out = buildDayReport(input({ confirmed: false }));
+  assert.equal(out.scope, "unconfirmed");
+  assert.equal(out.delta, null);
+  assert.equal(out.rankAtFiling, null, "the stored place can belong to another, lower flight");
+  assert.deepEqual(reportDetailLines(out).map((l) => l.text), ["On this device, not confirmed on the board"]);
+  const guest = buildDayReport(input({ day: dayOf({}), signedIn: false, previousBest: null }));
+  assert.deepEqual(reportDetailLines(guest).map((l) => l.text), ["On this device"]);
+  assert.equal(buildDayReport(input({ confirmed: true })).scope, undefined);
+  assert.deepEqual(reportDetailLines({ date: DAY, closed: false, best: { score: 1, run: 1 }, delta: null, rankAtFiling: null, longest: null, focus: null }), [], "a report without the new fields still reads");
+});
+
+check("a closed patrol keeps its own name", () => {
+  assert.equal(reportKicker({ date: DAY, closed: false }), "BEST OF THE DAY");
+  assert.equal(reportKicker({ date: DAY, closed: true }), "BEST OF DEC 22");
+  assert.equal(reportKicker({ date: "2027-01-01", closed: true }), "BEST OF JAN 1");
+});
+
+check("measurements another tab dropped do not come back from this page's memory", () => {
+  fresh();
+  recordAll();
+  store.map.delete(DAY_MEASURES_KEY); // as dropDayMeasures does there for a refused flight
+  assert.equal(loadDayMeasures(), null);
+  assert.equal(buildDayReport(input({ measures: loadDayMeasures() })).longest, null);
 });
 
 check("a lower best than the previous patrol is quiet, never a loss headline", () => {
@@ -226,14 +261,20 @@ check("the shown marker: once per page when storage refuses, and never throws", 
 
 check("previous patrol: same sign-in, the day right before, comparable rules, a real score", () => {
   const signIn = {};
-  const history = { signIn, entries: [{ date: "2026-12-21", best: 9_703 }, { date: "2026-12-20", best: 50_000 }] };
-  const base = { date: DAY, verified: true, comparable: true, history, signIn };
+  const history = { signIn, entries: [{ date: "2026-12-21", best: 9_703, runs: 3 }, { date: "2026-12-20", best: 50_000, runs: 3 }] };
+  const base = { date: DAY, verified: true, comparable: true, archiveAccess: false, previousCap: 3, history, signIn };
   assert.equal(previousPatrolBest(base), 9_703);
   assert.equal(previousPatrolBest({ ...base, signIn: {} }), null, "another sign-in's history");
   assert.equal(previousPatrolBest({ ...base, verified: false }), null);
   assert.equal(previousPatrolBest({ ...base, comparable: false }), null, "first day of a rules change");
-  assert.equal(previousPatrolBest({ ...base, history: { signIn, entries: [{ date: "2026-12-20", best: 50_000 }] } }), null, "never an older day");
-  assert.equal(previousPatrolBest({ ...base, history: { signIn, entries: [{ date: "2026-12-21", best: 0 }] } }), null);
+  assert.equal(previousPatrolBest({ ...base, history: { signIn, entries: [{ date: "2026-12-20", best: 50_000, runs: 3 }] } }), null, "never an older day");
+  assert.equal(previousPatrolBest({ ...base, history: { signIn, entries: [{ date: "2026-12-21", best: 0, runs: 3 }] } }), null);
+  // a past patrol flown from the archive raises that day's best in the same history
+  assert.equal(previousPatrolBest({ ...base, archiveAccess: true }), null, "an account that can replay it");
+  for (const runs of [undefined, 0, 4, 2.5]) {
+    assert.equal(previousPatrolBest({ ...base, history: { signIn, entries: [{ date: "2026-12-21", best: 9_703, runs }] } }), null, `runs ${runs}`);
+  }
+  assert.equal(previousPatrolBest({ ...base, history: { signIn, entries: [{ date: "2026-12-21", best: 9_703, runs: 1 }] } }), 9_703);
   assert.equal(previousPatrolBest({ ...base, history: null }), null);
   assert.equal(previousPatrolDate("2026-03-01"), "2026-02-28");
   assert.equal(previousPatrolDate("2026-03-09"), "2026-03-08", "across the spring DST change");
@@ -282,7 +323,9 @@ check("updates.json: older bundles read exactly the feed they read before", () =
   const plain = updates.parseUpdates(raw);
   assert.equal(plain[0].id, "2026-12-06-patrol-readiness");
   assert.ok(!plain.some((u) => u.id.startsWith("2026-12-22")), "nothing new in `updates`");
-  assert.ok(Array.isArray(raw.upcoming) && raw.upcoming.length === 2);
+  assert.ok(Array.isArray(raw.upcoming) && raw.upcoming.length === 3);
+  const newestPlain = plain.map((u) => u.date).sort().at(-1)!;
+  for (const u of raw.upcoming) assert.ok(u.date >= newestPlain, `${u.id}: an older date would leave it behind the ordinary feed`);
   for (const u of raw.upcoming) {
     assert.equal(u.link, null, "no external link");
     assert.ok(Array.isArray(u.requires) && u.requires.length > 0);
@@ -306,11 +349,13 @@ check("gated entries: listed only when their features are on here, never a popup
   // rolled back after it was read: the older entry does not come back as news or as a popup
   assert.equal(updates.feedUnread(none, "2026-12-22-last-word"), false);
   assert.equal(updates.feedAutoShow(none, "2026-12-22-last-word", 9), false);
-  // the flight comes on after the UI: its own entry is news
+  // everything on: one article for all of it, whichever half came first
   const both = updates.selectFeed(raw, () => true);
-  assert.equal(both.latest!.id, "2026-12-22-breathing-room");
-  assert.equal(updates.feedUnread(both, "2026-12-22-last-word"), true);
-  assert.equal(updates.feedAutoShow(both, "2026-12-22-last-word", 9), false);
+  assert.equal(both.latest!.id, "2026-12-22-new-patrol");
+  for (const first of ["2026-12-22-last-word", "2026-12-22-breathing-room"]) {
+    assert.equal(updates.feedUnread(both, first), true, `after ${first}, the other half is news`);
+    assert.equal(updates.feedAutoShow(both, first, 9), false);
+  }
   // an ordinary new entry keeps the old behaviour, popup included
   assert.equal(updates.feedAutoShow(none, "2026-10-31-rising-gold", 9), true);
   assert.equal(updates.feedAutoShow(none, null, 0), false, "fresh profile");
@@ -318,6 +363,66 @@ check("gated entries: listed only when their features are on here, never a popup
   assert.equal(updates.parseUpcoming({ upcoming: [{ id: "x", date: "2026-12-30", title: "t", body: [], link: null, requires: [] }] }).length, 0);
   const odd = updates.selectFeed({ updates: [], upcoming: [{ id: "x", date: "2026-12-30", title: "t", body: [], link: null, requires: ["somethingElse"] }] }, () => true);
   assert.equal(odd.latest, null, "an unknown feature keeps it hidden");
+});
+
+check("gated entries: every combination of the three features, and every way back", () => {
+  const PLAIN = "2026-12-06-patrol-readiness";
+  const names = ["dailyFlight", "dayReport", "creatorContact"] as const;
+  const want = (on: ReadonlySet<string>): string =>
+    on.size === 3 ? "2026-12-22-new-patrol"
+    : on.has("dailyFlight") ? "2026-12-22-breathing-room"
+    : on.has("dayReport") && on.has("creatorContact") ? "2026-12-22-last-word"
+    : PLAIN;
+  const requires = new Map<string, string[]>(raw.upcoming.map((u: { id: string; requires: string[] }) => [u.id, u.requires]));
+  const sets = Array.from({ length: 8 }, (_, bits) => new Set<string>(names.filter((_n, i) => bits & (1 << i))));
+  for (const on of sets) {
+    const feed = updates.selectFeed(raw, (f) => on.has(f));
+    const label = [...on].join("+") || "none";
+    assert.equal(feed.latest!.id, want(on), label);
+    assert.equal(feed.quiet, want(on) !== PLAIN, label);
+    assert.equal(updates.feedUnread(feed, feed.latest!.id), false, `${label}: read is read`);
+    // whatever was read before the switches moved here
+    for (const before of sets) {
+      const read = want(before);
+      const told = new Set(requires.get(read) ?? []);
+      const news = (requires.get(want(on)) ?? []).some((r) => !told.has(r));
+      assert.equal(updates.feedUnread(feed, read), news, `${read} read, then ${label}: ${news ? "news" : "nothing old comes back"}`);
+      assert.equal(updates.feedAutoShow(feed, read, 9), false, `${read} read, then ${label}: no popup`);
+    }
+  }
+});
+
+check("a later ordinary entry wins over the gated ones; the same date waits behind them", () => {
+  const plus = (date: string) => ({ ...raw, updates: [{ id: "later", date, title: "Later", body: ["x"], link: null }, ...raw.updates] });
+  const on = updates.selectFeed(plus("2026-12-23"), () => true);
+  assert.equal(on.latest!.id, "later");
+  assert.equal(on.quiet, false);
+  assert.equal(updates.feedUnread(on, "2026-12-22-new-patrol"), true, "news after the combined article");
+  const off = updates.selectFeed(plus("2026-12-23"), () => false);
+  assert.equal(updates.feedUnread(off, "2026-12-22-new-patrol"), true, "also once the switches are back off");
+  assert.equal(updates.selectFeed(plus("2026-12-22"), () => true).latest!.id, "2026-12-22-new-patrol");
+});
+
+check("the combined article says what the two others say, no more", () => {
+  const by = (id: string) => raw.upcoming.find((u: { id: string }) => u.id === id);
+  assert.deepEqual(by("2026-12-22-new-patrol").body, [...by("2026-12-22-breathing-room").body, ...by("2026-12-22-last-word").body]);
+  assert.equal(raw.upcoming[0].id, "2026-12-22-new-patrol", "first: on one date the first listed wins");
+});
+
+check("admin: a repeated subject finds every message it counted, whatever the spacing", () => {
+  const html = fs.readFileSync(path.join(ROOT, "server/admin.html"), "utf8");
+  const block = html.slice(html.indexOf("// feedback-filter:start"), html.indexOf("// feedback-filter:end"));
+  const { feedbackView } = new Function(`${block}; return { feedbackView };`)();
+  const msg = (message: string) => ({ message, callsign: null, email: null, context: "ua" });
+  for (const [a, b] of [["The  game froze", "The  game froze"], ["The game froze", "The  game froze"], ["The\tgame froze", "The   game froze"], ["The game froze", " The game froze \nsecond line"]]) {
+    const list = [msg(a), msg(b), msg("Something else")];
+    const [subject, count] = feedbackView(list, "player", "").repeated[0];
+    assert.equal(count, 2);
+    assert.equal(feedbackView(list, "player", subject).rows.length, 2, JSON.stringify([a, b]));
+  }
+  assert.equal(feedbackView([msg("The game froze"), msg("x")], "all", "  the   GAME ").rows.length, 1, "typed spacing does not matter");
+  assert.equal(feedbackView([msg("a"), msg("b")], "all", "   ").rows.length, 2, "spaces alone filter nothing");
+  assert.equal(feedbackView([msg("a <b>x</b>")], "all", "<b>").rows[0].message, "a <b>x</b>", "the message itself is untouched");
 });
 
 check("admin: player messages apart from crash reports, local filter, repeated subjects, escaped", () => {

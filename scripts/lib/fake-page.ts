@@ -185,7 +185,7 @@ export class FakeElement extends FakeNode {
     reflect("inert", "inert", "flag");
     // tabIndex: only a set value matters here (what may take focus)
     Object.defineProperty(this, "tabIndex", {
-      get: () => Number(this.attrs.get("tabindex") ?? (/^(button|input|select|textarea)$/.test(localName) ? 0 : -1)),
+      get: () => Number(this.attrs.get("tabindex") ?? (/^(button|input|select|textarea)$/.test(localName) || (localName === "a" && this.attrs.has("href")) ? 0 : -1)),
       set: (v) => void this.attrs.set("tabindex", String(v)),
     });
   }

@@ -35,6 +35,10 @@ const JOINED = Date.parse("2026-01-01T00:00:00Z");
 const REGISTRY = JSON.parse(readFileSync(join(ROOT, "server/flags-registry.json"), "utf8"));
 const UPDATES = readFileSync(join(ROOT, "public/updates.json"), "utf8");
 const DAILY = "/api/scores/conditional";
+const CAPPED = "daily attempt limit reached, next patrol at midnight Pacific";
+const CARD = "#patrol-complete-catcher";
+const NEWS = "#field-update-catcher";
+const FORM = ".feedback-screen";
 /** Lucas's example day. */
 const RUNS: Array<[number, number, number]> = [
   [10_603, 132.4, 1],
@@ -57,6 +61,18 @@ interface Setup {
   lateFinish?: boolean;
   feedback?: (call: Call) => Reply | Promise<Reply>;
   updatesDown?: boolean;
+  /** What /updates.json serves; the repo's own file when not set. */
+  feed?: object;
+  /** ui.lobby updatesDot alone, with or without `ui`. */
+  dot?: boolean;
+  /** Extra GET /api/me fields. */
+  me?: object;
+  /** GET /api/me fails: the sign-in is held, its pilot unknown. */
+  meDown?: boolean;
+  /** Yesterday's row in the account's history. */
+  yesterday?: object;
+  /** A save or profile read waits here before its answer. */
+  wait?: (call: Call) => Promise<unknown> | undefined;
 }
 
 const flag = (params: object, kind = "client", from = "2026-01-01", id = 1) => ({ kind, versions: [{ id, from, hash: `h${id}`, enabled: true, params }] });
@@ -84,8 +100,9 @@ class Server {
     const call: Call = { path: u.pathname, body: init.body ? JSON.parse(init.body) : {}, pilot: token === "tok-ace" ? "Ace" : null };
     this.calls.push(call);
     if (call.path === "/updates.json") {
-      return this.s.updatesDown ? new Response("down", { status: 503 }) : new Response(UPDATES, { status: 200 });
+      return this.s.updatesDown ? new Response("down", { status: 503 }) : new Response(this.s.feed ? JSON.stringify(this.s.feed) : UPDATES, { status: 200 });
     }
+    await this.s.wait?.(call);
     const r = await this.rules(call);
     return new Response(JSON.stringify(r.body ?? {}), { status: r.status ?? 200 });
   };
@@ -93,7 +110,7 @@ class Server {
     const { s } = this;
     switch (call.path) {
       case "/api/config": {
-        const lobby = { tabBar: true, briefing: false, pilotTab: true, ...(s.ui ? { dayReport: true, creatorContact: true, updatesDot: true } : {}) };
+        const lobby = { tabBar: true, briefing: false, pilotTab: true, ...(s.ui ? { dayReport: true, creatorContact: true, updatesDot: true } : {}), ...(s.dot ? { updatesDot: true } : {}) };
         return {
           body: {
             googleClientId: "test",
@@ -115,6 +132,7 @@ class Server {
       }
       case "/api/me":
         if (!call.pilot) return { status: 401, body: { error: "not signed in" } };
+        if (s.meDown) return { status: 503, body: { error: "down" } };
         return {
           body: {
             user: { callsign: "Ace", country: "CA" },
@@ -122,11 +140,12 @@ class Server {
             hasPassword: true,
             joinedAt: JOINED,
             dailyToday: this.daily("Ace", this.today),
+            ...s.me,
           },
         };
       case "/api/me/daily-history":
         if (!call.pilot) return { status: 401, body: { error: "not signed in" } };
-        return { body: { entries: [{ date: YESTERDAY, best: 9_703, bestTime: 120, runs: 3, rank: 20 }] } };
+        return { body: { entries: [{ date: YESTERDAY, best: 9_703, bestTime: 120, runs: 3, rank: 20, ...s.yesterday }] } };
       case "/api/leaderboard/daily":
         return { body: { date: this.today, entries: [], me: null } };
       case "/api/run-token":
@@ -140,6 +159,7 @@ class Server {
         if (day < this.today && !s.lateFinish) {
           return { status: 403, body: { error: "That patrol has closed. This run is not ranked.", code: "PATROL_EXPIRED", filed: mine.length, unfiled: true } };
         }
+        if (mine.length >= 3) return { status: 429, body: { error: CAPPED, code: "DAILY_LIMIT", daily: this.daily(call.pilot, day) } };
         if (mine.length !== call.body.filedBefore) {
           return { status: 409, body: { error: "another score was filed", code: "DAILY_COUNT_CHANGED", filed: mine.length, unfiled: true } };
         }
@@ -209,6 +229,41 @@ class Pilot {
   get flights(): number {
     return this.server.to("/api/run-token").length;
   }
+  get focused(): FakeElement {
+    return this.page.document.activeElement;
+  }
+  /** The focused control's words, or the class of anything else. */
+  get at(): string {
+    const f = this.focused;
+    return /^(button|a)$/.test(f.localName) ? f.textContent.trim() : f.id || f.className || f.localName;
+  }
+  /** Everything Tab reaches from here, in order, until it comes round again. */
+  tour(back = false): string[] {
+    const out: string[] = [];
+    for (let i = 0; i < 40; i++) {
+      this.page.press("Tab", { shiftKey: back });
+      if (out.length > 0 && out[0] === this.at) return out;
+      out.push(this.at);
+    }
+    return out;
+  }
+  /** Copies land here instead of a clipboard. */
+  clipboard(): string[] {
+    const copied: string[] = [];
+    this.page.window.navigator.clipboard = { writeText: async (s: string) => void copied.push(s) };
+    return copied;
+  }
+  /** Nothing in #ui is left out of reach once nothing covers it. */
+  get inert(): number {
+    return this.page.$("#ui")!.children.filter((c) => c.hasAttribute("inert")).length;
+  }
+}
+
+/** A promise and the hand that lets it go. */
+function gate(): { held: Promise<void>; release: () => void } {
+  let release!: () => void;
+  const held = new Promise<void>((r) => (release = r));
+  return { held, release };
 }
 
 async function test(name: string, fn: () => Promise<void>): Promise<void> {
@@ -247,20 +302,32 @@ for (const v2 of [true, false]) {
     check("best at the center", t.includes("10,603"), t);
     check("run label", t.includes("Run 1"), t);
     check("vs previous patrol", t.includes("+900 vs previous patrol"), t);
-    check("rank labelled at filing", t.includes("#14 on the board at filing"), t);
+    check("rank labelled at the last filing: runs 2 and 3 were filed after the best", t.includes("#14 on the board at last filing"), t);
     check("longest flight from another run", t.includes("Longest flight 2:41"), t);
     check("no Focus line with the flight off", !/Focus/.test(t), t);
     check("Share best and Fly unranked", !!p.page.button(/^Share best$/, "#patrol-complete-catcher") && !!p.page.button(/^Fly unranked$/, "#patrol-complete-catcher"));
     check("dismiss stays", !!p.page.button(/^See You Tomorrow$/, "#patrol-complete-catcher"));
     check("the next patrol clock", /Next patrol in 1[12]h \d+m/.test(t), t);
-    check("focus lands on Share best", p.page.document.activeElement?.textContent === "Share best");
+    check("focus lands on the card, never on an action", p.focused.classList.contains("patrol-complete-modal"), p.at);
     check("opening the card sends nothing", p.server.calls.slice(saves).every((c) => ![DAILY, "/api/scores", "/api/run-token"].includes(c.path)));
     check("the shown marker is today's", p.page.storage.getItem(`patrolCompleteShown:${DAY}`) === "1");
-    // keyboard: Space on the focused Share best never launches; Escape closes
+    // the controls say it: no paragraph on practice or Gold beside them
+    check("no paragraph repeats the buttons", !p.page.$(`${CARD} .patrol-complete-body`) && !/Unranked practice is open|Gold Patrol unlocks/i.test(t), t);
+    const order = ["BEST OF THE DAY", "10,603", "Next patrol in", "Share best", "Fly unranked", "See You Tomorrow", "Get ORION on iPhone"].map((s) => t.indexOf(s));
+    check("best, clock, actions, then the small links", order.every((n, i) => n >= 0 && (i === 0 || n > order[i - 1])), order);
+    // keyboard: Space on the card itself never launches; Escape closes
     const flights = p.flights;
+    const copied = p.clipboard();
     p.page.key("Space");
+    p.page.key("Enter", 3);
     await settle();
-    check("Space did not fly", p.flights === flights && p.hook.state === "menu");
+    check("Space and Enter on the card do nothing", p.flights === flights && p.hook.state === "menu" && !!p.card && copied.length === 0);
+    p.page.press("Tab");
+    check("the first Tab reaches the first action", p.at === "Share best", p.at);
+    p.page.press("Tab", { shiftKey: true });
+    check("Shift+Tab from it goes round to the last", p.at === "Get ORION on iPhone", p.at);
+    const stops = p.tour();
+    check("Tab stays on the card", stops.every((s) => ["Share best", "Fly unranked", "See You Tomorrow", "Unlock Gold Patrol", "Get ORION on iPhone"].includes(s)), stops);
     p.escape();
     await settle();
     check("Escape closes it", !p.card);
@@ -292,11 +359,53 @@ for (const v2 of [true, false]) {
     const t = p.text("#patrol-complete-catcher");
     check("old card", t.includes("PATROL COMPLETE") && t.includes("See You Tomorrow"), t);
     check("no report", !t.includes("BEST OF THE DAY") && !t.includes("Share best"), t);
+    check("the old paragraphs", !!p.page.$(`${CARD} .patrol-complete-body`) && t.includes("Unranked practice is open now."), t);
+    check("the old order: the main button, then the App Store", t.indexOf("See You Tomorrow") < t.indexOf("Get ORION on iPhone"), t);
     p.escape();
     await settle();
     check("no lobby talk row", !p.page.$(".lobby-talk-row"));
     check("no What's new label", !p.page.$(".lobby-whats-new"));
   });
+
+  for (const ui of [true, false]) {
+    await test(`${layout}: UI ${ui ? "on" : "off"}: Enter held from the result's Base does nothing on the card`, async () => {
+      const p = await Pilot.open({ ui, v2 });
+      await flyDay(p, false);
+      const copied = p.clipboard();
+      const flights = p.flights;
+      const base = p.page.button(/^(base|main menu|back to base)$/i, ".gameover-actions")!;
+      base.focus();
+      p.page.key("Enter", 1);
+      await settle();
+      check("the card is up and stays up", !!p.card, p.text());
+      check("focus is on the card, on no action", p.focused.classList.contains("patrol-complete-modal"), p.at);
+      p.page.key("Enter", 4);
+      p.page.key("Space", 4);
+      await settle();
+      check("still up after more keys on the card", !!p.card);
+      check("nothing shared, copied or flown", copied.length === 0 && p.flights === flights && p.hook.state === "menu");
+      check("the lobby under it is out of reach", !!p.page.$(".daily-lobby")!.closest("[inert]"));
+      p.page.press("Tab");
+      check("first Tab: the first action", p.at === (ui ? "Share best" : "See You Tomorrow"), p.at);
+      p.page.press("Escape");
+      await settle();
+      check("Escape closes it", !p.card);
+      check("the lobby is back in reach", p.inert === 0 && !!p.page.$(".launch"));
+      check("focus is on no launch", !/launch|unranked/i.test(p.at), p.at);
+      // an action pressed with the key held: once
+      p.page.key("Enter", 3);
+      await settle();
+      check("and nothing flew after it", p.flights === flights && p.hook.state === "menu");
+    });
+
+    await test(`${layout}: UI ${ui ? "on" : "off"}: first Shift+Tab reaches the last action`, async () => {
+      const p = await Pilot.open({ ui, v2 });
+      await flyDay(p, false);
+      await p.base();
+      p.page.press("Tab", { shiftKey: true });
+      check("the last one", p.at === "Get ORION on iPhone", p.at);
+    });
+  }
 }
 
 await test("signed out: the day reads from this device, no account lines", async () => {
@@ -306,33 +415,189 @@ await test("signed out: the day reads from this device, no account lines", async
   await p.base();
   const t = p.text("#patrol-complete-catcher");
   check("card with the best", t.includes("10,603"), t);
-  check("no comparison, no rank for a guest", !t.includes("previous patrol") && !t.includes("at filing"), t);
+  check("no comparison, no rank for a guest", !t.includes("previous patrol") && !/ on the board at /.test(t), t);
+  check("and says whose best it is", t.includes("On this device"), t);
 });
 
-await test("the clock rolls while the card is open: actions go, the closed state shows", async () => {
+await test("the clock rolls while the card is open: the old day stays named, only the way back is left", async () => {
   const p = await Pilot.open({ ui: true, v2: true });
   await flyDay(p, false);
   await p.base();
   check("card open", !!p.card);
+  const copied = p.clipboard();
+  p.page.button(/^Share best$/, CARD)!.focus();
   p.page.now = Date.parse(`${NEXT}T08:00:30Z`);
   await p.page.run(16_000);
-  const t = p.text("#patrol-complete-catcher");
+  const t = p.text(CARD);
   check("closed note", t.includes("This patrol has closed"), t);
-  check("no share or fly left", !p.page.button(/^Share best$/, "#patrol-complete-catcher") && !p.page.button(/^Fly unranked$/, "#patrol-complete-catcher"));
+  check("the old day's label and best", t.includes("BEST OF DEC 22") && t.includes("10,603") && !t.includes("BEST OF THE DAY"), t);
+  check("no share, fly or clock left", !p.page.button(/^Share best$/, CARD) && !p.page.button(/^Fly unranked$/, CARD) && !t.includes("Next patrol in"), t);
+  check("the button says where it goes", !!p.page.button(/^Back to lobby$/, CARD) && !p.page.button(/^See You Tomorrow$/, CARD), t);
+  check("focus lost with Share stays on the card, on no action", p.focused.classList.contains("patrol-complete-modal"), p.at);
   check("no new marker taken", p.page.storage.getItem(`patrolCompleteShown:${NEXT}`) === null);
+  p.page.tap(/^Back to lobby$/, CARD);
+  await p.page.run(300);
+  check("back in the lobby, on the new patrol", !p.card && !!p.page.$(".daily-lobby") && !p.page.$(".lobby-result") && !!p.page.$(".launch"), p.text());
+  check("nothing shared, no new marker", copied.length === 0 && p.page.storage.getItem(`patrolCompleteShown:${NEXT}`) === null);
 });
 
-await test("another sign-in under the open card: pressing Share best shares nothing", async () => {
+await test("the clock rolls and Share best is pressed before the card noticed: nothing leaves", async () => {
   const p = await Pilot.open({ ui: true, v2: true });
   await flyDay(p, false);
   await p.base();
-  p.page.window.__orionApi.signIn = {}; // as a sign-in elsewhere replaces it
-  let copied = "";
-  p.page.window.navigator.clipboard = { writeText: async (s: string) => void (copied = s) };
-  p.page.tap(/^Share best$/, "#patrol-complete-catcher");
+  const copied = p.clipboard();
+  p.page.now = Date.parse(`${NEXT}T08:00:30Z`);
+  p.page.tap(/^Share best$/, CARD);
   await settle();
-  check("nothing shared", copied === "");
-  check("closed state instead", p.text("#patrol-complete-catcher").includes("This patrol has closed"));
+  check("nothing shared", copied.length === 0);
+  check("the closed card instead", p.text(CARD).includes("This patrol has closed") && !!p.page.button(/^Back to lobby$/, CARD), p.text(CARD));
+});
+
+for (const press of [true, false]) {
+  await test(`another sign-in under the open card, ${press ? "found at the press" : "found by itself"}: the card goes`, async () => {
+    const p = await Pilot.open({ ui: true, v2: true });
+    await flyDay(p, false);
+    await p.base();
+    const copied = p.clipboard();
+    const share = p.page.button(/^Share best$/, CARD)!;
+    p.page.window.__orionApi.signIn = {}; // as a sign-in elsewhere replaces it
+    if (press) share.click();
+    else await p.page.run(200);
+    await settle();
+    check("nothing shared", copied.length === 0);
+    check("no card, so no old score and no word of a closed patrol", !p.card && !p.text().includes("This patrol has closed"), p.text(CARD));
+    check("the lobby is in reach", p.inert === 0);
+  });
+}
+
+await test("another tab signs out or in under the open card: the card goes", async () => {
+  for (const other of [null, "tok-bee"]) {
+    const p = await Pilot.open({ ui: true, v2: true });
+    await flyDay(p, false);
+    await p.base();
+    check("card open", !!p.card);
+    if (other) p.page.storage.setItem("orion.session", other);
+    else p.page.storage.removeItem("orion.session");
+    p.page.window.dispatchEvent(Object.assign(new p.page.window.Event("storage"), { key: "orion.session" }));
+    await settle();
+    check(`gone (${other ?? "signed out"})`, !p.card, p.text(CARD));
+    check("nothing left out of reach", p.inert === 0);
+  }
+});
+
+for (const v2 of [true, false]) {
+  await test(`the last flight is refused for the cap after the way back (${v2 ? "result v2" : "result v1"})`, async () => {
+    const save = gate();
+    const profile = gate();
+    let hold = false;
+    const p = await Pilot.open({
+      ui: true,
+      v2,
+      wait: (c) => (!hold ? undefined : c.path === DAILY ? save.held : c.path === "/api/me" ? profile.held : undefined),
+    });
+    for (const [score, time] of RUNS.slice(0, 2)) {
+      await p.launch();
+      await p.crash(score, time);
+    }
+    p.server.filed.push({ pilot: "Ace", day: DAY, score: 7_000 }); // the third attempt went on another device
+    hold = true;
+    await p.launch();
+    await p.crash(12_000, 170);
+    await p.base();
+    const t = p.text(CARD);
+    check("the card shows the flight still out, and says it is not on the board", t.includes("12,000") && t.includes("On this device, not confirmed on the board"), t);
+    check("no comparison for a best nothing confirmed", !t.includes("previous patrol"), t);
+    const copied = p.clipboard();
+    const count = (path: string): number => p.server.to(path).length;
+    const before = [DAILY, "/api/run-token", "/api/leaderboard/daily", "/api/feedback"].map(count);
+    save.release();
+    await settle();
+    await p.page.run(100);
+    check("the refused best is off the screen, with the profile still out", !p.card && !p.text().includes("12,000"), p.text());
+    check("the lobby shows the real best", p.text(".lobby-score") === "10,603", p.text(".lobby-score"));
+    check("nothing shared, nothing sent again", copied.length === 0 && [DAILY, "/api/run-token", "/api/leaderboard/daily", "/api/feedback"].every((path, i) => count(path) === before[i]));
+    check("the lobby is in reach", p.inert === 0);
+    check("the refused flight's measurements are gone", p.page.storage.getItem("orion.dayMeasures") === null);
+    profile.release();
+    await settle();
+    await p.page.run(200);
+    check("the same after the profile", !p.card && p.text(".lobby-score") === "10,603", p.text());
+    check("no page errors", p.page.errors.length === 0, String(p.page.errors[0] ?? ""));
+  });
+}
+
+await test("a refusal of an older flight leaves another patrol's card alone", async () => {
+  const save = gate();
+  let hold = false;
+  const p = await Pilot.open({ ui: true, v2: true, lateFinish: true, wait: (c) => (hold && c.path === DAILY && c.body.score === 12_000 ? save.held : undefined) });
+  for (const [score, time] of RUNS.slice(0, 2)) {
+    await p.launch();
+    await p.crash(score, time);
+  }
+  p.server.filed.push({ pilot: "Ace", day: DAY, score: 7_000 });
+  hold = true;
+  await p.launch();
+  await p.crash(12_000, 170);
+  await p.base();
+  p.page.now = Date.parse(`${NEXT}T20:00:00Z`);
+  await p.page.run(16_000);
+  p.page.tap(/^Back to lobby$/, CARD);
+  await p.page.run(300);
+  await flyDay(p, false);
+  await p.base();
+  check("the next patrol's card", p.text(CARD).includes("10,603"), p.text());
+  save.release();
+  await settle();
+  await p.page.run(100);
+  check("still up, still its own day's", p.text(CARD).includes("10,603") && !!p.page.button(/^Share best$/, CARD), p.text(CARD));
+});
+
+await test("the best changed under the card: Share best shows the new one first, then shares that", async () => {
+  const p = await Pilot.open({ ui: true, v2: true });
+  await flyDay(p, false);
+  await p.base();
+  const copied = p.clipboard();
+  const day = JSON.parse(p.page.storage.getItem("orion.dailyAttempts")!);
+  p.page.storage.setItem("orion.dailyAttempts", JSON.stringify({ ...day, best: { ...day.best, score: 12_345, attempt: 3 } }));
+  p.page.tap(/^Share best$/, CARD);
+  await settle();
+  check("the first press shares nothing: that score is no longer the best", copied.length === 0, copied);
+  check("the card shows the best now", p.text(CARD).includes("12,345") && !p.text(CARD).includes("10,603"), p.text(CARD));
+  check("without the old day's measurements", !p.text(CARD).includes("Longest flight"), p.text(CARD));
+  p.page.tap(/^Share best$/, CARD);
+  await settle();
+  check("the second press shares what is on screen", copied.length === 1 && copied[0].replace(/\D/g, "").includes("12345"), copied);
+});
+
+await test("Share best from the keyboard keeps its place", async () => {
+  const p = await Pilot.open({ ui: true, v2: true });
+  await flyDay(p, false);
+  await p.base();
+  const copied = p.clipboard();
+  p.page.press("Tab");
+  p.page.key("Enter", 3);
+  await settle();
+  check("one press held, one share", copied.length === 1 && copied[0].replace(/\D/g, "").includes("10603"), copied);
+  check("focus stays on Share", p.focused.classList.contains("patrol-report-share"), p.at);
+});
+
+await test("Gold, crew or an unknown count of flights yesterday: no comparison", async () => {
+  const cases: Array<[string, Partial<Setup>, boolean]> = [
+    ["free, three ranked flights", {}, true],
+    ["Gold can replay the day before", { me: { tier: "premium", premiumActive: true } }, false],
+    ["crew", { me: { tier: "admin", clipInbox: true } }, false],
+    ["a customer who may have had Gold yesterday", { me: { stripeCustomer: true } }, false],
+    ["more flights than the ranked cap", { yesterday: { runs: 4 } }, false],
+    ["flights not told", { yesterday: { runs: undefined } }, false],
+  ];
+  for (const [name, setup, shown] of cases) {
+    const p = await Pilot.open({ ui: true, v2: true, ...setup });
+    await flyDay(p, false);
+    await p.base();
+    const t = p.text(CARD);
+    // a Gold pilot in the fairness day still has three ranked flights, so the card itself still shows
+    check(name, t.includes("10,603") && t.includes("vs previous patrol") === shown, t);
+  }
 });
 
 for (const late of [true, false]) {
@@ -350,9 +615,12 @@ for (const late of [true, false]) {
     await p.base();
     const t = p.text("#patrol-complete-catcher");
     if (late) {
-      check("the old patrol's card", t.includes("10,603") && t.includes("This patrol has closed"), t);
-      check("nothing to share or fly from it", !p.page.button(/^Share best$/, "#patrol-complete-catcher") && !p.page.button(/^Fly unranked$/, "#patrol-complete-catcher"));
+      check("the old patrol's card", t.includes("BEST OF DEC 22") && t.includes("10,603") && t.includes("This patrol has closed"), t);
+      check("nothing to share or fly from it", !p.page.button(/^Share best$/, "#patrol-complete-catcher") && !p.page.button(/^Fly unranked$/, "#patrol-complete-catcher") && !!p.page.button(/^Back to lobby$/, CARD));
       check("the old day's marker, not the new day's", p.page.storage.getItem(`patrolCompleteShown:${DAY}`) === "1" && p.page.storage.getItem(`patrolCompleteShown:${NEXT}`) === null);
+      p.page.window.__orionApi.signIn = {}; // another pilot: a closed card is no more theirs than an open one
+      await p.page.run(200);
+      check("another sign-in takes the closed card away too", !p.card, p.text(CARD));
     } else {
       check("no card for a refused flight", !p.card, t);
     }
@@ -429,6 +697,125 @@ await test("Talk to the creator over the result: keys stay in the form, the resu
   await settle();
   check("plain confirmation after the server said yes", p.text(".feedback-overlay").includes("Thanks, pilot. Your message is in the inbox."));
   check("no reward or reply promise", !/reward|we'll reach|reply soon/i.test(p.text(".feedback-overlay")));
+  check("focus on Back, inside the form", p.at === "Back" && !!p.focused.closest(".feedback-overlay"), p.at);
+  p.page.key("Enter", 3);
+  await settle();
+  check("Back once with the key held: the result, not another flight or another form", p.onResult && !p.page.$(FORM) && p.flights === flights);
+  check("focus back on the link, nothing out of reach", p.at === "Talk to the creator" && p.inert === 0, p.at);
+});
+
+for (const v2 of [true, false]) {
+  for (const ui of [true, false]) {
+    await test(`the form over the result (${v2 ? "v2" : "v1"}, UI ${ui ? "on" : "off"}): Tab and Escape`, async () => {
+      const p = await Pilot.open({ ui, v2 });
+      await p.launch();
+      await p.crash(4_000, 60);
+      const flights = p.flights;
+      const link = p.page.button(ui ? /^Talk to the creator$/ : /^Found a bug\? Send feedback$/, ".gameover-actions")!;
+      const label = link.textContent;
+      link.focus();
+      p.page.key("Enter", 2);
+      await settle();
+      check("one form, focus inside it", p.page.document.querySelectorAll(FORM).length === 1 && !!p.focused.closest(FORM), p.at);
+      const box = p.page.$(`${FORM} textarea`)! as any;
+      check("the held Enter typed nothing", (box.value ?? "") === "", box.value);
+      check("the result is out of reach", !!p.page.$(".gameover-screen")!.closest("[inert]"));
+      const all = (back: boolean): string[] => p.tour(back);
+      const forward = all(false);
+      const backward = all(true);
+      check("forward and backward reach the same controls", [...forward].sort().join() === [...backward].sort().join(), [forward, backward]);
+      check("and none of the result's", !forward.some((s) => /fly again|base|main menu|share|details/i.test(s)) && forward.length >= 5, forward);
+      box.focus();
+      p.page.key("Enter", 2);
+      check("Enter types lines in the message", box.value === "\n\n\n", JSON.stringify(box.value));
+      p.page.press("Escape", { isComposing: true });
+      check("Escape that ends a composition leaves the form", !!p.page.$(FORM));
+      p.page.press("Escape", { keyCode: 229 });
+      check("the older composition signal too", !!p.page.$(FORM));
+      for (const sel of ["textarea", "input"]) {
+        if (!p.page.$(FORM)) link.click();
+        await settle();
+        p.page.$(`${FORM} ${sel}`)!.focus();
+        p.page.press("Escape");
+        await settle();
+        check(`Escape in the ${sel}: the form closes, the result stays`, !p.page.$(FORM) && p.onResult && p.hook.state === "gameover");
+        check("focus is back on its link", p.focused.textContent === label && p.inert === 0, p.at);
+      }
+      check("no flight was spent", p.flights === flights);
+    });
+  }
+}
+
+await test("the form over the result: a refusal keeps the draft and the keyboard, a repaint under it too", async () => {
+  const save = gate();
+  const p = await Pilot.open({
+    ui: true,
+    v2: true,
+    feedback: () => ({ status: 429, body: { error: "too much feedback at once" } }),
+    wait: (c) => (c.path === DAILY ? save.held : undefined),
+  });
+  for (const score of [10_603, 8_755, 7_000]) p.server.filed.push({ pilot: "Ace", day: DAY, score }); // all flown on another device since
+  await p.launch();
+  await p.crash(4_000, 60);
+  const flights = p.flights;
+  p.page.tap(/^Talk to the creator$/, ".gameover-actions");
+  const box = p.page.$(`${FORM} textarea`)! as any;
+  p.page.type(box, "Chargers, chargers");
+  p.page.button(/^Send message$/, FORM)!.focus();
+  p.page.key("Enter", 4);
+  await settle();
+  check("sent once with the key held", p.server.to("/api/feedback").length === 1);
+  check("refused: the words stay, focus on Send again", box.value === "Chargers, chargers" && p.at === "Send message", p.at);
+  check("the reason is shown", p.text(FORM).includes("too much feedback at once"));
+  // its score is refused for the cap: the result is drawn again under the form
+  box.focus();
+  const result = p.page.$(".gameover-screen");
+  save.release();
+  await settle();
+  await p.page.run(100);
+  check("the result was drawn again", !!p.page.$(".gameover-screen") && p.page.$(".gameover-screen") !== result);
+  const again = p.page.$(`${FORM} textarea`) as any;
+  check("the form is still over the new result, words and focus kept", again?.value === "Chargers, chargers" && p.focused === again && !!p.page.$(".gameover-screen"), p.at);
+  check("the new result is out of reach", !!p.page.$(".gameover-screen")?.closest("[inert]"));
+  p.page.press("Escape");
+  await settle();
+  check("Escape: the result, in reach, nothing flown", p.onResult && !p.page.$(FORM) && p.inert === 0 && p.flights === flights);
+  check("focus on the new result's own link", p.at === "Talk to the creator", p.at);
+});
+
+await test("Talk to the creator from the lobby: Escape in a field goes back to the lobby, Tab stays in", async () => {
+  const p = await Pilot.open({ ui: true, v2: true });
+  const flights = p.flights;
+  p.page.button(/^Talk to the creator$/, ".lobby-talk-row")!.focus();
+  p.page.key("Enter", 3);
+  await settle();
+  const stops = p.tour();
+  check("only the form's controls", stops.length >= 5 && !stops.some((s) => /fly|launch|training/i.test(s)), stops);
+  p.page.$("#creator-contact-email")!.focus();
+  p.page.press("Escape");
+  await settle();
+  check("the lobby again", !!p.page.$(".daily-lobby") && !p.page.$(FORM) && p.inert === 0);
+  check("focus on the link it came from", p.at === "Talk to the creator", p.at);
+  p.page.button(/^Talk to the creator$/, ".lobby-talk-row")!.click();
+  await settle();
+  p.page.button(/^Back$/, FORM)!.focus();
+  p.page.key("Enter", 4);
+  await settle();
+  check("Back with the key held: no flight, no second form", p.flights === flights && p.hook.state === "menu" && !p.page.$(FORM) && p.at === "Talk to the creator", p.at);
+});
+
+await test("the privacy line with a sign-in held and no profile read: the callsign may still travel", async () => {
+  const p = await Pilot.open({ ui: true, v2: true, meDown: true });
+  check("a session is held, no pilot is known", p.page.window.__orionApi.holdsSession === true && p.page.window.__orionApi.signedIn === false);
+  p.page.tap(/^Talk to the creator$/, ".lobby-talk-row");
+  await settle();
+  const t = p.text(FORM);
+  check("said without naming anyone", t.includes("your callsign if signed in") && t.includes("browser and screen size") && !t.includes("callsign Ace"), t);
+  check("the rest of the notice stays", t.includes("Never shown on the board") && !!p.page.button(/^Privacy$/, FORM), t);
+  p.page.type(p.page.$("#creator-contact-message")!, "Which name do you see?");
+  p.page.tap(/^Send message$/, FORM);
+  await settle();
+  check("and the server does see the pilot", p.server.to("/api/feedback")[0]?.pilot === "Ace");
 });
 
 await test("Talk to the creator from the lobby: a refusal keeps the draft", async () => {
@@ -441,7 +828,11 @@ await test("Talk to the creator from the lobby: a refusal keeps the draft", asyn
   p.page.tap(/^Talk to the creator$/, ".lobby-talk-row");
   await settle();
   check("labels", p.text().includes("Your message") && p.text().includes("Email for a reply (optional)"));
-  check("signed-out privacy line", p.text().includes("Sent with your browser and screen size"));
+  check(
+    "signed-out privacy line: device, callsign if there is one, never the board",
+    p.text().includes("Sent with your browser and screen size") && p.text().includes("your callsign if signed in") && p.text().includes("Never shown on the board"),
+    p.text(),
+  );
   const box = p.page.$("#creator-contact-message")!;
   p.page.type(box, "Is there a tilt option?");
   p.page.type(p.page.$("#creator-contact-email")!, "pilot@example.test");
@@ -459,15 +850,63 @@ await test("What's new: a quiet dot for the gated entry, the article on a press,
   check("no popup", !p.page.$("#field-update-catcher"));
   const dot = p.page.$(".lobby-whats-new .whats-new-dot");
   check("label with an unread dot", !!dot && !dot.hidden);
-  p.page.tap(/^What's new/, ".lobby-talk-row");
+  p.page.button(/^What's new/, ".lobby-talk-row")!.focus();
+  p.page.key("Enter", 3);
   await settle();
   const t = p.text("#field-update-catcher");
   check("the gated article", t.includes("Your best flight gets the last word"), t);
   check("no gameplay lines while the flight is off", !t.includes("Sidestep"), t);
-  p.page.tap(/^GOT IT$/, "#field-update-catcher");
+  check("focus on the article, the lobby out of reach", p.focused.classList.contains("field-update-modal") && !!p.page.$(".daily-lobby")!.closest("[inert]"), p.at);
+  check("Tab stays on it", p.tour().join() === "GOT IT", p.tour());
+  const flights = p.flights;
+  p.page.key("Enter", 3);
   await settle();
   check("read", p.page.storage.getItem("orion.lastSeenUpdateId") === "2026-12-22-last-word");
   check("dot cleared", !!p.page.$(".lobby-whats-new .whats-new-dot")?.hidden);
+  check("closed once, focus back on its label", !p.page.$(NEWS) && p.at.startsWith("What's new") && p.inert === 0, p.at);
+  p.page.tap(/^What's new/, ".lobby-talk-row");
+  await settle();
+  p.page.press("Escape");
+  await settle();
+  check("Escape closes it", !p.page.$(NEWS) && p.inert === 0 && p.flights === flights && p.hook.state === "menu");
+});
+
+await test("What's new over an unread ordinary release: a dot with the switch, the old popup without", async () => {
+  const feed = {
+    updates: [
+      { id: "2026-12-23-later-release", date: "2026-12-23", title: "A later release", body: ["One line."], link: null },
+      ...JSON.parse(UPDATES).updates,
+    ],
+    upcoming: JSON.parse(UPDATES).upcoming,
+  };
+  for (const [name, setup, popup] of [
+    ["all of the layer", { ui: true }, false],
+    ["the dot alone", { ui: false, dot: true }, false],
+    ["the layer off", { ui: false }, true],
+  ] as Array<[string, { ui: boolean; dot?: boolean }, boolean]>) {
+    const p = await Pilot.open({ v2: true, feed, ...setup });
+    await p.page.run(500);
+    check(`${name}: ${popup ? "popup" : "no popup"}`, !!p.page.$(NEWS) === popup, p.text());
+    if (popup) {
+      check("the old popup keeps the keyboard too", p.focused.classList.contains("field-update-modal"), p.at);
+      p.page.press("Escape");
+      await settle();
+      check("closed and read", !p.page.$(NEWS) && p.page.storage.getItem("orion.lastSeenUpdateId") === "2026-12-23-later-release");
+      continue;
+    }
+    check(`${name}: unread, with a dot`, p.page.$(".lobby-whats-new .whats-new-dot")?.hidden === false && p.page.storage.getItem("orion.lastSeenUpdateId") === "2026-12-06-patrol-readiness");
+    p.page.tap(/^What's new/, ".lobby-talk-row");
+    await settle();
+    check(`${name}: the later ordinary entry wins`, p.text(NEWS).includes("A later release"), p.text(NEWS));
+  }
+});
+
+await test("What's new with everything on: one article for the flight and the recap", async () => {
+  const p = await Pilot.open({ ui: true, flight: true, v2: true });
+  p.page.tap(/^What's new/, ".lobby-talk-row");
+  await settle();
+  const t = p.text(NEWS);
+  check("both halves", t.includes("Sidestep") && t.includes("share your best score of the day") && t.includes("Talk to the creator"), t);
 });
 
 await test("What's new with the UI off: the old feed, the old popup rule", async () => {
@@ -484,6 +923,9 @@ await test("What's new when the feed is down: a card, never a blank press", asyn
   p.page.tap(/^What's new/, ".lobby-talk-row");
   await settle();
   check("could not load", p.text("#field-update-catcher").includes("could not load"));
+  p.page.press("Escape");
+  await settle();
+  check("Escape closes it", !p.page.$(NEWS) && p.inert === 0);
   check("nothing marked read", p.page.storage.getItem("orion.lastSeenUpdateId") === "2026-12-06-patrol-readiness");
 });
 
@@ -492,6 +934,15 @@ await test("What's new when the feed is down: a card, never a blank press", asyn
   const css = readFileSync(join(ROOT, "src/style.css"), "utf8");
   check("reduced motion stops the card's pop", /prefers-reduced-motion: reduce\)\s*\{\s*\.patrol-complete-modal\s*\{\s*animation: none/.test(css));
   check("short landscape scrolls inside the card", /max-height: 520px\) and \(orientation: landscape\)/.test(css) && /\.patrol-complete-modal\s*\{\s*max-height: calc\(100dvh - 24px\);\s*overflow-y: auto/.test(css));
+  // source checks only: this page has no layout. What fits is measured in a browser, by whoever runs the size probe.
+  const short = css.match(/@media \(max-height: 520px\) and \(orientation: landscape\) \{\s*\.patrol-complete-catcher[\s\S]*?\n\}/)?.[0] ?? "";
+  check("short landscape puts the day beside its actions", /\.patrol-complete-modal\.has-report \{[^}]*display: grid;[^}]*grid-template-columns: minmax\(0, 1fr\) minmax\(0, 1fr\)/.test(short));
+  check("  with the title and the links across both columns", /\.heading,\s*\.patrol-complete-modal\.has-report \.patrol-report-links \{\s*grid-column: 1 \/ -1/.test(short));
+  check("  and only for the card with a day report", !/\.patrol-complete-modal \{/.test(short));
+  const contactCss = [...css.matchAll(/^\s*([^\n{}]*feedback-screen[^\n{}]*)\{/gm)].map((m) => m[1]!);
+  check("the contact layout never reaches the old debrief form", contactCss.length > 0 && contactCss.every((s) => s.includes(".feedback-screen.creator-contact")), contactCss.join(" | "));
+  check("contact fields fill the screen's own padding, to a readable width", /\.creator-contact > :is\([^)]*\) \{\s*width: 100%;\s*max-width: 480px;/.test(css));
+  check("the news card scrolls inside a short screen", /\.field-update-modal \{\s*max-height: calc\(100dvh - 24px\);\s*overflow-y: auto/.test(css));
   check("the talk row is not hidden on phones", !/\.lobby-talk-row\s*\{[^}]*display:\s*none/.test(css));
 }
 
