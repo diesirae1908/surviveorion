@@ -4,6 +4,30 @@ Newest first. Every substantive change gets a dated entry here (what changed,
 why, commit hash, follow-ups), committed together with the work. See
 `AGENTS.md` -> "Recording your work".
 
+## 2026-12-22 PT | Daily flight finish: words off the HUD, FOCUS label, repeatable formations (default off)
+
+Local only, on `sam/orion-flight-lab-dec21` over c125155, per Sam's brief `reports/orion-daily-2026-12-22/flight-finish-builder.md` and two follow-ups (small-phone lobby, midnight edge). Commits dbe214e, 2d0f711, 59216b8, 63c211f, da67232, a75d9f2. `overdrive.dailyFlight` and the `ui.lobby` day params stay off by default. No score, schema, account, audio, power, balance, budget, server or native change.
+
+**What changed**
+- Stage titles and the first-pass line (`src/patrolFlight.ts`). BREATHE sat on WHEELHOUSE at 740 x 360. The renderer now works out its HUD boxes before the overlay paints (`hudFrame` in `src/render.ts`, one measure per frame, no DOM read) and hands them over. The words keep their usual height and drop only when a HUD box is there. On wind days the warning line is kept free, so words do not jump.
+- FOCUS label, web flight only (`placeCueAround` in `src/flightLab/focusCue.ts`). It stays over or under the ship, and moves to a corner or side when both are blocked and that spot is clearly clearer. HUD boxes are out while another spot is left, a charger line outweighs a crowd, and it rests between moves. The Lab keeps the old placement.
+- Graze points. A flight left in FOCUS hushed the "+N" in How to play. `quietGraze` now takes the event's world.
+- Serpents and swarms (`src/enemies.ts`). Their scripted wander used a number from the sim sequence, so two pilots could meet the same serpent on two paths. On the flight it comes from a direction the formation already drew. No draw added, and homing after release is as before.
+- Day report (`src/ui.ts`). Leaving the card in the seconds after midnight, before its 15 s check, showed the closed day's lobby. It now opens the new patrol's. Another pilot's lobby is not repainted.
+- Lobby v3 (`src/styles/lobby.css`), only with the talk row: tighter on portrait screens up to 600 px high, two columns on phones on their side. Nothing hidden, no smaller tap target.
+- `npm test` now ends with test:day-report, test:day-report-page, test:flight-cues, test:patrol-flight-page and test:patrol-flight:ci (50 s flights, 2 processes, every check, 28 s here). `npm run test:patrol-flight` keeps the 90 s default. 300 s stays the release proof.
+
+**Tests.** New `scripts/test-flight-cues.ts` (37 checks: real renderer and flight on a recording canvas). Explicit 545, 549 and 550 drone cases for the serpent and the swarm. New page cases for the tutorial and the midnight edge. Each new behavior check failed on the old code; the lobby checks read the CSS source only.
+
+**Results at a75d9f2.** 300 s sweep over the 33 patrols 448/0. PM probes: on 0 differences, off 12 of 14, 28 of 28 controls, relief mismatches 0, in both modes; Lighthouse matched for web-on in both aspects. TypeScript, Vite (no write), Lab 262, sim-test and the client gates green.
+
+**Limitations and follow-ups**
+- Label tradeoff over a 90 s autopilot flight. 320 x 568: frames on a charger line 283 to 0, drones under it 4.08 to 1.26, but 24 moves instead of 14. 740 x 360: 59 to 6, 2.45 to 1.68, 14 moves instead of 3. A full crowd can still leave no clear spot.
+- Still depends on the pilot: formations aimed from the ship, charger aim, drones once they home, crowd-pressure evolutions, hold-one replacements, and the lighthouse side.
+- Reporting is unchanged: mixed boards (web flight and app standard course on one day) still need a decision before activation.
+- The CI flight run covers 50 s. Later faults (the full-field one showed after about 220 s) need the 300 s run before a release.
+- No real browser or device check. The lobby layout was sized from font widths and Sam's measured positions, and needs the size probe. Longer days still scroll.
+
 ## 2026-12-22 PT | Day report, contact form and What's new: nine repairs and layout (default off, ui.lobby)
 
 Local only, on `sam/orion-flight-lab-dec21` over 48dff9b, per Sam's brief `reports/orion-daily-2026-12-22/day-report-repair.md`. Commits c10b759, 232162a, de49bf8, 779b546, 485b964, 546c92d. `dayReport`, `creatorContact` and `updatesDot` stay off by default and website only. No route, schema, score, game or setting change. The only server file is `server/admin.html` (search text).
