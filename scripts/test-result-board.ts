@@ -262,6 +262,8 @@ function boot(over: Env = {}, v2 = false, gates = false): { env: Env; call: Call
     utcDateStr: (y: number, m: number, d: number) => new Date(Date.UTC(y, m, d)).toISOString().slice(0, 10),
     runIsTraining: false, runIsFirstFlight: false, runIsDaily: true, runIsUnranked: false, runRefunded: false,
     patrolFlight: { launch: () => false, focusCount: () => null }, isAppBinary: () => false, // the Daily Patrol flight: off here (scripts/test-patrol-flight.ts covers it)
+    // ui.lobby day report off here: nothing is measured (scripts/test-day-report*.ts cover it on)
+    dayFeatures: () => ({ dayReport: false, creatorContact: false, updatesDot: false }), reportFlight: null, dropDayMeasures: noop,
     runGameMode: "classic", runMode: "desktop", activeRunToken: null, runPatrolDate: TODAY,
     PATROL_CLOSED_CODES: new Set(), dailyLateFinishOn: () => true, activeFlight: {}, pageDay: null, launchCheck: null, pageFlights: [], safeRetryOn: () => false,
     bestScore: 500, prevBestScore: 0, prevBestTime: 0, lastRunWasBest: false, lastRunWasBestTime: false,
@@ -4845,7 +4847,7 @@ await test("Enter and Space activate focused controls and never fly from PILOT L
   const scope = {
     window: { addEventListener: (_: string, fn: typeof key) => { key = fn; } },
     isTypingTarget, armLazyWebAudio: noop, state: "gameover", gameOverUiShown: true,
-    ui: { hasPatrolComplete: () => false }, community, doLaunch: () => flights++,
+    ui: { hasPatrolComplete: () => false, modalOpen: () => false }, community, doLaunch: () => flights++,
     flyAgain: () => flights++, // the merged key handler flies again through flyAgain (doLaunch(true) and the preview choice)
     // the merged result's own key rule is covered by test-guest-save; here only who may take the key
     resultTakesKey: () => true,

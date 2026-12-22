@@ -1084,7 +1084,7 @@ function feed(t: Page, newcomer = false): { land: () => Promise<void>; read: () 
     land: async () => {
       arrive({ ok: true, json: async () => ({ updates: [{ id: "news", date: "2026-12-18", title: "News", body: ["News"] }] }) });
       await flush();
-      assert.equal(t.ui.latestLobbyUpdate?.id, "news");
+      assert.equal(t.ui.lobbyFeed?.latest?.id, "news"); // the feed the lobby read (latestLobbyUpdate before the gated entries)
     },
   };
 }

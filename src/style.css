@@ -2403,6 +2403,191 @@ button.link-btn:active {
   background: rgba(42, 42, 58, 0.95);
 }
 
+/* ui.lobby dayReport: the day's best on PATROL COMPLETE. Fits short landscape phones by scrolling inside. */
+.patrol-complete-modal {
+  max-height: calc(100dvh - 24px);
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  box-sizing: border-box;
+}
+
+.patrol-complete-modal.has-report {
+  gap: 12px;
+  padding: 26px 22px 18px;
+}
+
+.patrol-report {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 4px;
+}
+
+.patrol-report-kicker {
+  color: var(--orion-bronze);
+  font-size: 11px;
+  font-weight: 700;
+  letter-spacing: var(--orion-tracking-label);
+}
+
+.patrol-report-run {
+  color: var(--orion-flare);
+}
+
+.patrol-report-score {
+  color: var(--orion-gold);
+  font-size: clamp(38px, 11vw, 56px);
+  font-weight: 800;
+  line-height: 1.05;
+  font-variant-numeric: tabular-nums;
+  text-shadow: 0 0 18px rgba(255, 215, 0, 0.35);
+}
+
+.patrol-report-lines {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  margin: 6px 0 0;
+  padding: 0;
+  list-style: none;
+  color: var(--orion-flare);
+  font-size: 14px;
+  letter-spacing: var(--orion-tracking-body);
+}
+
+.patrol-report-lines .tone-up {
+  color: var(--orion-gold);
+  font-weight: 700;
+}
+
+.patrol-report-lines .tone-quiet,
+.patrol-report-lines .tone-even {
+  color: var(--orion-flare);
+  opacity: 0.85;
+}
+
+.patrol-report-empty,
+.patrol-report-closed {
+  margin: 0;
+  color: var(--orion-flare);
+  font-size: 15px;
+  line-height: 1.5;
+}
+
+.patrol-report-closed[hidden] {
+  display: none;
+}
+
+.patrol-report-actions {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  width: 100%;
+}
+
+.patrol-report-actions button,
+.patrol-complete-modal button.patrol-report-dismiss {
+  width: 100%;
+  min-width: 0;
+}
+
+.patrol-report-next {
+  color: var(--orion-bronze);
+  font-size: 12px;
+  letter-spacing: var(--orion-tracking-body);
+}
+
+@media (max-height: 520px) and (orientation: landscape) {
+  .patrol-complete-catcher {
+    align-items: flex-start;
+    padding: 12px 0;
+  }
+
+  .patrol-complete-modal.has-report {
+    gap: 8px;
+    padding: 16px 18px 14px;
+  }
+
+  .patrol-report-score {
+    font-size: 36px;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .patrol-complete-modal {
+    animation: none;
+  }
+}
+
+/* ui.lobby creatorContact / updatesDot: one plain line under the launch, phone and desktop */
+.lobby-talk-row {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: center;
+  gap: 0 18px;
+  margin-top: 8px;
+}
+
+.daily-lobby button.lobby-talk-link {
+  position: relative;
+  min-width: 0;
+  min-height: 44px;
+  padding: 0 6px;
+  color: var(--orion-bronze);
+  font: inherit;
+  font-size: 13px;
+  font-weight: 700;
+  letter-spacing: 0.08em;
+  text-indent: 0;
+  text-transform: uppercase;
+  background: none;
+  border: 0;
+  box-shadow: none;
+  cursor: pointer;
+}
+
+.daily-lobby button.lobby-talk-link:hover,
+.daily-lobby button.lobby-talk-link:focus-visible {
+  color: var(--orion-gold);
+}
+
+.whats-new-dot {
+  display: inline-block;
+  width: 7px;
+  height: 7px;
+  margin-left: 6px;
+  vertical-align: middle;
+  background: var(--orion-alarm);
+  border-radius: 50%;
+}
+
+.whats-new-dot[hidden] {
+  display: none;
+}
+
+button.link-btn.creator-contact-link {
+  color: var(--orion-bronze);
+}
+
+.feedback-screen .field-label {
+  align-self: center;
+  width: min(420px, 88vw);
+  color: var(--orion-bronze);
+  font-size: 12px;
+  font-weight: 700;
+  letter-spacing: var(--orion-tracking-label);
+  text-transform: uppercase;
+}
+
+.creator-contact-privacy {
+  font-size: 12px;
+}
+
+.creator-contact-privacy button.link-btn {
+  min-height: 0;
+  padding: 0 2px;
+}
+
 .tutorial-modal .tap-continue {
   margin-top: 16px;
   color: var(--orion-gold);

@@ -91,7 +91,9 @@ assert.equal(loadLastSeenUpdateId(), "2026-12-06-patrol-readiness");
 assert.equal(hasUnreadUpdate(latestUpdate(updates)?.id ?? null, loadLastSeenUpdateId()), false);
 
 const ui = fs.readFileSync(path.join(ROOT, "src/ui.ts"), "utf8");
-assert.match(ui, /shouldAutoShowUpdate/);
+// The lobby reads the feed through feedAutoShow (upcoming entries never pop up), which keeps the old rule.
+assert.match(ui, /feedAutoShow/);
+assert.match(fs.readFileSync(path.join(ROOT, "src/updates.ts"), "utf8"), /export function feedAutoShow[\s\S]{0,240}shouldAutoShowUpdate\(/);
 assert.match(ui, /CLICK TO ENTER/);
 assert.match(ui, /Patrol Calendar/);
 assert.match(ui, /CALENDAR ›/);

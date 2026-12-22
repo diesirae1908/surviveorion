@@ -28,6 +28,9 @@ import {
   appFlags,
   clientFlagsSnapshot,
   dailyFairnessParamsFor,
+  dailyFlightRules,
+  dayUiFeatures,
+  resolveFlag,
   dailyLateFinishOn,
   flagsLoaded,
   flagsNeedWait,
@@ -98,6 +101,16 @@ import {
 } from "./mutators";
 import { Particles } from "./particles";
 import { PatrolFlight } from "./patrolFlight";
+import {
+  buildDayReport,
+  dropDayMeasures,
+  loadDayMeasures,
+  previousPatrolBest,
+  previousPatrolDate,
+  recordRunMeasure,
+  sameMeasureOwner,
+} from "./dayReport";
+import type { UpdateFeature } from "./updates";
 import { Popups } from "./popups";
 import { Renderer, type TransitionFx } from "./render";
 import { equippedTrail, type TrailCosmetic } from "./cosmetics";
@@ -136,6 +149,8 @@ import {
   saveKeyBindings,
   saveSettings,
   consumePatrolCompletePopup,
+  hasShownPatrolComplete,
+  markPatrolCompleteShown,
   earlyAttempt,
   loadDailyDay,
   firstFlightHint,
@@ -223,7 +238,7 @@ import { calmForReview, reviewDecision, type ReviewReason } from "./reviewPrompt
 import { TiltControl } from "./tilt";
 import { Tutorial } from "./tutorial";
 import type { FxContext, World } from "./types";
-import { deriveGameOverRank, rankSlotHolds, Ui, type CalendarCell, type MenuCommunity, type PatrolCalendarMonth } from "./ui";
+import { deriveGameOverRank, rankSlotHolds, Ui, type CalendarCell, type MenuCommunity, type PatrolCalendarMonth, type PatrolReportView } from "./ui";
 import type { DailyLobbyInfo, RestartOffer } from "./ui";
 import { buildPilotDossier, pilotDossierModel, type PilotDossierCallbacks, type PilotDossierData } from "./lobby/pilotView";
 import { DAILY_HISTORY_MAX_SPAN_DAYS, patrolCalendarBoundsFor } from "./dailyHistory";
@@ -1417,6 +1432,10 @@ interface FinishedRun {
 const MIN_FILED_SECONDS = 3;
 /** The run whose result screen is up; null once the pilot leaves it. */
 let finishedRun: FinishedRun | null = null;
+/** ui.lobby dayReport: the last ranked result of this page, the flight it came from and the sign-in it ended under. */
+let reportFlight: { finished: FinishedRun; flight: typeof activeFlight; signIn: SignIn | null } | null = null;
+/** ui.lobby dayReport: the signed-in account's server history as the lobby last read it, and the sign-in it was read under. */
+let reportHistory: { signIn: SignIn | null; entries: Array<{ date: string; best: number }> } | null = null;
 /**
  * A guest name being signed up from a result. Base drops it: its late reply then signs nobody in. Fly again keeps it:
  * the next result shows the name held until the reply (`out`), and asks before it files for that pilot.
@@ -1716,6 +1735,9 @@ const ui = new Ui(settings, {
       saveControlPrefs(controls);
     }
   },
+  feedbackSender: () => (api.signedIn ? (api.user?.callsign ?? null) : null),
+  dayFeatures: () => dayFeatures(),
+  updateFeatureOn: (f) => updateFeatureOn(f),
   onFeedback: async (message, email) => {
     await api.sendFeedback(message, email);
   },
@@ -2151,6 +2173,7 @@ function fillLobbyWeek(extra = false): void {
         if (viewer !== api.signIn) return;
         all.push(...r.entries);
         ui.setLobbyWeekServer(all);
+        reportHistory = { signIn: viewer, entries: all }; // read under this sign-in, for "vs previous patrol"
         // Only fetch an earlier chunk if the pilot's streak actually reaches the boundary.
         const hitsBoundary = r.entries.some((e) => e.date === clampedFrom);
         if (hitsBoundary && clampedFrom > DAILY_EPOCH_DATE && depth < 6) {
@@ -3606,6 +3629,12 @@ function showGameOverUi(): void {
   };
   finishedRun = finished;
   if (countsToday) latestDailyResult = finished;
+  // ui.lobby dayReport: this flight's own numbers for its day's PATROL COMPLETE, on its own patrol and
+  // owner only, kept on this device and never sent. Drawn again, it replaces itself.
+  if (countsToday && ownDay && dayFeatures().dayReport) {
+    recordRunMeasure(day, { attempt: runAttempt, score: finished.score, seconds: finished.time, focus: finished.focus });
+  }
+  if (countsToday) reportFlight = { finished, flight, signIn: api.signIn };
   // ui.result (presentation only, resolved for this run): result v2, the slide
   // after the death moment. Nothing below is submitted anywhere.
   const resultFlags = clientFlagsSnapshot(PREVIEW_FLAGS).result;
@@ -3697,6 +3726,9 @@ function showGameOverUi(): void {
 function maybeShowPatrolComplete(fromGameOver: boolean): void {
   if (!DAILY_ONLY || PREVIEW_ACTIVE || IS_NATIVE_PLAY) return;
   if (fromGameOver && (!runIsDaily || runRefunded || runIsTraining || runIsUnranked)) return;
+  const reporting = dayFeatures().dayReport;
+  // a filed last flight of a patrol that closed while its result was up: that patrol's card, once
+  if (reporting && maybeShowClosedPatrol()) return;
   if (!consumePatrolCompletePopup(rankedAttemptsLeft() ?? 1, undefined, unlimitedDailyRuns())) return;
   audio.playOneShot(PATROL_COMPLETE_TRACK, PATROL_COMPLETE_VOLUME);
   ui.showPatrolComplete({
@@ -3705,7 +3737,129 @@ function maybeShowPatrolComplete(fromGameOver: boolean): void {
     unrankedOpen: unrankedDailyUnlocked(),
     showGoldOffer: goldOfferAvailable(),
     onDismiss: () => maybeAskForReview(),
+    ...(reporting ? { report: todayReportView() } : {}),
   });
+}
+
+// --- ui.lobby day report, Talk to the creator, What's new (website only, independent of gameplay) ---
+
+/** The layer's three switches on this page now. Never in the app builds. */
+function dayFeatures(): ReturnType<typeof dayUiFeatures> {
+  return dayUiFeatures(clientFlagsSnapshot(PREVIEW_FLAGS).lobby, IS_NATIVE_PLAY || isAppBinary());
+}
+
+/** Whether what an upcoming What's new entry describes works on this page today. */
+function updateFeatureOn(f: UpdateFeature): boolean {
+  if (f === "dayReport" || f === "creatorContact") return dayFeatures()[f];
+  // the flight: today's live Daily on this website would fly it (a preview proves nothing for players)
+  if (!DAILY_ONLY || IS_NATIVE_PLAY || isAppBinary() || PREVIEW_ACTIVE) return false;
+  const rules = resolveRunRules(patrolDateStr());
+  return !rules.preview && dailyFlightRules(rules);
+}
+
+/** A confirmed account is signed in on this page, and `owner` is its day. */
+function verifiedOwner(owner: DailyOwner): boolean {
+  const me = pilotOwner();
+  return api.signedIn && api.joinedAt !== null && me.ownerSince !== undefined && sameMeasureOwner(owner, me);
+}
+
+/** The rules that make two patrols' scores comparable: the overdrive row and the fairness row. Unknown before the config loads. */
+function rulesKey(date: string): string | null {
+  if (!flagsLoaded()) return null;
+  const od = resolveFlag("overdrive", date);
+  const fair = resolveFlag("daily.fairness", date);
+  return JSON.stringify([
+    od?.enabled ? `${od.versionId}#${od.hash}` : "base",
+    fair?.enabled ? `${fair.versionId}#${fair.hash}` : "off",
+  ]);
+}
+
+function rulesComparable(a: string, b: string): boolean {
+  const ka = rulesKey(a);
+  return ka !== null && ka === rulesKey(b);
+}
+
+/** Today's card: the pilot's own day, checked again (same patrol, same sign-in, same owner) before any action. */
+function todayReportView(): PatrolReportView {
+  const date = patrolDateStr();
+  const signIn = api.signIn;
+  const owner = pilotOwner();
+  const found = pilotDay();
+  const day = found && found.date === date ? found : null;
+  const verified = !!day && verifiedOwner(day);
+  const report = buildDayReport({
+    date,
+    today: date,
+    day,
+    measures: loadDayMeasures(),
+    previousBest: previousPatrolBest({
+      date,
+      verified,
+      comparable: rulesComparable(previousPatrolDate(date), date),
+      history: reportHistory,
+      signIn,
+    }),
+    signedIn: verified,
+  });
+  const current = (): boolean => {
+    const now = pilotOwner();
+    return patrolDateStr() === date && api.signIn === signIn && now.owner === owner.owner && now.ownerSince === owner.ownerSince;
+  };
+  return {
+    report,
+    current,
+    // the lobby's own share of the day's best (shareCurrent outside a result)
+    share: report.best ? () => (current() && state === "menu" ? shareCurrent("square") : Promise.resolve("failed" as const)) : null,
+    flyUnranked: unrankedDailyUnlocked()
+      ? () => {
+          // the existing practice gate, asked again at the press
+          if (current() && unrankedDailyUnlocked()) beginLaunch(true, "classic", false, true);
+        }
+      : null,
+  };
+}
+
+/**
+ * The last ranked flight of a patrol filed after that patrol closed (a late finish the server took): on
+ * the way back, that patrol's card, once, with nothing to share or fly. Today's marker, launches and
+ * practice are untouched. A refused, capped or unconfirmed flight, or another pilot now, shows nothing.
+ */
+function maybeShowClosedPatrol(): boolean {
+  const last = reportFlight;
+  if (!last) return false;
+  const { finished, flight } = last;
+  const today = patrolDateStr();
+  if (finished.day === today) return false;
+  reportFlight = null; // considered once
+  if (!finished.countsToday || flight.confirmed !== finished || flight.capped || flight.refunded) return false;
+  if (last.signIn !== api.signIn || !pilotStillOn(finished)) return false;
+  const day = loadDailyDay(finished.day);
+  if (!verifiedOwner(day) || !sameMeasureOwner(day, finished.dayOwner)) return false;
+  const gold = isGoldPatrol() && todayFairness(finished.day)?.enforceForGold !== true;
+  if (gold || day.used < rankedDailyCap(finished.day) || hasShownPatrolComplete(finished.day)) return false;
+  markPatrolCompleteShown(finished.day);
+  audio.playOneShot(PATROL_COMPLETE_TRACK, PATROL_COMPLETE_VOLUME);
+  ui.showPatrolComplete({
+    isGold: isGoldPatrol(),
+    fairness: todayFairness(finished.day)?.enforceForGold === true,
+    unrankedOpen: false,
+    showGoldOffer: goldOfferAvailable(),
+    onDismiss: () => maybeAskForReview(),
+    report: {
+      report: buildDayReport({
+        date: finished.day,
+        today,
+        day,
+        measures: loadDayMeasures(),
+        previousBest: null, // a closed day's card makes no comparison
+        signedIn: true,
+      }),
+      current: () => false,
+      share: null,
+      flyUnranked: null,
+    },
+  });
+  return true;
 }
 
 function currentPilot(): RunPilot | null {
@@ -4014,6 +4168,7 @@ function pilotStillOn(run: Pick<FinishedRun, "pilot">): boolean {
  */
 function dropCappedRun(run: FinishedRun, flight: typeof activeFlight): void {
   flight.capped = true;
+  dropDayMeasures(run.day); // its measurements are no proof of anything now: the report shows none for that day
   if (!run.countsToday || !flight.dayBest) return;
   catchUpDays(flight);
   const since = pageFlights.slice(pageFlights.indexOf(flight) + 1).filter((f) => !f.capped);
@@ -5238,6 +5393,10 @@ if (import.meta.env.DEV) Object.defineProperty(window, "__orion", {
     get audio() {
       return audio;
     },
+    /** The Daily flight controller (its FOCUS count feeds the result). */
+    get patrolFlight() {
+      return patrolFlight;
+    },
     /** Advance the simulation manually (rAF is throttled in headless tests). */
     step(seconds: number, override?: { turn?: number; thrust?: number }) {
       if (state !== "playing") return;
@@ -5474,7 +5633,7 @@ window.addEventListener("keydown", (e) => {
   } else if (state === "intro" && fx && fx.t * INTRO_SECONDS > INTRO_SKIP_AFTER) {
     endIntro();
   } else if (state === "gameover" && gameOverUiShown && (e.code === "Space" || e.code === "Enter")) {
-    if (community.isOpen || ui.hasPatrolComplete()) return;
+    if (community.isOpen || ui.hasPatrolComplete() || ui.modalOpen()) return;
     if (!resultTakesKey(e)) return;
     flyAgain(); // instant retry without reaching for the mouse
   } else {

@@ -68,16 +68,18 @@ import {
   setNativeNotifStreak,
 } from "./native";
 import {
-  fetchUpdates,
-  hasUnreadUpdate,
-  latestUpdate,
+  feedAutoShow,
+  feedUnread,
+  fetchUpdateFeed,
   loadLastSeenUpdateId,
   saveLastSeenUpdateId,
-  shouldAutoShowUpdate,
   type GameUpdate,
+  type UpdateFeature,
+  type UpdateFeed,
 } from "./updates";
 import { APP_STORE_URL } from "./webGate";
-import { dailyFairnessParamsFor, type LobbyParams } from "./flags";
+import { dailyFairnessParamsFor, type DayUiFeatures, type LobbyParams } from "./flags";
+import { formatScore, nextPatrolLine, REPORT_CLOSED, REPORT_KICKER, REPORT_NO_RUN, reportDetailLines, type DayReport } from "./dayReport";
 import {
   aheadLabel,
   boardV3Model,
@@ -106,6 +108,23 @@ function appStoreCtaLive(): boolean {
 
 /** What Restart on Pause takes: one ranked attempt, nothing, or null when it can't replace the paused flight. */
 export type RestartOffer = "attempt" | "free" | null;
+
+/** ui.lobby creatorContact copy (Lucas's words, December 22, 2026 PT brief). */
+export const CREATOR_CONTACT_LABEL = "Talk to the creator";
+export const CREATOR_CONTACT_INTRO =
+  "Hey, I’m Lucas. I’m building Orion. What felt great, what felt off, or what would you like to ask?";
+export const CREATOR_CONTACT_SENT = "Thanks, pilot. Your message is in the inbox.";
+
+/** What PATROL COMPLETE shows and offers with the day report (ui.lobby dayReport). */
+export interface PatrolReportView {
+  report: DayReport;
+  /** Same patrol and same pilot as when the card opened. Every action asks first. */
+  current: () => boolean;
+  /** Share the day's best through the lobby's own share; null when it may not. */
+  share: (() => Promise<ShareOutcome>) | null;
+  /** Fly unranked through the existing gate; null when it is not open. */
+  flyUnranked: (() => void) | null;
+}
 
 export interface UiCallbacks {
   onPlay: (gameMode: GameMode) => void;
@@ -150,6 +169,12 @@ export interface UiCallbacks {
   onResetKeyBindings: () => KeyBindings;
   /** Submit player feedback (email optional); rejects with a message on failure. */
   onFeedback: (message: string, email: string) => Promise<void>;
+  /** The callsign a message would be sent with (signed in), for the form's disclosure. */
+  feedbackSender?: () => string | null;
+  /** ui.lobby dayReport / creatorContact / updatesDot on this page (all off when absent). */
+  dayFeatures?: () => DayUiFeatures;
+  /** Whether a feature an upcoming What's new entry names is on for this page. */
+  updateFeatureOn?: (feature: UpdateFeature) => boolean;
   /** Save the just-finished run's local clip (see recorder.ts); false = nothing to save. */
   onSaveClip: () => Promise<boolean>;
   /** Lucas-only: POST the clip pair to surviveorion's inbox. */
@@ -730,7 +755,7 @@ export class Ui {
    * cause this Escape listener to fire a stale action on top of it. */
   private submenuBackScreen: HTMLElement | null = null;
   /** Latest updates.json entry for the lobby bell / FIELD UPDATE popup. */
-  private latestLobbyUpdate: GameUpdate | null = null;
+  private lobbyFeed: UpdateFeed | null = null;
   private lobbyUpdatesGen = 0;
 
   constructor(
@@ -834,7 +859,24 @@ export class Ui {
   }
 
   hidePatrolComplete(): void {
+    const open = this.patrolCompleteOpen;
+    this.patrolCompleteOpen = null;
+    if (open) {
+      if (open.timer) window.clearInterval(open.timer);
+      window.removeEventListener("keydown", open.onKey, true);
+    }
     document.getElementById("patrol-complete-catcher")?.remove();
+    // focus goes back where it was, if that is still on screen (never to a launch it was not on)
+    const back = open?.returnTo;
+    if (back && back.isConnected && typeof back.focus === "function") back.focus();
+  }
+
+  /** The PATROL COMPLETE card on screen: its timer, key handler and where focus goes back to. */
+  private patrolCompleteOpen: { timer: number; onKey: (e: KeyboardEvent) => void; returnTo: HTMLElement | null } | null = null;
+
+  /** A form or card that sits over the result or lobby and takes the keyboard (Space and Enter must not fly). */
+  modalOpen(): boolean {
+    return this.hasPatrolComplete() || !!document.getElementById("field-update-catcher") || !!this.root.querySelector(".feedback-overlay");
   }
 
   private isGoldFairness(override?: boolean): boolean {
@@ -852,27 +894,74 @@ export class Ui {
     unrankedOpen?: boolean;
     showGoldOffer?: boolean;
     onDismiss?: () => void;
+    /** ui.lobby dayReport: the day's best and what was measured, with its own actions. */
+    report?: PatrolReportView;
   }): void {
+    const returnTo = document.activeElement instanceof HTMLElement ? document.activeElement : null;
     this.hidePatrolComplete();
     const fairness = this.isGoldFairness(opts?.fairness);
+    const view = opts?.report;
     const catcher = this.el("div", "patrol-complete-catcher", "");
     catcher.id = "patrol-complete-catcher";
-    const card = this.el("div", "patrol-complete-modal chamfer", "");
-    card.appendChild(this.el("div", "heading gold", PATROL_COMPLETE_TITLE));
+    const card = this.el("div", `patrol-complete-modal chamfer${view ? " has-report" : ""}`, "");
+    card.setAttribute("role", "dialog");
+    card.setAttribute("aria-modal", "true");
+    const heading = this.el("div", "heading gold", PATROL_COMPLETE_TITLE);
+    heading.id = "patrol-complete-title";
+    card.setAttribute("aria-labelledby", heading.id);
+    card.appendChild(heading);
+    const closedNote = this.el("p", "patrol-report-closed", REPORT_CLOSED);
+    closedNote.hidden = true;
+    if (view) card.appendChild(this.patrolReportBlock(view.report, closedNote));
     const line1 = fairness && opts?.unrankedOpen ? PATROL_COMPLETE_BODY_1_FAIR : PATROL_COMPLETE_BODY_1;
     const line2 = fairness ? PATROL_COMPLETE_BODY_GOLD_FAIR : PATROL_COMPLETE_BODY_GOLD;
-    card.appendChild(
-      this.el(
-        "div",
-        "patrol-complete-body",
-        `<p>${line1}</p>` + (opts?.isGold ? "" : `<p>${line2}</p>`),
-      ),
+    const body = this.el(
+      "div",
+      "patrol-complete-body",
+      // a closed patrol's card does not offer today's practice
+      (view?.report.closed ? "" : `<p class="patrol-complete-today">${line1}</p>`) + (opts?.isGold ? "" : `<p>${line2}</p>`),
     );
-    const primary = this.button("See You Tomorrow", true, () => {
+    if (body.innerHTML) card.appendChild(body);
+    // Share best and Fly unranked belong to the patrol and pilot of this card: checked again on every press
+    const actions = this.el("div", "patrol-report-actions", "");
+    const closeDay = (): void => {
+      actions.remove();
+      body.querySelector(".patrol-complete-today")?.remove();
+      closedNote.hidden = false;
+      nextLine.remove();
+    };
+    if (view && !view.report.closed) {
+      if (view.share && view.report.best) {
+        const share = this.button("Share best", true, () => {
+          if (!view.current()) return closeDay();
+          share.disabled = true;
+          void view.share!().then((outcome) => {
+            share.disabled = false;
+            share.textContent = outcome === "copied" ? "Copied!" : outcome === "shared" ? "Shared!" : "Couldn't share";
+            window.setTimeout(() => (share.textContent = "Share best"), 1600);
+          });
+        });
+        share.classList.add("chamfer", "patrol-report-share");
+        actions.appendChild(share);
+      }
+      if (view.flyUnranked) {
+        const fly = this.button("Fly unranked", false, () => {
+          if (!view.current()) return closeDay();
+          this.hidePatrolComplete();
+          view.flyUnranked!();
+        });
+        fly.classList.add("chamfer", "small-btn", "patrol-report-fly");
+        actions.appendChild(fly);
+      }
+      if (actions.children.length > 0) card.appendChild(actions);
+    }
+    card.appendChild(closedNote);
+    const primary = this.button("See You Tomorrow", !view || actions.children.length === 0, () => {
       this.hidePatrolComplete();
       opts?.onDismiss?.();
     });
     primary.classList.add("chamfer");
+    if (view && actions.children.length > 0) primary.classList.add("small-btn", "patrol-report-dismiss");
     card.appendChild(primary);
     if (!opts?.isGold && opts?.showGoldOffer !== false && this.cb.onUnlockGoldPatrol) {
       const unlock = this.button("Unlock Gold Patrol", false, () => this.cb.onUnlockGoldPatrol?.("patrol_complete"));
@@ -888,8 +977,73 @@ export class Ui {
       store.textContent = "Get ORION on iPhone";
       card.appendChild(store);
     }
+    const nextLine = this.el("div", "patrol-report-next", view && !view.report.closed ? nextPatrolLine() : "");
+    if (view && !view.report.closed) card.appendChild(nextLine);
     catcher.appendChild(card);
     this.root.appendChild(catcher);
+    // The next patrol clock, on the Pacific day (DST included). Once the day turns, or the pilot on this
+    // page changes, the card only says so: nothing on it can share or fly any more.
+    const timer =
+      view && !view.report.closed
+        ? window.setInterval(() => {
+            if (!catcher.isConnected) return this.hidePatrolComplete();
+            if (!nextLine.isConnected) return;
+            if (!view.current()) return closeDay();
+            nextLine.textContent = nextPatrolLine();
+          }, 15_000)
+        : 0;
+    const onKey = (e: KeyboardEvent): void => {
+      if (!catcher.isConnected) return;
+      if (e.code === "Escape" || e.key === "Escape") {
+        e.preventDefault();
+        e.stopImmediatePropagation();
+        this.hidePatrolComplete();
+        opts?.onDismiss?.();
+        return;
+      }
+      if (e.code === "Tab" || e.key === "Tab") {
+        // keep the keyboard inside the card
+        const stops = Array.from(card.querySelectorAll<HTMLElement>("button, a")).filter((b) => !(b as HTMLButtonElement).disabled);
+        if (stops.length === 0) return;
+        const at = stops.indexOf(document.activeElement as HTMLElement);
+        const next = e.shiftKey ? (at <= 0 ? stops.length - 1 : at - 1) : at === stops.length - 1 ? 0 : at + 1;
+        e.preventDefault();
+        stops[next].focus();
+      }
+    };
+    window.addEventListener("keydown", onKey, true);
+    this.patrolCompleteOpen = { timer, onKey, returnTo };
+    const first = card.querySelector<HTMLElement>("button.primary") ?? primary;
+    first.focus();
+  }
+
+  /** The best of the day, centered, with what is proven about it. Nothing about a run that is not known. */
+  private patrolReportBlock(r: DayReport, closedNote: HTMLElement): HTMLElement {
+    const block = this.el("div", "patrol-report", "");
+    if (!r.best) {
+      block.appendChild(this.el("p", "patrol-report-empty", REPORT_NO_RUN));
+      if (r.closed) closedNote.hidden = false;
+      return block;
+    }
+    const kicker = this.el("div", "patrol-report-kicker", REPORT_KICKER);
+    if (r.best.run !== null) kicker.appendChild(this.el("span", "patrol-report-run", ` · Run ${r.best.run}`));
+    block.appendChild(kicker);
+    const score = this.el("div", "patrol-report-score", formatScore(r.best.score));
+    score.setAttribute("aria-label", `Best of the day ${formatScore(r.best.score)}${r.best.run !== null ? `, run ${r.best.run}` : ""}`);
+    block.appendChild(score);
+    const lines = reportDetailLines(r);
+    if (lines.length > 0) {
+      const list = this.el("ul", "patrol-report-lines", "");
+      for (const line of lines) {
+        const li = document.createElement("li");
+        li.className = `tone-${line.tone}`;
+        li.textContent = line.text;
+        list.appendChild(li);
+      }
+      block.appendChild(list);
+    }
+    if (r.closed) closedNote.hidden = false;
+    return block;
   }
 
   /**
@@ -1375,8 +1529,19 @@ export class Ui {
     return btn;
   }
 
+  /** An entry of the feed this page may list that the pilot has not opened. */
+  private updateUnread(): boolean {
+    return !!this.lobbyFeed && feedUnread(this.lobbyFeed, loadLastSeenUpdateId());
+  }
+
+  /** ui.lobby dayReport / creatorContact / updatesDot on this page right now. */
+  private dayUi(): DayUiFeatures {
+    return this.cb.dayFeatures?.() ?? { dayReport: false, creatorContact: false, updatesDot: false };
+  }
+
   private paintUpdatePill(): void {
-    const unread = hasUnreadUpdate(this.latestLobbyUpdate?.id ?? null, loadLastSeenUpdateId());
+    const unread = this.updateUnread();
+    for (const dot of this.root.querySelectorAll(".whats-new-dot")) (dot as HTMLElement).hidden = !unread;
     // With the lobby v3 tab bar the dot lives on the PILOT tab; otherwise today's targets.
     const tabPills = this.root.querySelectorAll(".tab-pilot .update-pill");
     const pills = tabPills.length > 0 ? tabPills : this.root.querySelectorAll(".update-pill");
@@ -1443,17 +1608,17 @@ export class Ui {
 
   private bootLobbyUpdates(): void {
     const gen = ++this.lobbyUpdatesGen;
-    void fetchUpdates()
-      .then((list) => {
+    void fetchUpdateFeed((f) => this.cb.updateFeatureOn?.(f) === true)
+      .then((feed) => {
         if (gen !== this.lobbyUpdatesGen) return;
         if (!this.root.querySelector(".daily-lobby")) return;
-        this.latestLobbyUpdate = latestUpdate(list);
+        this.lobbyFeed = feed;
         this.paintUpdatePill();
-        const latest = this.latestLobbyUpdate;
+        const latest = feed.latest;
         if (!latest) return;
         const lastSeen = loadLastSeenUpdateId();
         const runCount = loadRunCount();
-        if (!shouldAutoShowUpdate(latest.id, lastSeen, runCount)) {
+        if (!feedAutoShow(feed, lastSeen, runCount)) {
           if (lastSeen === null && runCount === 0) {
             saveLastSeenUpdateId(latest.id);
             this.paintUpdatePill();
@@ -1467,6 +1632,8 @@ export class Ui {
           return;
         }
         if (this.cb.launchPending()) return; // still unread: the bell has it, and the next lobby shows it
+        // never over PATROL COMPLETE or another card: it stays unread for the next lobby
+        if (this.hasPatrolComplete() || document.getElementById("field-update-catcher")) return;
         this.showFieldUpdate(latest, { persistOnDismiss: true, clearPillNow: true });
       })
       .catch(() => {});
@@ -1476,16 +1643,46 @@ export class Ui {
     const show = (update: GameUpdate): void => {
       this.showFieldUpdate(update, { persistOnDismiss: true, clearPillNow: true });
     };
-    if (this.latestLobbyUpdate) {
-      show(this.latestLobbyUpdate);
+    if (this.lobbyFeed?.latest) {
+      show(this.lobbyFeed.latest);
       return;
     }
-    void fetchUpdates()
-      .then((list) => {
-        this.latestLobbyUpdate = latestUpdate(list);
-        if (this.latestLobbyUpdate) show(this.latestLobbyUpdate);
+    const gen = this.lobbyUpdatesGen;
+    const from = this.frontScreen();
+    const failed = (): void => {
+      // a late answer never opens over a screen the pilot has moved to
+      if (gen !== this.lobbyUpdatesGen || this.frontScreen() !== from) return;
+      // with the label on screen, never a blank press: say it could not load (nothing is marked read)
+      if (this.dayUi().updatesDot) this.showFieldUpdateUnavailable();
+    };
+    void fetchUpdateFeed((f) => this.cb.updateFeatureOn?.(f) === true)
+      .then((feed) => {
+        this.lobbyFeed = feed;
+        this.paintUpdatePill();
+        if (gen !== this.lobbyUpdatesGen || this.frontScreen() !== from) return;
+        if (feed.latest) show(feed.latest);
+        else failed();
       })
-      .catch(() => {});
+      .catch(failed);
+  }
+
+  /** The feed could not be read: a plain card instead of nothing. */
+  private showFieldUpdateUnavailable(): void {
+    this.hideFieldUpdate();
+    const catcher = this.el("div", "field-update-catcher", "");
+    catcher.id = "field-update-catcher";
+    const card = this.el("div", "field-update-modal chamfer", "");
+    card.setAttribute("role", "dialog");
+    card.setAttribute("aria-modal", "true");
+    card.setAttribute("aria-label", "What's new");
+    card.appendChild(this.el("div", "heading gold", "WHAT'S NEW"));
+    card.appendChild(this.el("div", "field-update-title", "Field updates could not load right now. Try again in a moment."));
+    const gotIt = this.button("GOT IT", true, () => this.hideFieldUpdate());
+    gotIt.classList.add("chamfer");
+    card.appendChild(gotIt);
+    catcher.appendChild(card);
+    this.root.appendChild(catcher);
+    gotIt.focus();
   }
 
   private appStoreBadge(): HTMLElement {
@@ -1961,9 +2158,9 @@ export class Ui {
     if (model) {
       this.swapIfChanged(screen.querySelector(".v3-emblem"), this.lobbyV3Emblem(model));
       swap(".v3-hero", () => this.lobbyV3HeroText(info, model, phase));
-      swap(".v3-launch", () => this.lobbyV3Launch(info, phase));
+      swap(".v3-launch", () => this.withTalkRow(this.lobbyV3Launch(info, phase), info));
     } else {
-      swap(".lobby-hero", () => this.todayHero(info));
+      swap(".lobby-hero", () => this.withTalkRow(this.todayHero(info), info));
     }
   }
 
@@ -2009,7 +2206,7 @@ export class Ui {
     main.appendChild(this.lobbyV3HeroText(info, model, phase));
     const challengeBanner = this.challengeBannerEl();
     if (challengeBanner) main.appendChild(challengeBanner);
-    main.appendChild(this.lobbyV3Launch(info, phase));
+    main.appendChild(this.withTalkRow(this.lobbyV3Launch(info, phase), info));
 
     const side = this.el("div", "v3-side", "");
     if (model.sections.includes("board")) side.appendChild(this.lobbyBoardCard(info, true));
@@ -2213,7 +2410,7 @@ export class Ui {
     );
     screen.appendChild(this.lobbyHeader(info));
     const body = this.el("div", "lobby-body", "");
-    body.appendChild(this.todayHero(info));
+    body.appendChild(this.withTalkRow(this.todayHero(info), info));
     const side = this.el("div", "lobby-side", "");
     if (info.online) side.appendChild(this.lobbyBoardCard(info));
     side.appendChild(this.lobbyPatrolsCard(info));
@@ -2327,7 +2524,7 @@ export class Ui {
       `<svg viewBox="0 0 24 24" aria-hidden="true">` +
       `<path d="M6 8h12M6 12h12M6 16h12" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round"/>` +
       `</svg>`;
-    const unread = hasUnreadUpdate(this.latestLobbyUpdate?.id ?? null, loadLastSeenUpdateId());
+    const unread = this.updateUnread();
     const friends = (info.pendingFriends ?? 0) > 0;
     if (unread || friends) {
       const dot = this.el("span", unread ? "update-pill" : "notif-dot", "");
@@ -2366,7 +2563,7 @@ export class Ui {
    * the pure `menuRowSpecs` (lobby/menuRows.ts).
    */
   lobbyMenuRows(info: DailyLobbyInfo): MenuRow[] {
-    const unread = hasUnreadUpdate(this.latestLobbyUpdate?.id ?? null, loadLastSeenUpdateId());
+    const unread = this.updateUnread();
     const actions: Record<MenuRowId, () => void> = {
       training: () => this.cb.onTraining(),
       calendar: () => this.cb.onPatrolCalendar(),
@@ -2381,7 +2578,13 @@ export class Ui {
       },
       privacy: () => openPrivacyPolicy(),
     };
-    return menuRowSpecs(info, { unreadUpdate: unread, appStoreLive: appStoreCtaLive() }).map((r) => ({
+    const day = this.dayUi();
+    return menuRowSpecs(info, {
+      unreadUpdate: unread,
+      appStoreLive: appStoreCtaLive(),
+      creatorContact: day.creatorContact,
+      updatesDot: day.updatesDot,
+    }).map((r) => ({
       id: r.id,
       label: r.label,
       run: actions[r.id],
@@ -2401,7 +2604,7 @@ export class Ui {
       onWingmates: () => this.cb.onFriends(),
       onPilot: () =>
         pilotTarget(this.lobbyParams) === "dossier" && this.cb.onPilotTab ? this.cb.onPilotTab() : this.cb.onProfile(),
-      unread: () => hasUnreadUpdate(this.latestLobbyUpdate?.id ?? null, loadLastSeenUpdateId()),
+      unread: () => this.updateUnread(),
       friendsPending: () => (this.lobbyInfo?.pendingFriends ?? 0) > 0,
     };
   }
@@ -4017,7 +4220,7 @@ export class Ui {
     privacy.addEventListener("click", () => openPrivacyPolicy());
     privacySection.appendChild(privacy);
 
-    const feedback = this.button("Send feedback", false, () =>
+    const feedback = this.button(this.dayUi().creatorContact ? CREATOR_CONTACT_LABEL : "Send feedback", false, () =>
       this.showFeedback(() => this.showSettings(touchDevice, onBack, community)),
     );
     feedback.classList.add("small-btn");
@@ -4030,100 +4233,196 @@ export class Ui {
     this.root.appendChild(screen);
   }
 
+  /** The result's way to write in: "Talk to the creator" when ui.lobby creatorContact is on. Over the result, never instead of it. */
+  private resultContactLink(): HTMLElement {
+    const contact = this.dayUi().creatorContact;
+    const link = this.el("button", `link-btn${contact ? " creator-contact-link" : ""}`, contact ? CREATOR_CONTACT_LABEL : "Found a bug? Send feedback");
+    (link as HTMLButtonElement).type = "button";
+    link.addEventListener("click", () => this.showFeedback(null));
+    return link;
+  }
+
+  /** The launch block with the talk line at its end, in every paint of it. */
+  private withTalkRow(block: HTMLElement, info: DailyLobbyInfo): HTMLElement {
+    const row = this.lobbyTalkRow(info);
+    if (row) block.appendChild(row);
+    return block;
+  }
+
+  /**
+   * The lobby's own line (ui.lobby creatorContact / updatesDot), on phones and desktop, signed in or
+   * not: plain words, no icon to guess, below the launch so it never competes with it.
+   */
+  private lobbyTalkRow(info: DailyLobbyInfo): HTMLElement | null {
+    const day = this.dayUi();
+    if (!day.creatorContact && !day.updatesDot) return null;
+    const row = this.el("div", "lobby-talk-row", "");
+    if (day.creatorContact) {
+      const talk = document.createElement("button");
+      talk.type = "button";
+      talk.className = "lobby-talk-link";
+      talk.textContent = CREATOR_CONTACT_LABEL;
+      talk.addEventListener("click", () => this.showFeedback(() => this.backToLobby(info)));
+      row.appendChild(talk);
+    }
+    if (day.updatesDot) {
+      const news = document.createElement("button");
+      news.type = "button";
+      news.className = "lobby-talk-link lobby-whats-new";
+      news.textContent = "What's new";
+      const dot = this.el("span", "whats-new-dot", "");
+      dot.setAttribute("aria-label", "unread");
+      (dot as HTMLElement).hidden = !this.updateUnread();
+      news.appendChild(dot);
+      news.addEventListener("click", () => this.openLatestFieldUpdate());
+      row.appendChild(news);
+    }
+    return row;
+  }
+
   /**
    * Feedback form: message + optional email for follow-ups and rewards.
    * Pass null for onBack to open it as an overlay ON TOP of the current
    * screen (used from game over, so the results/save-score UI underneath
    * survives) — Back then just closes the form.
+   * With ui.lobby creatorContact it is "Talk to the creator": same route, fields, limits and badge.
    */
   private showFeedback(onBackOrNull: (() => void) | null): void {
     const overlay = onBackOrNull === null;
+    const contact = this.dayUi().creatorContact;
     // An overlay sits on top of whatever submenu state was already active
     // (currently only ever Game Over, which has none). Save it so closing
     // the overlay restores it instead of leaving Escape pointed at a
     // closure that already ran.
     const prevBack = this.submenuBack;
     const prevScreen = this.submenuBackScreen;
+    // where the keyboard was (the result's Talk link): it goes back there when the overlay closes
+    const returnTo = overlay && document.activeElement instanceof HTMLElement ? document.activeElement : null;
     if (!overlay) {
       this.newPage();
       this.pauseBtn.style.display = "none";
     }
 
-    const screen = this.el("div", "screen", "");
+    const screen = this.el("div", `screen feedback-screen${overlay ? " feedback-overlay" : ""}`, "");
     const onBack =
       onBackOrNull ??
       ((): void => {
         screen.remove();
         this.submenuBack = prevBack;
         this.submenuBackScreen = prevScreen;
+        if (returnTo?.isConnected) returnTo.focus();
       });
     this.makeSubmenu(screen, onBack);
-    screen.appendChild(this.el("div", "heading gold small", "PILOT DEBRIEF"));
+    screen.appendChild(this.el("div", "heading gold small", contact ? "TALK TO THE CREATOR" : "PILOT DEBRIEF"));
     screen.appendChild(this.el("div", "divider", ""));
     screen.appendChild(
       this.el(
         "div",
         "field-hint center",
-        "Bugs, ideas, balance gripes: every report sharpens the patrol.",
+        contact ? CREATOR_CONTACT_INTRO : "Bugs, ideas, balance gripes: every report sharpens the patrol.",
       ),
     );
 
     const message = document.createElement("textarea");
     message.className = "field feedback-message";
-    message.placeholder = "What's on your mind, pilot?";
+    message.placeholder = contact ? "" : "What's on your mind, pilot?";
     message.maxLength = 2000;
     message.rows = 5;
+    if (contact) {
+      message.id = "creator-contact-message";
+      screen.appendChild(this.fieldLabel("Your message", message.id));
+    }
     screen.appendChild(message);
 
     const email = document.createElement("input");
     email.className = "field";
     email.type = "email";
-    email.placeholder = "Email (optional)";
+    email.placeholder = contact ? "" : "Email (optional)";
     email.maxLength = 254;
     email.autocomplete = "email";
+    if (contact) {
+      email.id = "creator-contact-email";
+      screen.appendChild(this.fieldLabel("Email for a reply (optional)", email.id));
+    }
     screen.appendChild(email);
-    screen.appendChild(
-      this.el(
+    if (contact) {
+      // what travels with the words: the signed-in callsign and the device line api.sendFeedback adds
+      const sender = this.cb.feedbackSender?.() ?? null;
+      const note = this.el(
         "div",
-        "field-hint center",
-        "Leave an email if you'd like a reply, or rewards for the best reports.",
-      ),
-    );
+        "field-hint center creator-contact-privacy",
+        escapeHtml(
+          sender
+            ? `Sent with your callsign ${sanitizeCallsignForDisplay(sender)} and your browser and screen size, so bugs can be found. Never shown on the board.`
+            : "Sent with your browser and screen size, so bugs can be found. Never shown on the board.",
+        ),
+      );
+      const privacy = document.createElement("button");
+      privacy.type = "button";
+      privacy.className = "link-btn creator-contact-policy";
+      privacy.textContent = "Privacy";
+      privacy.addEventListener("click", () => openPrivacyPolicy());
+      note.appendChild(document.createTextNode(" "));
+      note.appendChild(privacy);
+      screen.appendChild(note);
+    } else {
+      screen.appendChild(
+        this.el(
+          "div",
+          "field-hint center",
+          "Leave an email if you'd like a reply, or rewards for the best reports.",
+        ),
+      );
+    }
 
     const error = this.el("div", "form-error", "");
+    error.setAttribute("role", "alert");
     screen.appendChild(error);
 
-    const send = this.button("Transmit", true, () => {
+    const sendLabel = contact ? "Send message" : "Transmit";
+    let sending = false;
+    const send = this.button(sendLabel, true, () => {
+      if (sending) return; // one press, one message
       const text = message.value.trim();
       if (text.length < 3) {
         error.textContent = "Tell us a little more first.";
         return;
       }
+      sending = true;
       send.disabled = true;
-      send.textContent = "Transmitting…";
+      send.textContent = contact ? "Sending…" : "Transmitting…";
       error.textContent = "";
       this.cb
         .onFeedback(text, email.value.trim())
         .then(() => {
+          sending = false;
+          // the pilot left the form while it was out: a late answer must not take over what is on screen now
+          if (!screen.isConnected) return;
           screen.innerHTML = ""; // wipes the corner arrow too, so re-arm it
           this.makeSubmenu(screen, onBack);
-          screen.appendChild(this.el("div", "heading gold small", "TRANSMISSION RECEIVED"));
+          screen.appendChild(this.el("div", "heading gold small", contact ? "MESSAGE SENT" : "TRANSMISSION RECEIVED"));
           screen.appendChild(this.el("div", "divider", ""));
           screen.appendChild(
             this.el(
               "div",
               "field-hint center",
-              "Thank you, pilot. Your report is in the log." +
-                (email.value.trim() ? "<br/>We'll reach out if it earns a reward." : ""),
+              contact
+                ? escapeHtml(CREATOR_CONTACT_SENT)
+                : "Thank you, pilot. Your report is in the log." +
+                    (email.value.trim() ? "<br/>We'll reach out if it earns a reward." : ""),
             ),
           );
           const back = this.button("Back", false, onBack);
           back.classList.add("small-btn");
           screen.appendChild(back);
+          back.focus();
         })
         .catch((e: unknown) => {
+          sending = false;
+          if (!screen.isConnected) return;
+          // the draft stays as typed
           send.disabled = false;
-          send.textContent = "Transmit";
+          send.textContent = sendLabel;
           error.textContent = e instanceof Error ? e.message : "Transmission failed. Try again.";
         });
     });
@@ -4133,6 +4432,15 @@ export class Ui {
     back.classList.add("small-btn");
     screen.appendChild(back);
     this.root.appendChild(screen);
+    if (contact) message.focus();
+  }
+
+  private fieldLabel(text: string, forId: string): HTMLElement {
+    const label = document.createElement("label");
+    label.className = "field-label";
+    label.htmlFor = forId;
+    label.textContent = text;
+    return label;
   }
 
   /** Restart on the Pause screen last drawn. */
@@ -4539,9 +4847,7 @@ export class Ui {
     }
 
     // feedback CTA: post-run is when testers actually have something to say
-    const feedback = this.el("button", "link-btn", "Found a bug? Send feedback");
-    feedback.addEventListener("click", () => this.showFeedback(null));
-    actions.appendChild(feedback);
+    actions.appendChild(this.resultContactLink());
     screen.appendChild(actions);
 
     this.root.appendChild(screen);
@@ -4742,9 +5048,7 @@ export class Ui {
       analytics.addEventListener("click", () => this.cb.onNativeAnalytics?.());
       actions.appendChild(analytics);
     }
-    const feedback = this.el("button", "link-btn", "Found a bug? Send feedback");
-    feedback.addEventListener("click", () => this.showFeedback(null));
-    actions.appendChild(feedback);
+    actions.appendChild(this.resultContactLink());
     screen.appendChild(actions);
     this.root.appendChild(screen);
   }
