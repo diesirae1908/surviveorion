@@ -4,6 +4,32 @@ Newest first. Every substantive change gets a dated entry here (what changed,
 why, commit hash, follow-ups), committed together with the work. See
 `AGENTS.md` -> "Recording your work".
 
+## 2026-12-22 PT | Daily flight: same steering, same flight (default off, overdrive.dailyFlight)
+
+Local only, on `sam/orion-flight-lab-dec21` over 247b3e2, per Sam's brief `reports/orion-daily-2026-12-22/flight-replay-builder.md`. Commits 782f5ac, 63f5d9c, 0791ec2. No server, score route, schema, auth, native, dependency or mutator schedule change. With the switch off, in the app, in the archive and in the lab, the old course code runs as before.
+
+**What changed, flight runs only**
+- Own random source. `simRand` / `withSimRandom` in `src/math.ts`: the simulation's plain `Math.random` calls now draw from a sequence made from the patrol date, restarted at every launch (ranked and practice), and only while the flight steps. The source is restored if a step throws. `Math.random` itself is never replaced, so drawing, reduced effects, identity and receipts neither feed it nor read it.
+- Bonus powers. The relief drop is a shield or a shockwave chosen by the date and number of the drop, at a spot chosen by the date. Before, it depended on what the pilot had banked and where the ship was. The 22.6 s FOCUS lesson drop also has a course spot. Times are unchanged, and restricted days still add none.
+- Lighthouse. When the cap skips a beacon, its angle is still drawn once. This follows `world.flightCourse`, set by the flight itself, not a flag, a date or a mutator.
+- Full field. At the 550 drone cap, walls, serpents and swarms skipped their remaining layout draws, so a pilot who killed less got other mines and arrivals after about 220 s. The flight now spends those draws.
+- Reporting stamp (63f5d9c). A Daily that flew the standard course on a day whose row enables the flight stamps `:standard` before the generation, for example `overdrive@100#fff000aa:standard+g4`. Pinned per run, generation not lowered. In the day report those runs (app and archive included) count as ruleset mismatches, not as old bundles. It is reporting only: it does not separate or fix a mixed board.
+
+**Tests**
+- `scripts/test-patrol-flight.ts`: the two-pilot sweep compares every scheduled channel on the same ambient seed. The old "stock where stock differs" excuse is gone. It replays each flight with another ambient seed, extra page draws and reduced effects, in both aspects. It runs its days in parallel (`ORION_PF_JOBS`).
+- `scripts/test-patrol-flight-page.ts` (new): the real page repeats three ranked runs and a practice run, hides the tab mid-flight (clock frozen, music back at its level after Resume) and checks the stamp. It replaces the old hidden-tab check, which compared a snapshot to itself.
+- Stamp cases added to test-flags and test-archive-isolation.
+
+**Results at 0791ec2.** 300 s sweep over the 33 patrols 446/0. PM probes: flight on 0 differences, off 12 of 14, 28 of 28 controls, relief mismatches 0; Lighthouse matched for web-on in both aspects. TypeScript, Vite (no write) and the game gates green. The first 300 s sweep at 63f5d9c failed 4 checks: two were the full-field bug above, two were the test blaming a crowd-pressure evolution on the schedule.
+
+**Still depends on the pilot, by design.** Drone positions after they react to the ship, formations aimed from the ship, charger aim, the side a lighthouse appears on (far from the ship), crowd-pressure evolutions, whether a scheduled evolution finds enough drones, and hold-one replacements. FOCUS slows all drone travel, including power-driven pull and solar wind, while power timers run at full speed.
+
+**Limitations and follow-ups**
+- No real browser, device or audio check. Database-backed server suites were not run.
+- The new page suite is not in the `npm test` list, and `tsc` covers `src` only.
+- A bonus spot is not checked against mines.
+- Mixed boards (web flight and app standard course on one day) need a decision before activation.
+
 ## 2026-12-22 PT | Day report, Talk to the creator, What's new dot (default off, ui.lobby)
 
 Local only, on `sam/orion-flight-lab-dec21` over 5f227c1, per Sam's brief `reports/orion-daily-2026-12-22/report-and-contact.md` (with its review amendments) and `player-experience.md`. Commits 43951fd, f777164, a68f218, 49d2e37.
