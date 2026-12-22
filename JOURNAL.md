@@ -4,6 +4,25 @@ Newest first. Every substantive change gets a dated entry here (what changed,
 why, commit hash, follow-ups), committed together with the work. See
 `AGENTS.md` -> "Recording your work".
 
+## 2026-12-22 PT | Screen edges: charger count, compact lobby, focus after midnight; challenge test repaired
+
+Local only, on `sam/orion-flight-lab-dec21` over 4742920, per Sam's brief `reports/orion-daily-2026-12-22/edge-fit-builder.md` and one follow-up (the challenge test). Commits 9ddf4a6, 868a807, 8e83e35, and test only bae75a2. No switch, score, sim, data, server or native change.
+
+**What changed**
+- "×4 ON THE LINE" (`placeBait` in `src/flightLab/labView.ts`, shared with the Lab). Near a wall the field's clip cut it. It is measured with its outline and kept 4 px inside the field. It moves only when it would be cut: in from the side, and to the nearest height that is clear of the charger. A count that fits stays exactly where it was, the red line too.
+- Compact lobby, only with the talk row (`src/styles/lobby.css`): portrait screens up to 680 px high instead of 600. The emblem keeps 56 px up to 600 and grows to 124 from there. The Training Ground arrow stays with its last word, in every v3 lobby.
+- Leaving the day report after midnight, before or after the card noticed: the focus fell to the page. It is now parked on the new lobby (`repaintLobbyKeepingFocus`), never on a button, so a held key launches and shares nothing. Tab goes on from there.
+- `scripts/test-challenge-server.mjs`. Merge 869052c dropped the end of the 43af311 block: the no-date Vancouver dashboard check and the switch back ON after the emergency OFF. Mint and resolve then answered while inactive, before their limits. Both are back, and the ON is asserted.
+
+**Tests.** Count: 102 new checks at 320 x 568, 740 x 360 and 390 x 844, walls, corners and centre, with a grid of 3,888 locks per size (30 failed on the old code). Midnight: 12 new page checks (6 failed on the old code). The lobby height check now has one limit per orientation: portrait 670 to 739, landscape still at most 600.
+
+**Results at 8e83e35.** 300 s sweep over the 33 patrols 448/0. TypeScript, Vite (no write), flight cues 139, day report page 332, day report 29 groups, patrol flight page 39, Lab 262, guest save 3504, lobby v3, result board and no-em-dash green. Challenge server 63/0. Full `npm test` not run here.
+
+**Limitations and follow-ups**
+- No browser. The lobby is sized from Sam's measured positions of WHEELHOUSE at 320 wide and needs the size probe at 320 x 640, 360 x 601 and 380 x 620. Longer days still scroll.
+- Text widths in the count tests are an estimate. The game measures the real font.
+- The count can still sit under the HUD at the top, as before.
+
 ## 2026-12-22 PT | Daily flight finish: words off the HUD, FOCUS label, repeatable formations (default off)
 
 Local only, on `sam/orion-flight-lab-dec21` over c125155, per Sam's brief `reports/orion-daily-2026-12-22/flight-finish-builder.md` and two follow-ups (small-phone lobby, midnight edge). Commits dbe214e, 2d0f711, 59216b8, 63c211f, da67232, a75d9f2. `overdrive.dailyFlight` and the `ui.lobby` day params stay off by default. No score, schema, account, audio, power, balance, budget, server or native change.
