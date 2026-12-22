@@ -1,7 +1,7 @@
 import { MINES, PALETTE, POWERS, SCORING, type PowerId } from "./config";
 import { droneRadius, killDrone, killDronesInRadius } from "./enemies";
 // Power effects are player-triggered (when a pickup is grabbed), so their
-// randomness stays on Math.random — drawing from the seeded daily streams
+// randomness stays on simRand: drawing from the seeded daily streams
 // here would desync the shared spawn script between players. OVERCHARGE's
 // amplification is a plain config-value multiplier on top, so it's safe too.
 import { freezeMinesInRadius, isMineArmed, killMine, killMinesInRadius } from "./mines";
@@ -10,7 +10,7 @@ import { mutatorPowerAmpScale, mutatorStarshellDurationScale } from "./mutators"
 import { claimByMagnet } from "./pickupPairs";
 import type { OverdriveRules } from "./flags";
 import type { ArcChainState, Drone, Mine, PowersState, ThunderChainState, World } from "./types";
-import { clamp01 } from "./math";
+import { clamp01, simRand } from "./math";
 
 export function createPowersState(): PowersState {
   return {
@@ -396,7 +396,7 @@ function pushArcBolt(
     toX,
     toY,
     elapsed: 0,
-    seed: Math.random() * 1000,
+    seed: simRand() * 1000,
   });
 }
 
@@ -711,14 +711,14 @@ function updateMeteors(world: World, dt: number): void {
   let y: number;
   const alive = world.drones.filter((d) => d.alive);
   if (alive.length > 0) {
-    const target = alive[Math.floor(Math.random() * alive.length)];
-    const a = Math.random() * Math.PI * 2;
-    const r = Math.sqrt(Math.random());
+    const target = alive[Math.floor(simRand() * alive.length)];
+    const a = simRand() * Math.PI * 2;
+    const r = Math.sqrt(simRand());
     x = target.x + Math.cos(a) * r * cfg.scatter;
     y = target.y + Math.sin(a) * r * cfg.scatter;
   } else {
-    x = (Math.random() - 0.5) * world.viewW * 0.8;
-    y = (Math.random() - 0.5) * world.viewH * 0.8;
+    x = (simRand() - 0.5) * world.viewW * 0.8;
+    y = (simRand() - 0.5) * world.viewH * 0.8;
   }
 
   killDronesInRadius(world, x, y, cfg.radius);
@@ -740,12 +740,12 @@ function updateMeteors(world: World, dt: number): void {
   world.shake = Math.max(world.shake, 0.18);
 
   // OVERCHARGE: the main strike fragments into a couple of smaller craters
-  // nearby (Math.random-only, same as the main strike's own targeting).
+  // nearby (simRand only, same as the main strike's own targeting).
   if (amp > 1) {
     const fragments = amp >= 1.35 ? 2 : 1;
     for (let i = 0; i < fragments; i++) {
-      const a = Math.random() * Math.PI * 2;
-      const r = cfg.scatter * (1 + Math.random());
+      const a = simRand() * Math.PI * 2;
+      const r = cfg.scatter * (1 + simRand());
       const fx = x + Math.cos(a) * r;
       const fy = y + Math.sin(a) * r;
       const fr = cfg.radius * 0.6;
@@ -1061,7 +1061,7 @@ function pushThunderBolt(
     y2,
     elapsed: 0,
     kind,
-    seed: Math.random() * 1000,
+    seed: simRand() * 1000,
   });
 }
 

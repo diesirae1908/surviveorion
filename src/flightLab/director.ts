@@ -50,7 +50,9 @@ import { CHARGER, RHYTHM } from "./tuning";
  *     director drones and no extra ambient, and the extra ambient scales
  *     with the day's ambient rate;
  *   - power placements (the opening orb, the 22.6 s drop, relief drops) only
- *     happen on a day whose drop table is the standard one.
+ *     happen on a day whose drop table is the standard one, and their power
+ *     and spot come from the date (`courseDrop`), never from what the pilot
+ *     has banked or where the ship is.
  */
 export type StagedKind = "crossfire" | "net" | "stampede";
 
@@ -88,6 +90,25 @@ export function labRng(seed: number): () => number {
     t ^= t + Math.imul(t ^ (t >>> 7), t | 61);
     return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
   };
+}
+
+/**
+ * The Daily flight's relief power number `n` (0 = the 42 s breather, then one
+ * per relief drop): shield and shockwave in turn, the date picks which is first.
+ */
+export function courseReliefPower(date: string, n: number): PowerId {
+  return (hashString(`orion-flight-relief-${date}`) + n) % 2 === 0 ? "shield" : "shockwave";
+}
+
+/**
+ * Where the Daily flight's drop `key` lands, as long/short-axis fractions of
+ * the field. Off the centre, well inside the walls, and only in the two
+ * quadrants the tide and crossfire packs never use.
+ */
+export function courseDropSpot(date: string, key: string): { fu: number; fv: number } {
+  const r = labRng(hashString(`orion-flight-drop-${date}-${key}`));
+  const side = r() < 0.5 ? -1 : 1;
+  return { fu: side * (0.08 + r() * 0.08), fv: side * (0.08 + r() * 0.12) };
 }
 
 /** Pair angles: 8 compass headings, the second turned 100 to 145 degrees away. */
@@ -529,7 +550,10 @@ export class Director {
     this.add(18.0, (d) => d.charger(second, 1, 0.8, false, "second-charger"));
     // a power to fly for before the first staged wave (the pilot still has to reach it)
     this.add(22.6, (d) => {
-      if (standardDropDay()) d.powerDrop(p.firstPower === "shockwave" ? "pulse" : "shockwave");
+      if (!standardDropDay()) return;
+      const power: PowerId = p.firstPower === "shockwave" ? "pulse" : "shockwave";
+      if (d.shared) d.courseDrop("learn", power);
+      else d.powerDrop(power);
     });
     // staged wave A, a short relief, staged wave B, a short relief
     this.add(RHYTHM.stagedFrom, (d) => d.staged(p.staged, 0.7, true));
@@ -537,7 +561,7 @@ export class Director {
     this.add(RHYTHM.staged2From, (d) => d.staged(p.staged2, 0.8, true));
     this.add(RHYTHM.lull2From, (d) => {
       d.banner("BREATHE", "Grab the drop. The tide is next.", "lull");
-      d.reliefDrop();
+      d.reliefDrop(0);
     });
     // intense: a tide of packs with one quick charger and its bait line, then
     // the day's third staged pattern; the twin pair opens the cycles at 60 s
@@ -571,7 +595,7 @@ export class Director {
     this.add(t0 + RHYTHM.cycleStagedAt, (d) => d.staged(kind, grow, true));
     this.add(t0 + RHYTHM.cycleReliefAt, (d) => {
       d.banner("BREATHE", "Relief window.", "lull");
-      if (i % 2 === 0) d.reliefDrop();
+      if (i % 2 === 0) d.reliefDrop(1 + i / 2);
     });
   }
 
@@ -766,9 +790,30 @@ export class Director {
     this.log.push({ at: w.time, what: "power" });
   }
 
-  /** Relief: a shield (or a shockwave if one is banked) near the ship, no seeded draws. */
-  reliefDrop(): void {
+  /**
+   * Shared mode: the same power on the same spot for every pilot of the day.
+   * It holds still and never expires, so any ship can fly to it. No seeded draws.
+   */
+  courseDrop(key: string, power: PowerId): void {
+    const w = this.world;
+    const hw = w.viewW / 2 - PICKUPS.edgeInset;
+    const hh = w.viewH / 2 - PICKUPS.edgeInset;
+    const spot = courseDropSpot(this.plan.date, key);
+    const at = this.frac(spot.fu, spot.fv);
+    const x = Math.max(-hw, Math.min(hw, at.x));
+    const y = Math.max(-hh, Math.min(hh, at.y));
+    w.pickups.push({ x, y, power, age: 0, vx: 0, vy: 0 });
+    this.host.events.push({ type: "reliefDrop", x, y, power });
+    this.log.push({ at: w.time, what: key === "learn" ? "power" : "relief", x, y });
+  }
+
+  /**
+   * Relief drop number `n`. The lab: a shield (or a shockwave if one is
+   * banked) near the ship. Shared mode: the day's own. No seeded draws.
+   */
+  reliefDrop(n: number): void {
     if (!standardDropDay()) return;
+    if (this.shared) return this.courseDrop(`relief-${n}`, courseReliefPower(this.plan.date, n));
     const w = this.world;
     const hw = w.viewW / 2 - PICKUPS.edgeInset;
     const hh = w.viewH / 2 - PICKUPS.edgeInset;

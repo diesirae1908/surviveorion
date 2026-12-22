@@ -10,11 +10,20 @@
 // Determinism: the layer never draws from the engine's seeded streams and
 // never changes what the spawner spends for one pilot and not another (see
 // Director "shared mode"), so every pilot on a flight day gets one script.
-// Presentation (this file) runs outside the sim and never feeds it.
+// The sim's stray randomness (drone wobble, meteor targets, crowd evolutions)
+// runs on the flight's own sequence, seeded from the patrol date and restarted
+// at every launch (FlightLayer, `simRand` in math.ts): the same steering gives
+// the same flight, ranked or practice. Particles, audio and ids keep the page's
+// Math.random. Presentation (this file) runs outside the sim and never feeds it.
 //
 // What FOCUS slows: the movement of hostile drones (free drones, scripted
 // formation drones, evolutions and their members) and the chargers' whole
-// clock (aim, lock, dash). It never slows the pilot, steering, the score and
+// clock (aim, lock, dash). It scales a drone's whole travel in a step, so
+// motion caused by a power slows too (a vortex pull, a flare drawing drones in,
+// a slam throw, solar wind) while that power's own timer runs at full speed: a
+// vortex or flare opened in FOCUS drags drones less far before it ends. The
+// cloak's hover is the exception: it is set from the clock, not from travel, so
+// it bobs at full pace. FOCUS never slows the pilot, steering, the score and
 // survival clock, spawn and formation timers, telegraphs, pickups, powers,
 // projectiles, blasts, mines, lighthouses, meteors or the Flood.
 

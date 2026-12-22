@@ -4,7 +4,7 @@
 
 import { LIGHTHOUSE } from "./config";
 import { killDronesInRadius } from "./enemies";
-import { randRange, scheduleRange } from "./math";
+import { randRange, scheduleRange, simRand } from "./math";
 import { mutatorLighthouseActive } from "./mutators";
 import { registerKill } from "./scoring";
 import type { Lighthouse, World } from "./types";
@@ -85,7 +85,13 @@ function trySpawnLighthouse(world: World): void {
     candidates.push({ x: randRange(-halfW, halfW), y: randRange(-halfH, halfH) });
   }
   const alive = world.lighthouses.filter((l) => l.alive).length;
-  if (alive >= LIGHTHOUSE.maxActive) return;
+  if (alive >= LIGHTHOUSE.maxActive) {
+    // How many still stand depends on the pilot. The Daily flight spends the
+    // angle draw of a skipped spawn too, so the schedule stream stays shared.
+    // Every other run keeps the old skip (no draw).
+    if (world.flightCourse) scheduleRange(0, Math.PI * 2);
+    return;
+  }
 
   // Pick the candidate farthest from the ship (naturally prefers >= 4.0u standoff)
   // using only the 12 already-drawn candidates (zero extra RNG draws).
@@ -110,7 +116,7 @@ function trySpawnLighthouse(world: World): void {
     age: 0,
     angle,
     alive: true,
-    seed: Math.random() * Math.PI * 2,
+    seed: simRand() * Math.PI * 2,
   });
   world.events.push({ type: "lighthouseSpawn", x, y });
 }

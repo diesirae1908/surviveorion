@@ -1,3 +1,4 @@
+import type { PowerId } from "../config";
 import type { Drone } from "../types";
 
 /** Lab-side one-step events, drained by the presentation layer (never by the engine). */
@@ -26,7 +27,8 @@ export type LabEvent =
   /** Two chargers from different sides, staggered (logged for tests and the recap). */
   | { type: "pair"; angleA: number; angleB: number }
   | { type: "phase"; name: RhythmPhase }
-  | { type: "reliefDrop"; x: number; y: number }
+  /** The Daily flight names the day's shared `power`; the lab leaves it out. */
+  | { type: "reliefDrop"; x: number; y: number; power?: PowerId }
   | { type: "hitStop"; ms: number; kills: number }
   /** Score at a 30 s mark against the best run at the same mark. */
   | { type: "split"; at: number; delta: number }

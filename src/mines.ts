@@ -1,5 +1,5 @@
 import { MINES, SCORING } from "./config";
-import { randRange, scheduleRange } from "./math";
+import { randRange, scheduleRange, simRand } from "./math";
 import { killDronesInRadius } from "./enemies";
 import { mutatorMineIntervalScale, mutatorMinesDisabled } from "./mutators";
 import { registerKill } from "./scoring";
@@ -81,7 +81,7 @@ function trySpawnMine(world: World): void {
       y,
       age: 0,
       lifetime: MINES.lifetime,
-      seed: Math.random() * Math.PI * 2, // visual bob phase, cosmetic
+      seed: simRand() * Math.PI * 2, // visual bob phase, cosmetic
       alive: true,
       frozen: 0,
     });

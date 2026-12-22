@@ -1,5 +1,5 @@
 import { ASSEMBLY, DRONE, FLOOD_SURGE, IRONRAIN, OPENING, POWERS, SCORING, SPAWNER, TRAINING, openingFairness, openingWindScale, type FormationKind } from "./config";
-import { clamp, clamp01, escalate, lerp, rand, randDir, randInCircle, randRange, scheduleRand, scheduleRange, smoothNoise } from "./math";
+import { clamp, clamp01, escalate, lerp, rand, randDir, randInCircle, randRange, scheduleRand, scheduleRange, simRand, smoothNoise } from "./math";
 import {
   mutatorAmbientRateScale,
   mutatorAmbientSoftCapScale,
@@ -101,11 +101,23 @@ function createDrone(
     mass: lerp(DRONE.massMin, DRONE.massMax, clamp(scale, 0, 1)),
     // per-drone flavor (wobble phase, sprite spin) stays off the seeded
     // streams: drone counts differ per player, so drawing here would desync
-    jitterSeed: Math.random() * 100,
-    spin: Math.random() * Math.PI * 2,
+    jitterSeed: simRand() * 100,
+    spin: simRand() * Math.PI * 2,
     frozen: 0,
     alive: true,
   };
+}
+
+/**
+ * Deal every live drone its flavor again (wobble phase, sprite spin) from the
+ * current `simRand` source: a flight that pins its own source at launch covers
+ * the opening burst `createWorld` already spawned.
+ */
+export function redealDroneFlavor(world: World): void {
+  for (const d of world.drones) {
+    d.jitterSeed = simRand() * 100;
+    d.spin = simRand() * Math.PI * 2;
+  }
 }
 
 export function droneRadius(d: Drone): number {
@@ -1019,12 +1031,12 @@ function spawnWallSpan(
 /**
  * Iron Rain only: occasionally a wall spawns with NO escape gap — the only
  * way through is a power (shockwave, starshell, shield, afterburner). Iron
- * Rain never runs seeded (Daily Patrol is Classic-only), so Math.random is
+ * Rain never runs seeded (Daily Patrol is Classic-only), so simRand is
  * safe here.
  */
 function rollGapless(world: World): { gapCount: number } | undefined {
   if (world.gameMode !== "ironrain") return undefined;
-  return Math.random() < IRONRAIN.gaplessWallChance ? { gapCount: 0 } : undefined;
+  return simRand() < IRONRAIN.gaplessWallChance ? { gapCount: 0 } : undefined;
 }
 
 /** A dot wall sweeps across the arena from one random edge. */
@@ -1165,7 +1177,7 @@ function disbandAssembly(world: World, a: Assembly): void {
  * Violent end: the creature bursts back into ordinary drones, flung outward
  * from the anchor as brief straight-line shrapnel before resuming homing.
  * Burst timing/member counts are player-dependent, so all randomness here
- * stays on Math.random — touching the seeded streams would desync Daily
+ * stays on simRand: touching the seeded streams would desync Daily
  * Patrol runs (variable draws per run).
  */
 function burstAssembly(
@@ -1185,14 +1197,14 @@ function burstAssembly(
       dirX = dx / len;
       dirY = dy / len;
     } else {
-      const ang = Math.random() * Math.PI * 2;
+      const ang = simRand() * Math.PI * 2;
       dirX = Math.cos(ang);
       dirY = Math.sin(ang);
     }
     m.scriptMode = "straight";
     m.scriptDirX = dirX;
     m.scriptDirY = dirY;
-    m.scriptTimer = scatterTime * (0.85 + Math.random() * 0.3);
+    m.scriptTimer = scatterTime * (0.85 + simRand() * 0.3);
     m.scriptSpeedScale = speedScale;
     m.scriptWander = 0;
   }
@@ -1216,7 +1228,7 @@ function slotWorldOffset(a: Assembly, d: Drone): { x: number; y: number } {
  * Conscript free ambient drones near a random seed into an evolved creature
  * (lance bar, rolling wheel, hunter vee, or bomb slab).
  * Member selection depends on the local drone layout (player-dependent), so
- * it uses positions + Math.random and never touches the seeded streams.
+ * it uses positions + simRand and never touches the seeded streams.
  */
 function tryFormAssembly(world: World, count: number, kind: AssemblyKind): void {
   const free = world.drones.filter(
@@ -1224,7 +1236,7 @@ function tryFormAssembly(world: World, count: number, kind: AssemblyKind): void 
   );
   if (free.length < ASSEMBLY.minMembers) return;
 
-  const seed = free[Math.floor(Math.random() * free.length)];
+  const seed = free[Math.floor(simRand() * free.length)];
   const members = free
     .filter((d) => Math.hypot(d.x - seed.x, d.y - seed.y) <= ASSEMBLY.gatherRadius)
     .sort(
@@ -1369,7 +1381,7 @@ function retireDistantFreeDrones(world: World, n: number): void {
  * `anchorX,anchorY` and bound to the assembly immediately, skipping the
  * gather/conscription phase entirely. Everything about WHERE/WHEN this event
  * happens was already decided on the seeded streams by the caller
- * (creatures.ts); this function only touches Math.random via createDrone's
+ * (creatures.ts); this function only touches simRand via createDrone's
  * cosmetic spin/jitter, same as every other drone-creation path.
  *
  * `speedScale` is the creature day's late-growth pace multiplier (see
@@ -1502,7 +1514,7 @@ function bounceAssembly(world: World, a: Assembly, margin: number): boolean {
  * Evolution lifecycle. The event timer + kind/count rolls ride the seeded
  * schedule stream with a fixed number of draws per event (gated after the
  * draws), so Daily Patrol runs fire identical evolution events for everyone.
- * The crowd-pressure trigger below is Math.random-only (player-dependent).
+ * The crowd-pressure trigger below is simRand-only (player-dependent).
  */
 export function updateAssemblies(world: World, dt: number): void {
   if (world.sandbox || world.training) return;
@@ -1551,10 +1563,10 @@ export function updateAssemblies(world: World, dt: number): void {
       world.crowdAssemblyTimer = ASSEMBLY.crowdCooldown;
       const count = Math.round(
         (ASSEMBLY.countRange[0] +
-          Math.random() * (ASSEMBLY.countRange[1] - ASSEMBLY.countRange[0])) *
+          simRand() * (ASSEMBLY.countRange[1] - ASSEMBLY.countRange[0])) *
           mutatorAssemblyCountScale(),
       );
-      const kind = kinds[Math.floor(Math.random() * kinds.length)];
+      const kind = kinds[Math.floor(simRand() * kinds.length)];
       tryFormAssembly(world, count, kind);
     }
   }

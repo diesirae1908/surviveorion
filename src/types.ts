@@ -515,6 +515,14 @@ export interface World {
   daily: boolean;
 
   /**
+   * True only while the Daily Patrol flight really flies this world (set by its
+   * FlightLayer at launch, for the whole run). Never derive it from a switch, a
+   * date or a mutator: the app and the archive fly the standard course on the
+   * same rules.
+   */
+  flightCourse?: boolean;
+
+  /**
    * New-pilot grace (0..1): softens the opening burst, first-formation timing,
    * and early ambient spawn rate for a player's first few runs. 0 = normal.
    */

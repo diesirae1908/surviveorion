@@ -30,8 +30,9 @@ export const len = (x: number, y: number): number => Math.hypot(x, y);
 //   path consumes a constant number of draws per event to stay aligned.
 //
 // Player-triggered randomness (power effects like meteor targeting) and pure
-// cosmetics (particles, starfield, audio noise) stay on Math.random so they
-// can never desync the shared streams.
+// cosmetics (particles, starfield, audio noise) stay off both streams so they
+// can never desync them. Inside the sim that is `simRand` (drone wobble, meteor
+// targets, crowd evolutions); outside it, plain Math.random.
 
 /** mulberry32: tiny, fast, good-enough PRNG for gameplay scripting. */
 function mulberry32(seed: number): () => number {
@@ -55,6 +56,30 @@ export function setRunSeed(seed: number | null): void {
   } else {
     layoutRng = mulberry32(seed);
     scheduleRng = mulberry32((seed ^ 0x9e3779b9) >>> 0);
+  }
+}
+
+// --- the sim's own stray randomness ---
+let simRng: (() => number) | null = null;
+
+/**
+ * A draw for randomness inside the sim that is not part of the shared script.
+ * Math.random, except inside `withSimRandom`. Never use it for presentation.
+ */
+export const simRand = (): number => (simRng ? simRng() : Math.random());
+
+/**
+ * Run `fn` with `simRand` on `rng` and put the previous source back, also when
+ * `fn` throws. Only `simRand` is scoped: Math.random is never replaced, so page
+ * effects, audio and ids can neither move this sequence nor be moved by it.
+ */
+export function withSimRandom<T>(rng: () => number, fn: () => T): T {
+  const outer = simRng;
+  simRng = rng;
+  try {
+    return fn();
+  } finally {
+    simRng = outer;
   }
 }
 

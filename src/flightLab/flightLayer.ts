@@ -1,6 +1,8 @@
 import { DRONE, FIXED_DT, POWERS } from "../config";
 import { tick } from "../gameState";
+import { redealDroneFlavor } from "../enemies";
 import type { InputState } from "../input";
+import { hashString, withSimRandom } from "../math";
 import type { Assembly, Drone, World } from "../types";
 import {
   SHARED_CHARGER_KILL_SCALE,
@@ -10,7 +12,7 @@ import {
   type ChargerRules,
   type ChargerStats,
 } from "./charger";
-import { Director } from "./director";
+import { Director, labRng } from "./director";
 import type { LabEvent } from "./events";
 import { createFocus, focusOnGraze, hostileScale, updateFocus, type FocusState } from "./focus";
 import { BURST, CHARGER, RAM } from "./tuning";
@@ -26,8 +28,11 @@ export interface FlightLayerOptions {
    * Daily Patrol mode (`overdrive.dailyFlight` in the real game): the
    * director never draws from the engine's seeded streams and never makes
    * the spawner spend differently for different pilots (see Director), and a
-   * destroyed charger pays within the server's per-kill ceiling. The offline
-   * lab keeps its own seeded course and pay (false).
+   * destroyed charger pays within the server's per-kill ceiling. The sim's
+   * stray randomness (`simRand`) runs on this flight's own sequence, seeded
+   * from the date and restarted at every launch, so the same steering gives
+   * the same flight whatever the page draws. The offline lab keeps its own
+   * seeded course, randomness and pay (false).
    */
   shared?: boolean;
 }
@@ -57,6 +62,8 @@ export class FlightLayer {
   /** Raw engine displacement of each hostile last step (FOCUS pre-compensation). */
   private lastMove = new WeakMap<Drone, { dx: number; dy: number }>();
   private lastAnchor = new WeakMap<Assembly, { dx: number; dy: number }>();
+  /** Shared mode: this flight's own source for `simRand`; null in the lab. */
+  private readonly simRandom: (() => number) | null;
 
   constructor(
     readonly world: World,
@@ -66,6 +73,11 @@ export class FlightLayer {
     this.chargerRules = {
       killPointsScale: opts.shared === true ? SHARED_CHARGER_KILL_SCALE : CHARGER.killPointsScale,
     };
+    this.simRandom = opts.shared === true ? labRng(hashString(`orion-flight-sim-${opts.date}`)) : null;
+    if (this.simRandom) {
+      world.flightCourse = true;
+      withSimRandom(this.simRandom, () => redealDroneFlavor(world));
+    }
     this.director = opts.sandbox ? null : new Director(this, opts.date, { shared: opts.shared === true });
   }
 
@@ -85,6 +97,11 @@ export class FlightLayer {
    * adds its events there).
    */
   step(input: InputState, dt: number = FIXED_DT, beforeBurst?: () => void): void {
+    if (this.simRandom) withSimRandom(this.simRandom, () => this.advance(input, dt, beforeBurst));
+    else this.advance(input, dt, beforeBurst);
+  }
+
+  private advance(input: InputState, dt: number, beforeBurst?: () => void): void {
     const w = this.world;
     const k = w.phase === "playing" ? hostileScale(this.focus) : 1;
 

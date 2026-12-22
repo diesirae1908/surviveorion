@@ -7,21 +7,29 @@
  * Synthetic only: no network, no storage beyond an in-memory stand-in, no
  * server. Run:
  *   node --import "$NODE_PATH/tsx/dist/loader.mjs" scripts/test-patrol-flight.ts
- * ORION_PF_SECONDS sets the length of each schedule flight (default 90 s,
- * about 80 s of wall clock). ORION_PF_SECONDS=300 is the full 5-minute sweep
- * (about 9 minutes): run it before a release of the flight.
+ * ORION_PF_SECONDS sets the length of each schedule flight (default 90 s).
+ * ORION_PF_SECONDS=300 is the full 5-minute sweep: run it before a release of
+ * the flight. The sweep splits over ORION_PF_JOBS child processes (default: half
+ * the cores, at most 6) that share nothing; every day is flown either way.
  */
+import { spawn } from "node:child_process";
 import fs from "node:fs";
+import os from "node:os";
 import path from "node:path";
-import { DRONE, FIXED_DT, SHIP } from "../src/config";
+import { DRONE, FIXED_DT, LIGHTHOUSE, PICKUPS, SHIP } from "../src/config";
 import { createWorld, tick } from "../src/gameState";
 import { rulesFromDefaults, dailyFlightRules, type RunRules } from "../src/flags";
-import { hashString, rand, scheduleRand, setRunSeed } from "../src/math";
+import { killLighthouse, updateLighthouses } from "../src/lighthouse";
+import { hashString, rand, scheduleRand, setRunSeed, simRand } from "../src/math";
+import { updatePickups } from "../src/pickups";
 import {
   MUTATOR_POOL,
   clearActiveMutators,
   getMutatorsForDateStr,
   mutatorAmbientRateScale,
+  mutatorForceAssemblyKind,
+  mutatorMenagerieActive,
+  mutatorPickupHoldOne,
   mutatorViewScale,
   setActiveMutators,
   setOverlayGate,
@@ -40,6 +48,8 @@ import { validateRun } from "../server/validate.mjs";
 
 const ROOT = path.resolve(new URL(".", import.meta.url).pathname, "..");
 const LONG = Number(process.env.ORION_PF_SECONDS ?? 90);
+/** "k/n" in a child process of the sweep: fly every n-th day and print the result. */
+const SHARD = process.env.ORION_PF_SHARD?.split("/").map(Number);
 let failures = 0;
 let passes = 0;
 function check(name: string, ok: boolean, detail: unknown = ""): void {
@@ -71,7 +81,7 @@ const launchOf = (over: Partial<FlightLaunch> = {}): FlightLaunch => ({
 });
 
 // ---------------------------------------------------------------- gate
-{
+if (!SHARD) {
   check("gate: the bundled default carries no flight (default off)", !dailyFlightRules(rulesFromDefaults({ overdrive: true })) && !dailyFlightRules(rulesFromDefaults()));
   check("gate: a row with dailyFlight on, live web Daily: on", flightApplies(launchOf()));
   check("gate: no flight param (Overdrive on, today's rows): off", !flightApplies(launchOf({ rules: plain() })));
@@ -112,14 +122,14 @@ function fakeFx(): FakeFx {
 }
 
 /** A Daily launch the way startRun does it (mutators, view scale, seed, world, flight). */
-function daily(date: string, rules: RunRules, rngSeed: number, fx = fakeFx()): { w: World; pf: PatrolFlight; fx: FakeFx; on: boolean } {
+function daily(date: string, rules: RunRules, rngSeed: number, fx = fakeFx(), portrait = false, over: Partial<FlightLaunch> = {}): { w: World; pf: PatrolFlight; fx: FakeFx; on: boolean } {
   Math.random = labRng(rngSeed);
   setActiveMutators(getMutatorsForDateStr(date), date);
   const scale = mutatorViewScale();
   setRunSeed(hashString(`orion-daily-${date}`));
-  const w = createWorld(17.8 * scale, 10 * scale, false, 0, "classic", true, false, rules);
+  const w = createWorld((portrait ? 10 : 17.8) * scale, (portrait ? 17.8 : 10) * scale, false, 0, "classic", true, false, rules);
   const pf = new PatrolFlight(fx.fx);
-  const on = pf.launch(w, launchOf({ rules, patrolDate: date }));
+  const on = pf.launch(w, launchOf({ rules, patrolDate: date, ...over }));
   return { w, pf, fx, on };
 }
 
@@ -135,7 +145,7 @@ function step(r: { w: World; pf: PatrolFlight }, input: InputState, read?: (w: W
 }
 
 // ---------------------------------------------------------------- off path
-{
+if (!SHARD) {
   const date = "2026-12-22";
   const a = daily(date, plain(), 7);
   const pilot = (w: World): InputState => moveInput(Math.cos(w.time * 0.9), Math.sin(w.time * 1.3));
@@ -163,50 +173,98 @@ function step(r: { w: World; pf: PatrolFlight }, input: InputState, read?: (w: W
 }
 
 // ---------------------------------------------------------------- schedules: two different pilots
+//
+// Two questions, kept apart. (1) Two pilots who steer differently get one
+// script: compared under the SAME ambient randomness, with no day or channel
+// excused because the old engine drifts there. (2) One pilot who steers the
+// same twice gets one flight: compared under DIFFERENT ambient randomness, with
+// extra page draws between steps and the reduced-effects setting flipped.
 interface Sched {
+  /** The day's script: identical for every pilot. */
   formation: string[];
   pickups: string[];
-  mines: string[];
-  lighthouses: string[];
-  assemblies: string[];
-  hazards: string[];
-  ambient: string[];
-  /** When the flight placed a power itself (rhythm and relief drops). */
   flightDrops: string[];
-  firstPower: string;
+  beats: string[];
+  mines: string[];
+  lighthouseClock: string[];
+  evolutionClock: string[];
+  creatures: string[];
+  hazards: string[];
+  falls: string[];
+  ambient: string[];
   streams: string;
+  /** Reactions to the pilot, by sim time: what they carry is compared, never whether they happened. */
+  lighthouses: Map<string, string>;
+  evolved: Map<string, string>;
+  crowdEvolutions: number;
+  holdOne: string[];
+  firstPower: string;
   unseededPops: number;
   unseededSeen: number;
   closePops: number;
   minPopGap: number;
   focus: number | null;
+  /** The steering, and one digest of the whole sim per second. */
+  inputs: InputState[];
+  trace: string[];
 }
 type Pilot = "skim" | "lazy";
-function fly(date: string, flight: boolean, pilot: Pilot, seconds: number): Sched {
-  const r = daily(date, flight ? withFlight() : plain(), pilot === "skim" ? 101 : 202);
+interface FlyOptions {
+  portrait?: boolean;
+  /** Fly these inputs again instead of steering. */
+  replay?: InputState[];
+  /** Seed of the page's Math.random. */
+  ambient?: number;
+  /** Extra page draws between steps, and reduced effects. */
+  noisy?: boolean;
+}
+const AMBIENT = 101;
+
+/** Everything a pilot could notice, in full precision. */
+function digest(w: World, pf: PatrolFlight): string {
+  let sum = 0;
+  for (const d of w.drones) sum += d.x * 3 + d.y * 7 + d.jitterSeed;
+  for (const p of w.pickups) sum += p.x * 11 + p.y * 13;
+  for (const c of pf.current?.chargers ?? []) sum += c.x * 17 + c.y * 19;
+  return [w.time.toFixed(3), w.score, w.kills, w.grazes, w.phase, pf.focusCount(), w.ship.x, w.ship.y, w.drones.length, w.assemblies.length, sum].join("|");
+}
+
+function fly(date: string, flight: boolean, pilot: Pilot, seconds: number, o: FlyOptions = {}): Sched {
+  const r = daily(date, flight ? withFlight() : plain(), o.ambient ?? AMBIENT, fakeFx(), o.portrait);
   const w = r.w;
+  const direct = mutatorForceAssemblyKind() !== null || mutatorMenagerieActive();
+  const holdOne = mutatorPickupHoldOne();
   const s: Sched = {
     formation: [],
     pickups: [],
-    mines: [],
-    lighthouses: [],
-    assemblies: [],
-    hazards: [],
-    ambient: [],
     flightDrops: [],
-    firstPower: w.pickups[0]?.power ?? "",
+    beats: [],
+    mines: [],
+    lighthouseClock: [],
+    evolutionClock: [],
+    creatures: [],
+    hazards: [],
+    falls: [],
+    ambient: [],
     streams: "",
+    lighthouses: new Map(),
+    evolved: new Map(),
+    crowdEvolutions: 0,
+    holdOne: [],
+    firstPower: w.pickups[0]?.power ?? "",
     unseededPops: 0,
     unseededSeen: 0,
     closePops: 0,
     minPopGap: Infinity,
     focus: null,
+    inputs: [],
+    trace: [],
   };
-  const seenMine = new WeakSet<object>();
-  for (const m of w.mines) seenMine.add(m);
+  const seen = new WeakSet<object>();
+  for (const m of w.mines) seen.add(m);
   const seenTele = new WeakSet<SpawnTelegraph>();
   const t4 = (): string => w.time.toFixed(4);
-  const steps = Math.round(seconds / FIXED_DT);
+  const steps = o.replay?.length ?? Math.round(seconds / FIXED_DT);
   for (let i = 0; i < steps; i++) {
     w.ship.shieldIFrames = 1e9; // both pilots fly the whole span: only their steering differs
     const before = w.spawnTelegraphs.filter((t) => t.unseeded);
@@ -217,17 +275,26 @@ function fly(date: string, flight: boolean, pilot: Pilot, seconds: number): Sche
       }
     }
     const input =
-      pilot === "skim"
+      o.replay?.[i] ??
+      (pilot === "skim"
         ? autopilot({ world: w, chargers: r.pf.current?.chargers ?? [] }, 8, { skim: true })
-        : moveInput(Math.sin(w.time * 0.37) - w.ship.x * 0.05, Math.cos(w.time * 0.23) - w.ship.y * 0.05, 5);
+        : moveInput(Math.sin(w.time * 0.37) - w.ship.x * 0.05, Math.cos(w.time * 0.23) - w.ship.y * 0.05, 5));
+    if (!o.replay) s.inputs.push(input);
     const roster = new Set(w.drones);
+    const evolutionTimer = w.assemblyTimer;
+    const lighthouseTimer = w.lighthouseTimer;
     const ev: World["events"] = [];
     step(r, input, (w) => {
       ev.push(...w.events);
-      // when is shared; where is the pilot's own (a few units toward the
-      // centre from the ship, as in 04c), so only the time is compared
-      for (const e of r.pf.current?.events ?? []) if (e.type === "reliefDrop") s.flightDrops.push(t4());
+      // read before any later step can collect it: what, where and when at creation
+      for (const e of r.pf.current?.events ?? []) {
+        if (e.type !== "reliefDrop") continue;
+        const orb = w.pickups.find((p) => p.x === e.x && p.y === e.y);
+        s.flightDrops.push(`${t4()}:${orb?.power}:${e.x}:${e.y}`);
+      }
     });
+    r.pf.frame(FIXED_DT, true, false, o.noisy === true);
+    if (o.noisy) for (let k = i % 3; k >= 0; k--) Math.random();
     for (const t of before) {
       if (w.spawnTelegraphs.includes(t)) continue;
       s.unseededPops++;
@@ -238,23 +305,44 @@ function fly(date: string, flight: boolean, pilot: Pilot, seconds: number): Sche
         if (gap < SHIP.radius + DRONE.radius * d.scale) s.closePops++;
       }
     }
+    // the clocks jump up on each scheduled event, whether or not it could happen
+    const beat = w.assemblyTimer > evolutionTimer + 1;
+    if (beat) s.evolutionClock.push(`${t4()}:${w.assemblyTimer.toFixed(6)}`);
+    if (w.lighthouseTimer > lighthouseTimer + 1) s.lighthouseClock.push(`${t4()}:${w.lighthouseTimer.toFixed(6)}`);
     for (const e of ev) {
       if (e.type === "formation") s.formation.push(`${t4()}:${e.kind}`);
-      else if (e.type === "pickupSpawn") s.pickups.push(`${t4()}:${e.power}:${e.x.toFixed(3)}:${e.y.toFixed(3)}`);
-      else if (e.type === "lighthouseSpawn") s.lighthouses.push(t4());
-      else if (e.type === "assembly") s.assemblies.push(`${t4()}:${(e as { kind?: string }).kind ?? ""}`);
-      else if (e.type === "floodSurge" || e.type === "lightsOut" || e.type === "ringWarning") s.hazards.push(`${t4()}:${e.type}`);
+      else if (e.type === "pickupSpawn") (holdOne ? s.holdOne : s.pickups).push(holdOne ? e.power : `${t4()}:${e.power}:${e.x.toFixed(6)}:${e.y.toFixed(6)}`);
+      else if (e.type === "lighthouseSpawn") s.lighthouses.set(t4(), w.lighthouses.find((l) => l.x === e.x && l.y === e.y)?.angle.toFixed(6) ?? "gone");
+      else if (e.type === "assembly") {
+        if (direct) s.creatures.push(`${t4()}:${e.kind}`);
+        else if (beat) s.evolved.set(t4(), e.kind);
+        else s.crowdEvolutions++;
+      } else if (e.type === "floodSurge" || e.type === "lightsOut" || e.type === "ringWarning") s.hazards.push(`${t4()}:${e.type}`);
       else if (e.type === "ambientSpawn") s.ambient.push(t4());
     }
     for (const m of w.mines) {
-      if (seenMine.has(m)) continue;
-      seenMine.add(m);
-      s.mines.push(`${t4()}:${m.x.toFixed(3)}:${m.y.toFixed(3)}`);
+      if (seen.has(m)) continue;
+      seen.add(m);
+      s.mines.push(`${t4()}:${m.x.toFixed(6)}:${m.y.toFixed(6)}`);
     }
+    for (const m of w.meteorTelegraphs) {
+      if (seen.has(m)) continue;
+      seen.add(m);
+      s.falls.push(`${t4()}:${m.x.toFixed(6)}:${m.y.toFixed(6)}`);
+    }
+    if (i % 60 === 59 || i === steps - 1) s.trace.push(digest(w, r.pf));
   }
+  s.beats = (r.pf.current?.director?.log ?? []).map((b) => `${b.at.toFixed(4)}:${b.what}:${b.x ?? ""}:${b.y ?? ""}`);
   s.streams = `${rand().toFixed(12)}|${scheduleRand().toFixed(12)}`;
   s.focus = r.pf.focusCount();
   return s;
+}
+
+/** The first difference, short enough to read. */
+function firstDiff(a: string[] | string, b: string[] | string): string {
+  if (typeof a === "string" || typeof b === "string") return `${a} / ${b}`;
+  const i = Array.from({ length: Math.max(a.length, b.length) }, (_, k) => k).find((k) => a[k] !== b[k]);
+  return i === undefined ? "same" : `#${i}: ${a[i]} / ${b[i]}`;
 }
 
 // one date per pool entry (first day it flies, overlays allowed), plus an
@@ -279,33 +367,53 @@ const dates: { date: string; ids: string[] }[] = [];
     }
   }
   dates.unshift({ date: "2026-07-01", ids: getMutatorsForDateStr("2026-07-01").map((m) => m.id) });
-  check("schedule sweep: every pool entry is flown at least once", MUTATOR_POOL.every((m) => dates.some((d) => d.ids.includes(m.id))), MUTATOR_POOL.filter((m) => !dates.some((d) => d.ids.includes(m.id))).map((m) => m.id));
+  if (!SHARD) check("schedule sweep: every pool entry is flown at least once", MUTATOR_POOL.every((m) => dates.some((d) => d.ids.includes(m.id))), MUTATOR_POOL.filter((m) => !dates.some((d) => d.ids.includes(m.id))).map((m) => m.id));
 }
 
-const CHANNELS = ["formation", "pickups", "flightDrops", "mines", "lighthouses", "assemblies", "hazards", "ambient", "streams"] as const;
-const t0 = Date.now();
-let inherent = 0;
-let focusSeen = 0;
-let restricted = 0;
-let standardDrops = 0;
-for (const { date, ids } of dates) {
+/** One script for every pilot of the day, on every day, with no exemption. */
+const SCRIPT = ["formation", "pickups", "flightDrops", "beats", "mines", "lighthouseClock", "evolutionClock", "creatures", "hazards", "falls", "ambient", "streams"] as const;
+interface SweepTotals {
+  focusSeen: number;
+  restricted: number;
+  standardDrops: number;
+  crowdDays: number;
+  holdOneDays: number;
+}
+const totals: SweepTotals = { focusSeen: 0, restricted: 0, standardDrops: 0, crowdDays: 0, holdOneDays: 0 };
+
+function sameScript(label: string, a: Sched, b: Sched): void {
+  const off = SCRIPT.filter((c) => JSON.stringify(a[c]) !== JSON.stringify(b[c]));
+  check(`script ${label}: two different pilots, ${LONG} s, every scheduled event and both seeded streams identical`, off.length === 0, off.map((c) => `${c} ${firstDiff(a[c], b[c])}`).join("; "));
+  // reactions: a scheduled evolution forms, and a lighthouse finds room, only
+  // when the pilot's field allows it. When it does for both, it is the same one.
+  const clash = (x: Map<string, string>, y: Map<string, string>): string[] => [...x].filter(([t, v]) => y.has(t) && y.get(t) !== v).map(([t, v]) => `${t} ${v}/${y.get(t)}`);
+  const evolved = clash(a.evolved, b.evolved);
+  const beams = clash(a.lighthouses, b.lighthouses);
+  check(`reactions ${label}: a scheduled evolution or lighthouse both pilots met has one kind and one angle`, evolved.length === 0 && beams.length === 0, [...evolved, ...beams].join("; "));
+  const powers = new Set([...a.holdOne, ...b.holdOne]);
+  check(`reactions ${label}: hold-one replacements only ever bring the day's one power`, powers.size <= 1, [...powers]);
+}
+
+function sweepDay({ date, ids }: { date: string; ids: string[] }): void {
   const label = `${date} [${ids.join("+") || "no mutator"}]`;
   const fa = fly(date, true, "skim", LONG);
   const fb = fly(date, true, "lazy", LONG);
   const sa = fly(date, false, "skim", LONG);
   const sb = fly(date, false, "lazy", LONG);
-  const off: string[] = [];
-  for (const c of CHANNELS) {
-    const same = (x: Sched, y: Sched): boolean => JSON.stringify(x[c]) === JSON.stringify(y[c]);
-    if (same(fa, fb)) continue;
-    if (!same(sa, sb)) {
-      inherent++;
-      note(`${label}: ${c} differs between pilots in stock too (pilot-dependent before the flight)`);
-      continue;
-    }
-    off.push(c);
-  }
-  check(`schedule ${label}: two different pilots, ${LONG} s, same script with the flight (stock where stock already differs)`, off.length === 0, off.join(", "));
+  sameScript(`${label} landscape`, fa, fb);
+  const drift = SCRIPT.filter((c) => JSON.stringify(sa[c]) !== JSON.stringify(sb[c]));
+  if (drift.length > 0) note(`${label}: switch off, ${drift.join(", ")} still differ between pilots (the old engine, unchanged)`);
+
+  // the same steering again, on another page: other ambient randomness, extra
+  // draws between steps, reduced effects; after three other flights
+  const again = fly(date, true, "skim", LONG, { replay: fa.inputs, ambient: 909, noisy: true });
+  check(`replay ${label} landscape: the same steering gives the same flight, second by second`, fa.trace.join() === again.trace.join(), firstDiff(fa.trace, again.trace));
+  const pa = fly(date, true, "skim", LONG, { portrait: true });
+  const pb = fly(date, true, "lazy", LONG, { portrait: true });
+  sameScript(`${label} portrait`, pa, pb);
+  const pAgain = fly(date, true, "skim", LONG, { portrait: true, replay: pa.inputs, ambient: 909, noisy: true });
+  check(`replay ${label} portrait: the same steering gives the same flight, second by second`, pa.trace.join() === pAgain.trace.join(), firstDiff(pa.trace, pAgain.trace));
+
   // Monopower, Passage and hold-one days (and any day with its own power
   // rules): the flight places no power at all, so the drops are stock's
   setActiveMutators(getMutatorsForDateStr(date), date);
@@ -314,17 +422,196 @@ for (const { date, ids } of dates) {
   clearActiveMutators();
   if (!std) {
     check(`powers ${label}: a restricted-drop day gets no power from the flight, and stock's first orb`, fa.flightDrops.length === 0 && fb.flightDrops.length === 0 && fa.firstPower === sa.firstPower, { drops: fa.flightDrops.length + fb.flightDrops.length, first: [fa.firstPower, sa.firstPower] });
-    restricted++;
-  } else if (fa.flightDrops.length > 0) standardDrops++;
+    totals.restricted++;
+  } else if (fa.flightDrops.length > 0) totals.standardDrops++;
   if (zero) check(`zero ambient ${label}: the flight pops no drone of its own and adds no ambient`, fa.unseededSeen === 0 && fb.unseededSeen === 0 && JSON.stringify(fb.ambient) === JSON.stringify(sb.ambient), { seen: fa.unseededSeen + fb.unseededSeen, ambient: [fb.ambient.length, sb.ambient.length] });
-  check(`pops ${label}: no flight drone pops on the pilot (lethal first frame)`, fa.closePops === 0 && fb.closePops === 0, { close: fa.closePops + fb.closePops, min: Math.min(fa.minPopGap, fb.minPopGap) });
+  const pops = [fa, fb, pa, pb];
+  check(`pops ${label}: no flight drone pops on the pilot (lethal first frame)`, pops.every((f) => f.closePops === 0), { close: pops.map((f) => f.closePops), min: Math.min(...pops.map((f) => f.minPopGap)) });
   check(`focus count ${label}: a number with the flight, null without`, typeof fa.focus === "number" && typeof fb.focus === "number" && sa.focus === null && sb.focus === null);
-  if ((fa.focus ?? 0) > 0) focusSeen++;
+  if ((fa.focus ?? 0) > 0) totals.focusSeen++;
+  if (fa.crowdEvolutions !== fb.crowdEvolutions) totals.crowdDays++;
+  if (fa.holdOne.length > 0) totals.holdOneDays++;
+
+  // a real autopilot flight, free to die, within the server's ceiling
+  const f = daily(date, withFlight(), 77);
+  for (let i = 0; i < Math.round(LONG / FIXED_DT) && f.w.phase === "playing"; i++) {
+    step(f, autopilot({ world: f.w, chargers: f.pf.current!.chargers }, 8, { skim: true }));
+  }
+  if (f.w.time >= 3) {
+    const names = ids.map((id) => MUTATOR_POOL.find((m) => m.id === id)!.name);
+    const v = validateRun({ score: Math.round(f.w.score), timeSurvived: f.w.time, kills: f.w.kills, maxMultiplier: f.w.maxMultiplier, mode: "desktop", gameMode: "classic", mutatorNames: names });
+    check(`ceiling ${label}: an autopilot flight passes validateRun`, v === null, v);
+  }
 }
-note(`schedule sweep: ${dates.length} days x 4 flights x ${LONG} s in ${((Date.now() - t0) / 1000).toFixed(0)} s; ${inherent} channel(s) pilot-dependent in stock`);
-check("schedule sweep: the skimming pilot opened FOCUS on some days", focusSeen > 0, focusSeen);
-check("schedule sweep: restricted-drop days were flown, and standard days do get the flight's drops", restricted > 0 && standardDrops > 0, { restricted, standardDrops });
+
+const RESULT = "@@sweep ";
+if (SHARD) {
+  dates.forEach((d, i) => {
+    if (i % SHARD[1] === SHARD[0]) sweepDay(d);
+  });
+  console.log(RESULT + JSON.stringify({ passes, failures, totals }));
+  process.exit(0);
+}
+const t0 = Date.now();
+const JOBS = Math.max(1, Number(process.env.ORION_PF_JOBS) || Math.min(6, Math.floor(os.cpus().length / 2)));
+const shards = Array.from({ length: JOBS }, (_, k) =>
+  new Promise<{ out: string; code: number | null }>((done) => {
+    const child = spawn(process.execPath, [...process.execArgv, process.argv[1]], { env: { ...process.env, ORION_PF_SHARD: `${k}/${JOBS}` }, stdio: ["ignore", "pipe", "inherit"] });
+    let out = "";
+    child.stdout.on("data", (b) => (out += b));
+    child.on("close", (code) => done({ out, code }));
+  }),
+);
 check("pops: the clearance a shared pop keeps is wider than contact", SHARED_POP_CLEARANCE > SHIP.radius + DRONE.radius);
+
+// ---------------------------------------------------------------- the flight's own randomness
+{
+  const seedless = Math.random;
+  const day = "2026-12-22";
+  const run = (date: string, ambient: number): string => fly(date, true, "lazy", 45, { ambient }).trace.join();
+  const first = run(day, 1);
+  const other = run("2026-12-24", 2);
+  check("randomness: the same day flies the same again after another day was flown", run(day, 3) === first && other !== first);
+
+  // the page's Math.random is neither replaced nor drawn by the flight
+  let draws = 0;
+  const r = daily(day, withFlight(), 5);
+  const page = (): number => (draws++, 0.25);
+  Math.random = page;
+  const flight = new PatrolFlight(r.fx.fx);
+  const on = flight.launch(r.w, launchOf({ patrolDate: day }));
+  let kept = true;
+  for (let i = 0; i < Math.round(60 / FIXED_DT); i++) {
+    r.w.ship.shieldIFrames = 1e9;
+    flight.tick(r.w, moveInput(Math.cos(r.w.time), Math.sin(r.w.time * 0.7), 8), FIXED_DT);
+    r.w.events.length = 0;
+    flight.drain();
+    kept &&= Math.random === page;
+  }
+  check("randomness: 60 s of flight never replaces or draws the page's Math.random", on && kept && draws === 0, draws);
+
+  // an exception inside a step puts the page's source back
+  let threw = false;
+  const events = r.w.events;
+  Object.defineProperty(r.w, "events", { configurable: true, get: () => { throw new Error("mid-step"); } });
+  try {
+    flight.tick(r.w, moveInput(1, 0), FIXED_DT);
+  } catch {
+    threw = true;
+  }
+  Object.defineProperty(r.w, "events", { configurable: true, writable: true, value: events });
+  check("randomness: a step that throws still hands the source back", threw && simRand() === 0.25 && draws === 1, draws);
+  const off = daily(day, plain(), 5);
+  draws = 0;
+  Math.random = page;
+  for (let i = 0; i < 600; i++) step(off, moveInput(1, 0));
+  check("randomness: with the switch off the engine still draws the page's own, as before", draws > 0 && !off.w.flightCourse);
+  Math.random = seedless;
+}
+
+// ---------------------------------------------------------------- bonus drops: same power, spot and time for everyone
+{
+  // both relief orders, and both opening powers' follow-ups, among these days
+  const days = ["2026-12-22", "2026-12-23", "2026-12-24", "2026-12-26", "2026-12-28"].filter((d) => {
+    setActiveMutators(getMutatorsForDateStr(d), d);
+    return standardDropDay();
+  });
+  const kinds = new Set<string>();
+  const bad: string[] = [];
+  let taken = 0;
+  let compared = 0;
+  for (const date of days) {
+    for (const portrait of [false, true]) {
+      // where the ship is held and what it has banked, then one that sits on each drop
+      const pilots: { shield: boolean; at: (w: World) => [number, number] }[] = [
+        { shield: false, at: () => [0, 0] },
+        { shield: true, at: () => [0, 0] },
+        { shield: true, at: (w) => [w.viewW / 2 - 0.6, w.viewH / 2 - 0.6] },
+        { shield: false, at: (w) => [-w.viewW / 2 + 0.6, 0] },
+      ];
+      let shared: string | null = null;
+      let spots: { x: number; y: number }[] = [];
+      for (let k = 0; k <= pilots.length; k++) {
+        const r = daily(date, withFlight(), AMBIENT, fakeFx(), portrait);
+        const w = r.w;
+        const drops: string[] = [];
+        const mine: { x: number; y: number }[] = [];
+        let droppedAt = -99;
+        for (let i = 0; i < Math.round(80 / FIXED_DT); i++) {
+          const pilot = pilots[k];
+          // the last pilot waits on the next spot, and stays a moment once it has dropped
+          const spot = w.time - droppedAt < 0.2 ? spots[drops.length - 1] : spots[drops.length];
+          const at = pilot ? pilot.at(w) : [spot?.x ?? 0, spot?.y ?? 0];
+          [w.ship.x, w.ship.y] = at;
+          w.ship.vx = w.ship.vy = 0;
+          w.ship.shieldIFrames = 1e9;
+          w.powers.shieldActive = pilot?.shield ?? true;
+          step(r, moveInput(0, 0), (w) => {
+            for (const e of r.pf.current!.events) {
+              if (e.type !== "reliefDrop") continue;
+              const orb = w.pickups.find((p) => p.x === e.x && p.y === e.y)!;
+              drops.push(`${w.time.toFixed(4)}:${orb.power}:${e.x}:${e.y}`);
+              mine.push({ x: e.x, y: e.y });
+              droppedAt = w.time;
+              kinds.add(orb.power);
+              const inset = PICKUPS.edgeInset;
+              if (Math.abs(e.x) > w.viewW / 2 - inset || Math.abs(e.y) > w.viewH / 2 - inset) bad.push(`${date}: ${e.x},${e.y} outside the field`);
+              if (orb.vx || orb.vy) bad.push(`${date}: drifts`);
+            }
+            if (!pilot) taken += w.events.filter((e) => e.type === "pickup" && mine.some((m) => m.x === e.x && m.y === e.y)).length;
+          });
+        }
+        const got = drops.join(" ");
+        if (shared === null) {
+          shared = got;
+          spots = mine;
+          if (drops.map((d) => Number(d.split(":")[0]).toFixed(1)).join() !== "22.6,42.0,79.0") bad.push(`${date}: times ${got}`);
+        } else if (got !== shared) bad.push(`${date} ${portrait ? "portrait" : "landscape"} pilot ${k}: ${got} / ${shared}`);
+        compared += drops.length;
+      }
+    }
+  }
+  check("bonus drops: one power, spot and time for every shield and position, at 22.6, 42 and 79 s, inside the walls", bad.length === 0 && days.length >= 3 && compared === days.length * 2 * 5 * 3, bad.slice(0, 3).join("; ") || { days: days.length, compared });
+  check("bonus drops: a pilot already on the spot collects it, and the drop is the same", taken === days.length * 2 * 3, taken);
+  check("bonus drops: shield and shockwave both turn up across days", kinds.has("shield") && kinds.has("shockwave"), [...kinds]);
+}
+
+// ---------------------------------------------------------------- THE LIGHTHOUSE: a full field spends the same draws
+{
+  const date = "2026-12-25";
+  const trial = (rules: RunRules, clear: boolean, portrait: boolean, over: Partial<FlightLaunch> = {}): { next: string; flown: boolean } => {
+    const { w } = daily(date, rules, 94, fakeFx(), portrait, over);
+    const spawn = (): void => {
+      w.lighthouseTimer = FIXED_DT;
+      updateLighthouses(w, FIXED_DT);
+    };
+    for (let i = 0; i < LIGHTHOUSE.maxActive; i++) spawn();
+    if (clear) killLighthouse(w, w.lighthouses[0]);
+    spawn(); // full: skipped. One down: lands.
+    const drops: string[] = [];
+    for (let i = 0; i < 3; i++) {
+      w.events.length = 0;
+      w.pickupTimer = FIXED_DT;
+      updatePickups(w, FIXED_DT);
+      for (const e of w.events) if (e.type === "pickupSpawn") drops.push(`${e.power}:${e.x}:${e.y}:${w.pickupTimer}`);
+    }
+    spawn();
+    return { next: [...drops, w.lighthouseTimer, rand(), scheduleRand()].join("|"), flown: w.flightCourse === true };
+  };
+  for (const portrait of [false, true]) {
+    const at = portrait ? "portrait" : "landscape";
+    const on = [trial(withFlight(), false, portrait), trial(withFlight(), true, portrait)];
+    check(`lighthouse ${at}: full or one destroyed, the flight's next powers, interval and both streams are the same`, on[0].next === on[1].next && on.every((r) => r.flown), on);
+    for (const [name, rules, over] of [
+      ["switch off", plain(), {}],
+      ["the app on a flight row", withFlight(), { appBuild: true }],
+      ["an archive day on a flight row", withFlight(), { archive: true }],
+    ] as [string, RunRules, Partial<FlightLaunch>][]) {
+      const off = [trial(rules, false, portrait, over), trial(rules, true, portrait, over)];
+      check(`lighthouse ${at}: ${name} keeps the old skip (no draw), and never flies the course`, off[0].next !== off[1].next && off.every((r) => !r.flown));
+    }
+  }
+}
 
 // ---------------------------------------------------------------- FOCUS on the production path
 {
@@ -379,9 +666,8 @@ check("pops: the clearance a shared pop keeps is wider than contact", SHARED_POP
   f.pf.frame(1 / 60, true, false, false);
   check("overlay: drawn while the flight plays", f.pf.overlay(1, 0) !== null);
   check("focus count: counts activations (this flight opened one)", f.pf.focusCount() === lf.focus.activations && lf.focus.activations >= 1);
-  // a hidden tab stops the page's frame loop: no frame() call, nothing advances on its own clock
-  const before = JSON.stringify([lf.focus.phase, lf.focus.elapsed, f.w.time]);
-  check("hidden tab: no sim or cue time passes without a step", JSON.stringify([lf.focus.phase, lf.focus.elapsed, f.w.time]) === before);
+  // a hidden tab: the real page's visibility handler, pause and music are flown
+  // in scripts/test-patrol-flight-page.ts
 }
 
 // ---------------------------------------------------------------- slowed detail
@@ -416,19 +702,7 @@ check("pops: the clearance a shared pop keeps is wider than contact", SHARED_POP
   const verdict = validateRun({ score: Math.round(w.score), timeSurvived: w.time, kills: w.kills, maxMultiplier: w.maxMultiplier, mode: "desktop", gameMode: "classic", mutatorNames: names });
   check("ceiling: a charger-ramming flight passes validateRun", verdict === null && rams > 10, { verdict, rams, score: w.score, kills: w.kills, time: w.time.toFixed(1) });
 
-  // and real autopilot flights on every swept day pass it too
-  const bad: string[] = [];
-  for (const { date, ids } of dates) {
-    const f = daily(date, withFlight(), 77);
-    for (let i = 0; i < Math.round(LONG / FIXED_DT) && f.w.phase === "playing"; i++) {
-      step(f, autopilot({ world: f.w, chargers: f.pf.current!.chargers }, 8, { skim: true }));
-    }
-    if (f.w.time < 3) continue;
-    const names = ids.map((id) => MUTATOR_POOL.find((m) => m.id === id)!.name);
-    const v = validateRun({ score: Math.round(f.w.score), timeSurvived: f.w.time, kills: f.w.kills, maxMultiplier: f.w.maxMultiplier, mode: "desktop", gameMode: "classic", mutatorNames: names });
-    if (v !== null) bad.push(`${date}: ${v}`);
-  }
-  check("ceiling: autopilot flights on every swept day pass validateRun", bad.length === 0, bad.join("; "));
+  // real autopilot flights on every swept day pass it too: see sweepDay
 }
 
 // ---------------------------------------------------------------- shipping wiring (main.ts)
@@ -445,6 +719,23 @@ check("pops: the clearance a shared pop keeps is wider than contact", SHARED_POP
 }
 
 clearActiveMutators();
+
+// ---------------------------------------------------------------- the sweep's results
+for (const { out, code } of await Promise.all(shards)) {
+  const lines = out.trimEnd().split("\n");
+  const last = lines.at(-1)?.startsWith(RESULT) ? JSON.parse(lines.pop()!.slice(RESULT.length)) : null;
+  console.log(lines.join("\n"));
+  check("schedule sweep: this part ran to its end", code === 0 && last !== null, code);
+  if (!last) continue;
+  passes += last.passes;
+  failures += last.failures;
+  for (const k of Object.keys(totals) as (keyof SweepTotals)[]) totals[k] += last.totals[k];
+}
+note(`schedule sweep: ${dates.length} days x 9 flights x ${LONG} s in ${((Date.now() - t0) / 1000).toFixed(0)} s (${JOBS} processes)`);
+note(`reactions to the pilot, left out of the script: crowd-pressure evolutions differ on ${totals.crowdDays} days, hold-one replacements on ${totals.holdOneDays} days, and where a lighthouse stands (the far side from the ship)`);
+check("schedule sweep: the skimming pilot opened FOCUS on some days", totals.focusSeen > 0, totals.focusSeen);
+check("schedule sweep: restricted-drop days were flown, and standard days do get the flight's drops", totals.restricted > 0 && totals.standardDrops > 0, totals);
+
 console.log(`\n${passes} passed, ${failures} failed`);
 if (failures > 0) process.exit(1);
 console.log("All patrol-flight checks passed.");
