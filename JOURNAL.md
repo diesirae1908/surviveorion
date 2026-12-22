@@ -4,6 +4,30 @@ Newest first. Every substantive change gets a dated entry here (what changed,
 why, commit hash, follow-ups), committed together with the work. See
 `AGENTS.md` -> "Recording your work".
 
+## 2026-12-22 PT | Day report, Talk to the creator, What's new dot (default off, ui.lobby)
+
+Local only, on `sam/orion-flight-lab-dec21` over 5f227c1, per Sam's brief `reports/orion-daily-2026-12-22/report-and-contact.md` (with its review amendments) and `player-experience.md`. Commits 43951fd, f777164, a68f218, 49d2e37.
+
+**Switches.** Three new params on the existing client switch `ui.lobby`: `dayReport`, `creatorContact`, `updatesDot`. All `false` in the registry defaults, read with `=== true`, and off in app binaries (`dayUiFeatures` in `src/flags.ts`). They need the `ui.lobby` row itself on. They are independent of `overdrive.dailyFlight`: the page test runs UI on with flight off, both on, and both off.
+
+**What ships**
+- `src/dayReport.ts` (new): the day's measurements (score, seconds, Focus per ranked attempt) for one date and one verified owner only, one record kept, replaced when the day or the owner changes, page memory when storage is refused. `buildDayReport` shows longest flight and Focus only when every ranked run of the day was measured here, and Focus only when every run had it and the total is above zero. Rank only from the filing snapshot, labelled "on the board at filing". The delta only against the previous Pacific date, same signed-in account, same rules key (overdrive and daily.fairness versions).
+- `src/ui.ts`: Patrol Complete takes an optional report: gold best, "Run N", detail lines, Share best and Fly unranked (each press rechecks patrol date, account and eligibility, otherwise the card switches to its closed state), and a next patrol line on the Pacific clock. The card is a dialog with Escape, a focus trap and focus return (also with the switch off). Talk to the creator: lobby row, menu, settings and both result layouts open the existing feedback form with labels, a privacy line, one send at a time, no late reply over a closed form, and the plain success line. What's new: an unread dot from the existing read marker, never an automatic popup over Patrol Complete, and a short card when the feed cannot load.
+- `src/main.ts`: `showGameOverUi` records a measure only for a ranked daily run of the day's own verified owner, and `dropCappedRun` drops it again. A flight finished after midnight that was filed as that day's last ranked run shows the old day's card closed, with no share, no launch and no marker for the new day.
+- `src/updates.ts`, `public/updates.json`: the `updates` array is untouched for builds already out. A new `upcoming` array holds entries that name the features they need (`dailyFlight`, `dayReport`, `creatorContact`) and show only when those resolve on.
+- `server/admin.html`: feedback split into All / Player messages / Crash reports with counts, local filter, repeated subjects and an accurate window label.
+- `src/save.ts`: the Patrol Complete shown marker falls back to page memory.
+
+**Tests.** New `scripts/test-day-report.ts` (21 groups) and `scripts/test-day-report-page.ts` (103 checks, real client on the fake page). Fixture-only edits: stand-ins for the new main.ts names in test-result-board, test-archive-isolation and test-challenge-flight; test-tilt-launch reads `lobbyFeed`; test-updates looks for `feedAutoShow`.
+
+**Rollout (Sam).** Turn on with a `ui.lobby` row carrying the three params `true`; roll back by turning them off. When the features go live, move the matching `upcoming` entry into `updates` with that day's date.
+
+**Limitations and follow-ups**
+- One read marker, so only the newest What's new entry shows. If the flight goes on before the UI, the "last word" entry stays hidden behind it.
+- Measurements start when `dayReport` is on, so a day it is enabled mid-day shows no longest or Focus line.
+- Any new overdrive or fairness row version counts as a rules change and hides the delta.
+- The `upcoming` dates are fixed at 2026-12-22.
+
 ## 2026-12-22 PT | The 04c flight in the real Daily Patrol (default off, overdrive.dailyFlight gen 4)
 
 Local only, on `sam/orion-flight-lab-dec21` over 99b9753, per Sam's brief `reports/orion-daily-2026-12-22/gameplay-builder.md` and Sam's source-review note. Lucas loved 04c, especially the breathing time. The real web Daily Patrol and its unranked practice of the same course now fly it on the production play loop, behind a default-off switch. No server, score route, schema, auth, admin, native or mutator-pool change. Commit: d4cfa3f.
