@@ -651,8 +651,9 @@
 
 /* Smallest phones, only while the talk row is there (ui.lobby creatorContact / updatesDot): the same
    parts closer together, so Launch, Talk to the creator and What's new clear the tab bar on an
-   ordinary day. Longer days still scroll. Tap targets keep their size. */
-@media (orientation: portrait) and (max-width: 899px) and (max-height: 600px) {
+   ordinary day. Longer days still scroll. Tap targets keep their size. The emblem takes the height a
+   taller screen gives back, up to its ordinary short-phone size. */
+@media (orientation: portrait) and (max-width: 899px) and (max-height: 680px) {
   .lobby-v3:has(.lobby-talk-row) .v3-main {
     gap: 6px;
   }
@@ -664,8 +665,8 @@
   }
 
   .lobby-v3:has(.lobby-talk-row) .v3-emblem {
-    --emblem: 56px !important;
-    height: 60px;
+    --emblem: clamp(56px, calc(100dvh - 544px), 124px) !important;
+    height: calc(var(--emblem) + 4px);
   }
 
   .lobby-v3:has(.lobby-talk-row) .v3-launch {

@@ -2537,7 +2537,7 @@ export class Ui {
     const train = document.createElement("button");
     train.type = "button";
     train.className = "v3-train";
-    train.textContent = "TRAINING GROUND ›";
+    train.textContent = "TRAINING GROUND\u00a0›";
     train.addEventListener("click", () => this.cb.onTraining());
     row.appendChild(train);
     return row;

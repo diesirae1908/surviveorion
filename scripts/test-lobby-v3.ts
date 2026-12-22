@@ -190,11 +190,22 @@ check("tab bar is 56 px with 44 px targets", /height: 56px/.test(cssSource) && /
   // the smallest phones: every compact rule needs the talk row, and none hides a part or shrinks a target
   const compact = [...cssSource.matchAll(/@media \(orientation: (portrait|landscape)\)([^{]*)\{\n([\s\S]*?)\n\}/g)];
   check("two compact layouts, one per orientation", compact.map((c) => c[1]).join() === "portrait,landscape");
-  check("they stop below 390 x 740 and desktop", compact.every((c) => /max-width: 899px/.test(c[2]) && Number(c[2].match(/max-height: (\d+)px/)?.[1]) <= 600));
+  const upTo = Object.fromEntries(compact.map((c) => [c[1], Number(c[2].match(/max-height: (\d+)px/)?.[1])]));
+  check("they stop below 390 x 740 and desktop", compact.every((c) => /max-width: 899px/.test(c[2])) && upTo.portrait < 740 && upTo.landscape <= 600, upTo);
+  // at 320 wide the ordinary layout puts the talk row at 570 to 614 px (PM render of WHEELHOUSE) and the tab bar takes 56
+  check("the upright one reaches every height where the tab bar would cover the talk row", upTo.portrait >= 614 + 56, upTo);
+  // its emblem gives back height as the screen gets it: 56 px as before up to 600, never past the 124 of the ordinary short phone
+  const [, low, less, high] = /--emblem: clamp\((\d+)px, calc\(100dvh - (\d+)px\), (\d+)px\)/.exec(compact[0]?.[3] ?? "")?.map(Number) ?? [];
+  const emblem = (h: number): number => Math.max(low, Math.min(h - less, high));
+  check("the smallest phones keep the 56 px emblem", emblem(568) === 56 && emblem(600) === 56, [low, less, high]);
+  // the emblem box alone went from 132 px (124 + 8) to the emblem + 4: with it, the row clears the bar at every height above 600
+  const under = Array.from({ length: upTo.portrait - 600 }, (_, i) => 601 + i).filter((h) => 614 - (132 - emblem(h) - 4) > h - 56 + 54);
+  check("and a taller one still clears the bar", high <= 124 && under.length === 0, under.slice(0, 3));
   const selectors = compact.flatMap((c) => c[3].replace(/\/\*[\s\S]*?\*\//g, "").split("}").map((r) => r.split("{")[0].trim()).filter(Boolean)).flatMap((s) => s.split(",").map((x) => x.trim()));
   check("only with the talk row in the lobby", selectors.length > 10 && selectors.every((s) => /^\.lobby-v3(:has\(\.lobby-talk-row\)| \.lobby-talk-row$)/.test(s)), selectors.filter((s) => !s.includes("lobby-talk-row")).join());
   check("nothing hidden, no tap target or order touched", compact.every((c) => !/display: none|visibility|min-height|\border:|button/.test(c[3])));
 }
+check("the Training Ground arrow never wraps alone", uiSource.includes('"TRAINING GROUND\\u00a0›"'));
 check("no em dash in the new files", !fs.readFileSync(path.join(srcDir, "lobby", "lobbyV3.ts"), "utf8").includes("—") && !cssSource.includes("—"));
 
 if (failures > 0) {
