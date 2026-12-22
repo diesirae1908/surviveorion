@@ -99,6 +99,23 @@ export interface OverlayFrame {
   viewH: number;
   /** Notch inset reaching into the field (css px). */
   safeTop: number;
+  /** Where this frame's HUD paints, in the field's css box: overlay words and labels stay off it. */
+  hud: readonly HudBox[];
+}
+
+/** What the HUD shows this frame and where, worked out once before anything on screen is painted. */
+interface HudFrame {
+  hud: HudParams | null;
+  mutators: ReturnType<typeof getActiveMutators>;
+  scorePx: number;
+  lay: HudLayout | null;
+  timeText: string;
+  warning: ReturnType<typeof mutatorWindShiftWarning>;
+  paceOn: boolean;
+  boxes: HudTextBoxes;
+  /** Active power timers, bottom-left: name, seconds left, full length, color. */
+  powers: [string, number, number, string][];
+  powerRect: HudBox;
 }
 
 /**
@@ -463,7 +480,7 @@ export class Renderer {
     this.drawMissiles(world, opts.alpha);
     this.drawDrones(world, opts.alpha, opts.flags.overdriveFx, streakFx);
     if (opts.showShip && world.phase === "playing") this.drawShip(world, opts);
-    if (opts.overlay) opts.overlay.world(ctx, this.overlayFrame(dpr));
+    if (opts.overlay) opts.overlay.world(ctx, this.overlayFrame(dpr, []));
     particles.draw(
       ctx,
       {
@@ -491,13 +508,14 @@ export class Renderer {
     }
     feel.drawOverlay(ctx, world, opts);
     ctx.restore();
+    const hudFrame = opts.showHud ? this.hudFrame(world, opts) : null;
     if (opts.overlay) {
       ctx.save();
-      opts.overlay.screen(ctx, this.overlayFrame(dpr));
+      opts.overlay.screen(ctx, this.overlayFrame(dpr, hudFrame ? this.hudBoxes(world, opts, hudFrame) : []));
       ctx.restore();
       ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
     }
-    if (opts.showHud) this.drawHud(world, opts);
+    if (hudFrame) this.drawHud(world, opts, hudFrame);
     else {
       const pauseBtn = typeof document !== "undefined" ? document.getElementById("pause-btn") : null;
       if (pauseBtn instanceof HTMLElement) pauseBtn.style.opacity = "1";
@@ -522,7 +540,7 @@ export class Renderer {
     }
   }
 
-  private overlayFrame(dpr: number): OverlayFrame {
+  private overlayFrame(dpr: number, hud: readonly HudBox[]): OverlayFrame {
     const f = this.field;
     return {
       dpr,
@@ -533,7 +551,21 @@ export class Renderer {
       viewW: this.viewW,
       viewH: this.viewH,
       safeTop: Math.max(0, this.safe.top - f.oy),
+      hud: hud.map((b) => ({ ...b, x: b.x - f.ox, y: b.y - f.oy })),
     };
+  }
+
+  /**
+   * Every box the HUD paints this frame, for the overlay. On a wind day the
+   * line under the mutator name is kept free between warnings too, so nothing
+   * placed under the clock jumps when one starts.
+   */
+  private hudBoxes(world: World, opts: RenderOpts, h: HudFrame): HudBox[] {
+    const b = h.boxes;
+    const out = [b.score, b.mult, b.chain, b.bar, b.best, b.time, b.dailyLabel, b.subtitle, b.warning, b.pace, b.pause];
+    if (opts.daily && b.subtitle && !b.warning && mutatorWindVector(world.time)) out.push({ ...b.subtitle, y: b.subtitle.y + 16 });
+    if (h.powers.length > 0) out.push(h.powerRect);
+    return out.filter((x) => x !== null);
   }
 
   /** RED ALERT flavor: a slow-pulsing red edge glow, clipped to the field. */
@@ -3204,29 +3236,16 @@ export class Renderer {
     return this.shipOverlapsRect(ship, rect) ? HUD_UNDER_SHIP_ALPHA : 1;
   }
 
-  private drawHud(world: World, opts: RenderOpts): void {
+  /** The HUD's texts and boxes for this frame (measures only, paints nothing). */
+  private hudFrame(world: World, opts: RenderOpts): HudFrame {
     const { ctx } = this;
     const padTop = 18 + this.safe.top;
     const pad = 18 + this.safe.left;
     const mutators = opts.daily ? getActiveMutators() : [];
-    const ship = world.ship;
-    const playing = world.phase === "playing";
     // Rising Gold HUD (ui.hud): same corners, new score block. null = today's HUD.
     const hud = opts.flags.hud;
-    this.hudFlag = hud;
     const scorePx = this.cssW >= 768 ? SCORE_PX_DESKTOP : SCORE_PX_PHONE;
     const lay = hud ? hudLayout(this.cssW, this.cssH, this.safe, opts.daily, scorePx) : null;
-    const leftRect = lay ? lay.leftRect : { x: 0, y: 0, w: 240, h: padTop + 78 };
-    const centerBottom = opts.daily ? padTop + 76 : padTop + 28;
-    const centerRect = { x: this.cssW / 2 - 160, y: 0, w: 320, h: centerBottom };
-    const pauseRect = {
-      x: this.cssW - 72 - this.safe.right,
-      y: this.safe.top,
-      w: 72,
-      h: 72,
-    };
-
-    ctx.textBaseline = "top";
 
     // every top-HUD text box for this frame (bug 4 collision fixes + pace chip)
     const scoreText = Math.floor(world.score).toLocaleString();
@@ -3234,7 +3253,8 @@ export class Renderer {
     const warning = opts.daily ? mutatorWindShiftWarning(world.time) : null;
     const mins = Math.floor(world.time / 60);
     const secs = Math.floor(world.time % 60);
-    const paceOn = !!(hud && (hud.paceChip || opts.pace?.vs) && opts.daily && playing && opts.pace);
+    const timeText = `${mins}:${secs.toString().padStart(2, "0")}`;
+    const paceOn = !!(hud && (hud.paceChip || opts.pace?.vs) && opts.daily && world.phase === "playing" && opts.pace);
     const risingPx = lay ? fitScorePx(scoreText.length, lay.scoreMaxW, scorePx) : 28;
     const boxes = hudTextBoxes(
       { w: this.cssW, h: this.cssH },
@@ -3253,7 +3273,7 @@ export class Renderer {
             : null,
         bestText: `BEST ${Math.floor(opts.bestScore).toLocaleString()}`,
         bestY: lay ? lay.bestY : padTop + 60,
-        timeText: `${mins}:${secs.toString().padStart(2, "0")}`,
+        timeText,
         daily: opts.daily,
         subtitle: mutators.length > 0 ? mutators.map((mut) => mut.name).join(" + ") : null,
         warning: warning ? `CURRENT TURNING  ${warning.secondsLeft.toFixed(1)}` : null,
@@ -3264,6 +3284,80 @@ export class Renderer {
         return ctx.measureText(text).width;
       },
     );
+    const powers = this.powerTimers(world);
+    const powerRect = {
+      x: 0,
+      y: this.cssH - pad - this.safe.bottom - powers.length * 24 - 8,
+      w: 230,
+      h: powers.length * 24 + 16,
+    };
+    return { hud, mutators, scorePx, lay, timeText, warning, paceOn, boxes, powers, powerRect };
+  }
+
+  /** Active power timers for the bottom-left list. */
+  private powerTimers(world: World): HudFrame["powers"] {
+    const powers: HudFrame["powers"] = [];
+    const p = world.powers;
+    if (p.shieldActive) powers.push(["SHIELD", 1, 1, POWER_COLORS.shield]);
+    if (p.starshellTimer > 0)
+      powers.push([
+        "STARSHELL: RAM!",
+        p.starshellTimer,
+        POWERS.starshell.duration * mutatorStarshellDurationScale(),
+        POWER_COLORS.starshell,
+      ]);
+    if (p.magnetPending > 0 || world.pickups.some((pu) => pu.magnetized))
+      powers.push(["MAGNET", 1, 1, POWER_COLORS.magnet]);
+    if (p.afterburnerCharge > 0)
+      powers.push([
+        "AFTERBURNER",
+        POWERS.afterburner.chargeTime - p.afterburnerCharge,
+        POWERS.afterburner.chargeTime,
+        POWER_COLORS.afterburner,
+      ]);
+    if (p.pulseTimer > 0)
+      powers.push(["PULSE", p.pulseTimer, POWERS.pulse.chargeTime, POWER_COLORS.pulse]);
+    if (p.ionTimer > 0)
+      powers.push(["ION", p.ionTimer, POWERS.ion.chargeTime, POWER_COLORS.ion]);
+    if (p.thunderTimer > 0)
+      powers.push(["THUNDER", p.thunderTimer, POWERS.thunder.chargeTime, POWER_COLORS.thunder]);
+    if (p.autocannonTimer > 0)
+      powers.push([
+        "AUTOCANNON",
+        p.autocannonTimer,
+        POWERS.autocannon.duration,
+        POWER_COLORS.autocannon,
+      ]);
+    if (p.meteorTimer > 0)
+      powers.push(["METEORS", p.meteorTimer, POWERS.meteors.duration, POWER_COLORS.meteors]);
+    if (p.razorTimer > 0)
+      powers.push(["RAZOR", p.razorTimer, POWERS.razor.duration, POWER_COLORS.razor]);
+    if (p.cloakTimer > 0)
+      powers.push(["CLOAK", p.cloakTimer, POWERS.cloak.duration, POWER_COLORS.cloak]);
+    if (p.afterburnerGrace > 0 && p.afterburnerDash <= 0)
+      powers.push(["DASH GRACE", p.afterburnerGrace, POWERS.afterburner.arrivalInvulnTime, POWER_COLORS.afterburner]);
+    return powers;
+  }
+
+  private drawHud(world: World, opts: RenderOpts, frame: HudFrame): void {
+    const { ctx } = this;
+    const { hud, mutators, scorePx, lay, timeText, warning, paceOn, boxes, powers, powerRect } = frame;
+    const padTop = 18 + this.safe.top;
+    const pad = 18 + this.safe.left;
+    const ship = world.ship;
+    const playing = world.phase === "playing";
+    this.hudFlag = hud;
+    const leftRect = lay ? lay.leftRect : { x: 0, y: 0, w: 240, h: padTop + 78 };
+    const centerBottom = opts.daily ? padTop + 76 : padTop + 28;
+    const centerRect = { x: this.cssW / 2 - 160, y: 0, w: 320, h: centerBottom };
+    const pauseRect = {
+      x: this.cssW - 72 - this.safe.right,
+      y: this.safe.top,
+      w: 72,
+      h: 72,
+    };
+
+    ctx.textBaseline = "top";
 
     ctx.save();
     if (playing) ctx.globalAlpha = this.hudAlpha(ship, leftRect);
@@ -3305,7 +3399,7 @@ export class Renderer {
     ctx.textAlign = "center";
     ctx.fillStyle = PALETTE.goldPale;
     ctx.font = canvasFont("22px");
-    ctx.fillText(`${mins}:${secs.toString().padStart(2, "0")}`, this.cssW / 2, padTop);
+    ctx.fillText(timeText, this.cssW / 2, padTop);
 
     // daily runs wear their colors the whole flight
     if (opts.daily) {
@@ -3361,54 +3455,7 @@ export class Renderer {
     }
 
     // active power timers (bottom-left)
-    const powers: Array<[string, number, number, string]> = [];
-    const p = world.powers;
-    if (p.shieldActive) powers.push(["SHIELD", 1, 1, POWER_COLORS.shield]);
-    if (p.starshellTimer > 0)
-      powers.push([
-        "STARSHELL: RAM!",
-        p.starshellTimer,
-        POWERS.starshell.duration * mutatorStarshellDurationScale(),
-        POWER_COLORS.starshell,
-      ]);
-    if (p.magnetPending > 0 || world.pickups.some((pu) => pu.magnetized))
-      powers.push(["MAGNET", 1, 1, POWER_COLORS.magnet]);
-    if (p.afterburnerCharge > 0)
-      powers.push([
-        "AFTERBURNER",
-        POWERS.afterburner.chargeTime - p.afterburnerCharge,
-        POWERS.afterburner.chargeTime,
-        POWER_COLORS.afterburner,
-      ]);
-    if (p.pulseTimer > 0)
-      powers.push(["PULSE", p.pulseTimer, POWERS.pulse.chargeTime, POWER_COLORS.pulse]);
-    if (p.ionTimer > 0)
-      powers.push(["ION", p.ionTimer, POWERS.ion.chargeTime, POWER_COLORS.ion]);
-    if (p.thunderTimer > 0)
-      powers.push(["THUNDER", p.thunderTimer, POWERS.thunder.chargeTime, POWER_COLORS.thunder]);
-    if (p.autocannonTimer > 0)
-      powers.push([
-        "AUTOCANNON",
-        p.autocannonTimer,
-        POWERS.autocannon.duration,
-        POWER_COLORS.autocannon,
-      ]);
-    if (p.meteorTimer > 0)
-      powers.push(["METEORS", p.meteorTimer, POWERS.meteors.duration, POWER_COLORS.meteors]);
-    if (p.razorTimer > 0)
-      powers.push(["RAZOR", p.razorTimer, POWERS.razor.duration, POWER_COLORS.razor]);
-    if (p.cloakTimer > 0)
-      powers.push(["CLOAK", p.cloakTimer, POWERS.cloak.duration, POWER_COLORS.cloak]);
-    if (p.afterburnerGrace > 0 && p.afterburnerDash <= 0)
-      powers.push(["DASH GRACE", p.afterburnerGrace, POWERS.afterburner.arrivalInvulnTime, POWER_COLORS.afterburner]);
-
-    let py = this.cssH - pad - this.safe.bottom - powers.length * 24;
-    const powerRect = {
-      x: 0,
-      y: py - 8,
-      w: 230,
-      h: powers.length * 24 + 16,
-    };
+    let py = powerRect.y + 8;
     ctx.save();
     if (playing && powers.length > 0) ctx.globalAlpha = this.hudAlpha(ship, powerRect);
     ctx.textAlign = "left";

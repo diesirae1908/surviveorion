@@ -81,6 +81,35 @@ export const FIRST_PASS_LINE = "Close pass! Now pass close to another drone.";
 const BANNER_SECONDS = 1.8;
 const PASS_LINE_SECONDS = 2.6;
 const PASS_BLUE = "#8fd3ff";
+/** Clear space between the flight's words and any HUD box (css px). */
+const WORDS_GAP = 4;
+/** What the FOCUS label pays to cover those words (in drones): rather them than a charger line. */
+const WORDS_WEIGHT = 12;
+
+/** Where a line of words goes: centred on (cx, y), or just under the HUD boxes it would touch there. */
+function clearOfHud(cx: number, y: number, w: number, h: number, hud: OverlayFrame["hud"]): number {
+  const reach = h / 2 + WORDS_GAP;
+  for (let i = 0; i < hud.length; i++) {
+    const hit = hud.find((b) => b.x < cx + w / 2 + WORDS_GAP && b.x + b.w > cx - w / 2 - WORDS_GAP && b.y < y + reach && b.y + b.h > y - reach + 0.01);
+    if (!hit) break;
+    y = hit.y + hit.h + reach;
+  }
+  return y;
+}
+
+/** One line of the flight's words, placed for this frame. */
+interface WordLine {
+  text: string;
+  px: number;
+  bold: number;
+  color: string;
+  alpha: number;
+  y: number;
+  w: number;
+  h: number;
+}
+
+const wordFont = (l: { bold: number; px: number }): string => `${l.bold} ${l.px}px "Rajdhani", system-ui, sans-serif`;
 
 /** What the flight needs from the page to be seen and heard (never read by the sim). */
 export interface FlightFx {
@@ -211,10 +240,13 @@ export class PatrolFlight {
       const l = this.layer;
       if (!l) return;
       this.box = of;
+      const words = this.layWords(ctx, of);
       const f = this.viewFrame(of);
+      // the label stays off the HUD and off this frame's words
+      f.hud = [...of.hud, ...words.map((l) => ({ x: (of.cssW - l.w) / 2, y: l.y - l.h / 2, w: l.w, h: l.h, weight: WORDS_WEIGHT }))];
       // no RAM chip: the HUD's own Starshell bar already counts it down
       this.view.drawScreen(ctx, ctx.canvas, f, l.world.phase === "playing" ? l.focus : null, null, null);
-      this.drawWords(ctx, of);
+      this.drawWords(ctx, of, words);
     },
   };
 
@@ -240,35 +272,45 @@ export class PatrolFlight {
     };
   }
 
-  /** Stage titles (no coaching lines) and the page's one first-pass line, under the clock band. */
-  private drawWords(ctx: CanvasRenderingContext2D, of: OverlayFrame): void {
-    if (!this.banner && this.passLine <= 0) return;
+  /**
+   * Stage titles (no coaching lines) and the page's one first-pass line, under
+   * the clock band: at a fifth of the field, or lower where the HUD reaches
+   * down to it (short screens, notches, a wind warning, a long mutator name).
+   */
+  private layWords(ctx: CanvasRenderingContext2D, of: OverlayFrame): WordLine[] {
+    const lines: Omit<WordLine, "y" | "w" | "h">[] = [];
+    const b = this.banner;
+    if (b) {
+      const alpha = Math.max(0, Math.min(1, (BANNER_SECONDS - b.left) / 0.15, b.left / 0.5));
+      lines.push({ text: b.title, px: 22, bold: 700, color: b.tone === "lull" ? PASS_BLUE : PALETTE.gold, alpha });
+    }
+    if (this.passLine > 0) lines.push({ text: FIRST_PASS_LINE, px: 15, bold: 600, color: "#e8f6ff", alpha: Math.min(1, this.passLine / 0.4) });
+    let y = of.safeTop + Math.max(70, of.cssH * 0.2);
+    return lines.map((l) => {
+      ctx.font = wordFont(l);
+      const w = ctx.measureText(l.text).width;
+      const h = l.px * 1.2;
+      const at = clearOfHud(of.cssW / 2, y, w, h, of.hud);
+      y = at + 30;
+      return { ...l, y: at, w, h };
+    });
+  }
+
+  private drawWords(ctx: CanvasRenderingContext2D, of: OverlayFrame, words: readonly WordLine[]): void {
+    if (words.length === 0) return;
     ctx.save();
     ctx.setTransform(of.dpr, 0, 0, of.dpr, of.ox * of.dpr, of.oy * of.dpr);
     ctx.textAlign = "center";
     ctx.textBaseline = "middle";
     ctx.lineJoin = "round";
     ctx.strokeStyle = "rgba(10, 10, 18, 0.85)";
-    const cx = of.cssW / 2;
-    let y = of.safeTop + Math.max(70, of.cssH * 0.2);
-    if (this.banner) {
-      const b = this.banner;
-      const a = Math.min(1, (BANNER_SECONDS - b.left) / 0.15, b.left / 0.5);
-      ctx.globalAlpha = Math.max(0, a);
-      ctx.font = '700 22px "Rajdhani", system-ui, sans-serif';
-      ctx.lineWidth = 4;
-      ctx.strokeText(b.title, cx, y);
-      ctx.fillStyle = b.tone === "lull" ? PASS_BLUE : PALETTE.gold;
-      ctx.fillText(b.title, cx, y);
-      y += 30;
-    }
-    if (this.passLine > 0) {
-      ctx.globalAlpha = Math.min(1, this.passLine / 0.4);
-      ctx.font = '600 15px "Rajdhani", system-ui, sans-serif';
-      ctx.lineWidth = 3;
-      ctx.strokeText(FIRST_PASS_LINE, cx, y);
-      ctx.fillStyle = "#e8f6ff";
-      ctx.fillText(FIRST_PASS_LINE, cx, y);
+    for (const l of words) {
+      ctx.globalAlpha = l.alpha;
+      ctx.font = wordFont(l);
+      ctx.lineWidth = l.px > 20 ? 4 : 3;
+      ctx.strokeText(l.text, of.cssW / 2, l.y);
+      ctx.fillStyle = l.color;
+      ctx.fillText(l.text, of.cssW / 2, l.y);
     }
     ctx.restore();
   }

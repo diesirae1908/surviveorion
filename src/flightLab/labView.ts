@@ -5,7 +5,7 @@ import type { Drone, Ship } from "../types";
 import { segDist2, type Charger } from "./charger";
 import type { FocusState } from "./focus";
 import { focusDepth, focusLeft } from "./focus";
-import { CUE_STYLE, FOCUS_CUE, type CueCircle, type CueSegment, type FocusCue, cueSize, drawFocusLabel, focusCue, placeCue } from "./focusCue";
+import { CUE_STYLE, FOCUS_CUE, type CueBox, type CueCircle, type CueSegment, type FocusCue, cueSize, drawFocusLabel, focusCue, placeCue, placeCueAround, type CueBlock, CUE_LINE_WEIGHT } from "./focusCue";
 import { CHARGER, FOCUS, RAM } from "./tuning";
 
 /**
@@ -43,6 +43,12 @@ export interface ViewFrame {
    */
   ox?: number;
   oy?: number;
+  /**
+   * The Daily: what the page paints on top (css px in this box). With it the
+   * FOCUS label keeps off those boxes and may stand beside the ship when over
+   * and under it are both taken. Absent in the lab: over or under only.
+   */
+  hud?: readonly CueBlock[];
 }
 
 interface Ripple {
@@ -118,6 +124,10 @@ export class LabView {
   private ship: Ship | null = null;
   /** Side of the FOCUS label last frame (null: no label), and a hold after a flip. */
   private cueBelow: boolean | null = null;
+  /** The Daily's spot around the ship last frame (null: no label). */
+  private cueSlot: number | null = null;
+  /** Seconds since that spot last changed under a label. */
+  private cueRest = Infinity;
   private cueHold = 0;
 
   clear(): void {
@@ -129,7 +139,9 @@ export class LabView {
     this.ramFlare = 0;
     this.marks.length = 0;
     this.cueBelow = null;
+    this.cueSlot = null;
     this.cueHold = 0;
+    this.cueRest = Infinity;
   }
 
   /** The drone a counted close pass went by: a blue accent for FOCUS_CUE.markTime. */
@@ -204,6 +216,7 @@ export class LabView {
     for (const m of this.marks) m.t += dt;
     this.marks = this.marks.filter((m) => m.t < FOCUS_CUE.markTime && m.drone.alive);
     this.cueHold = Math.max(0, this.cueHold - dt);
+    this.cueRest += dt;
     this.wakeHeat = Math.max(0, this.wakeHeat - dt);
     // in FOCUS the pilot keeps a gold wake: the fast one among slow hostiles
     if (focusActive && alive) this.wakeHeat = Math.max(this.wakeHeat, 0.12);
@@ -770,6 +783,8 @@ export class LabView {
     if (cue) this.drawCue(ctx, f, cue, ram !== null && ram.left > 0);
     else {
       this.cueBelow = null;
+      this.cueSlot = null;
+      this.cueRest = Infinity;
       this.lastCue = null;
     }
     ctx.restore();
@@ -814,7 +829,7 @@ export class LabView {
     for (const c of this.chargers) {
       if (c.phase === "warn") continue;
       const q = this.toCss(f, c.x, c.y);
-      circles.push({ x: q.x, y: q.y, r: CHARGER.bodyRadius * 2.2 * p.scale });
+      circles.push({ x: q.x, y: q.y, r: CHARGER.bodyRadius * 2.2 * p.scale, weight: f.hud ? CUE_LINE_WEIGHT : undefined });
       if (c.phase === "windup" || c.phase === "locked" || c.phase === "dash") {
         const locked = c.phase !== "windup";
         const a = this.toCss(f, locked ? c.pathX0 : c.x, locked ? c.pathY0 : c.y);
@@ -825,26 +840,24 @@ export class LabView {
     // the RAM chip under the clock
     if (ramChip) circles.push({ x: f.cssW / 2, y: f.safeTop + 62, r: 46 });
     const E = FOCUS_CUE.edge;
-    const box = placeCue(
-      p.x,
-      p.y,
-      w,
-      h,
-      FOCUS_CUE.gapWorld * p.scale,
-      { left: E, top: f.safeTop + FOCUS_CUE.topBand, right: f.cssW - E, bottom: f.cssH - E },
-      circles,
-      segments,
-      this.cueBelow,
-      this.cueHold <= 0,
-    );
-    if (this.cueBelow !== null && box.below !== this.cueBelow) this.cueHold = 0.35;
-    this.cueBelow = box.below;
+    const gap = FOCUS_CUE.gapWorld * p.scale;
+    const bounds = { left: E, top: f.safeTop + FOCUS_CUE.topBand, right: f.cssW - E, bottom: f.cssH - E };
+    let box: CueBox;
+    if (f.hud) {
+      box = placeCueAround(p.x, p.y, w, h, gap, bounds, circles, segments, f.hud, this.cueSlot, this.cueRest);
+      if (this.cueSlot !== null && box.slot !== this.cueSlot) this.cueRest = 0;
+      this.cueSlot = box.slot ?? null;
+    } else {
+      box = placeCue(p.x, p.y, w, h, gap, bounds, circles, segments, this.cueBelow, this.cueHold <= 0);
+      if (this.cueBelow !== null && box.below !== this.cueBelow) this.cueHold = 0.35;
+      this.cueBelow = box.below;
+    }
     this.lastCue = { text: cue.text, kind: cue.kind, box };
     drawFocusLabel(ctx, box, cue);
   }
 
   /** The label drawn last frame (tests), null when none. */
-  lastCue: { text: string; kind: string; box: { x: number; y: number; w: number; h: number; below: boolean } } | null = null;
+  lastCue: { text: string; kind: string; box: CueBox } | null = null;
 
   private drawRipple(ctx: CanvasRenderingContext2D, canvas: HTMLCanvasElement, f: ViewFrame, r: Ripple): void {
     const e = 1 - (1 - r.t) * (1 - r.t);

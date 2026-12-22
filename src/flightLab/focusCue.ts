@@ -53,6 +53,8 @@ export interface CueCircle {
   x: number;
   y: number;
   r: number;
+  /** How much covering it costs (default 1, a drone). */
+  weight?: number;
 }
 export interface CueSegment {
   x0: number;
@@ -76,15 +78,21 @@ export interface CueBox {
   w: number;
   h: number;
   below: boolean;
+  /** Which spot around the ship (placeCueAround): kept from frame to frame. */
+  slot?: number;
 }
 
-/** Overlap score of a label box: drones count 1, a red charger line or body 6. */
-export function cuePenalty(x: number, y: number, w: number, h: number, circles: readonly CueCircle[], segments: readonly CueSegment[]): number {
+/** What a red charger line counts against the drones under a label: in the lab, and in the Daily (never traded for a crowd). */
+const LAB_LINE_WEIGHT = 6;
+export const CUE_LINE_WEIGHT = 40;
+
+/** Overlap score of a label box: drones count 1 (or their own `weight`), a red charger line `line`. */
+export function cuePenalty(x: number, y: number, w: number, h: number, circles: readonly CueCircle[], segments: readonly CueSegment[], line = LAB_LINE_WEIGHT): number {
   let p = 0;
   for (const c of circles) {
     const nx = Math.max(x, Math.min(c.x, x + w));
     const ny = Math.max(y, Math.min(c.y, y + h));
-    if ((c.x - nx) ** 2 + (c.y - ny) ** 2 <= c.r * c.r) p += 1;
+    if ((c.x - nx) ** 2 + (c.y - ny) ** 2 <= c.r * c.r) p += c.weight ?? 1;
   }
   for (const s of segments) {
     const len = Math.hypot(s.x1 - s.x0, s.y1 - s.y0);
@@ -93,7 +101,7 @@ export function cuePenalty(x: number, y: number, w: number, h: number, circles: 
       const px = s.x0 + ((s.x1 - s.x0) * i) / n;
       const py = s.y0 + ((s.y1 - s.y0) * i) / n;
       if (px >= x - s.hw && px <= x + w + s.hw && py >= y - s.hw && py <= y + h + s.hw) {
-        p += 6;
+        p += line;
         break;
       }
     }
@@ -139,6 +147,86 @@ export function placeCue(
   }
   const y = below ? belowY : Math.max(bounds.top, aboveY);
   return { x, y, w, h, below };
+}
+
+/** Something painted on top of the field: a HUD box, or words (a lower `weight`: a label may cover them if it must). */
+export interface CueBlock {
+  x: number;
+  y: number;
+  w: number;
+  h: number;
+  weight?: number;
+}
+const HUD_WEIGHT = 1000;
+/** Seconds the label rests between moves, and when a charger line has come under it. */
+const REST = 1;
+const REST_ON_LINE = 0.35;
+/** A spot outside the ship's own column must be this much clearer to leave the current one (in drones). */
+const SIDE_MARGIN = 2;
+/** How far aside a corner spot starts, in gaps: past the charger's lane through the ship. */
+const CORNER_REACH = 0.75;
+/** Spots around the ship, best first: over, under, then corners before sides (corners leave the way out open). `out` is away from the nearer side wall. */
+const CUE_SPOTS: readonly { out: -1 | 0 | 1; down: -1 | 0 | 1 }[] = [
+  { out: 0, down: -1 },
+  { out: 0, down: 1 },
+  { out: 1, down: -1 },
+  { out: 1, down: 1 },
+  { out: 1, down: 0 },
+  { out: -1, down: -1 },
+  { out: -1, down: 1 },
+  { out: -1, down: 0 },
+];
+
+/**
+ * The Daily's placement. Over or under the ship as in `placeCue`, and when both
+ * are blocked and a spot beside the ship is clearly better, there: every spot
+ * keeps about the same `gap` from the ship, so the label stays with it. A spot
+ * off the screen is out, and so is one on a HUD box while another is left.
+ * `prev` is the last frame's `slot` and `since` the seconds since the label last
+ * moved: it stays until another spot is clearly better, and rests between moves
+ * (less when a charger line runs under it, not at all when its spot is gone).
+ * A crowd on every side keeps it over or under the ship.
+ */
+export function placeCueAround(
+  shipX: number,
+  shipY: number,
+  w: number,
+  h: number,
+  gap: number,
+  bounds: CueBounds,
+  circles: readonly CueCircle[],
+  segments: readonly CueSegment[],
+  hud: readonly CueBlock[],
+  prev: number | null,
+  since = Infinity,
+): CueBox {
+  const clampX = (x: number): number => Math.max(bounds.left, Math.min(x, bounds.right - w));
+  const out = shipX <= (bounds.left + bounds.right) / 2 ? 1 : -1;
+  const spots = CUE_SPOTS.map((s) => {
+    const side = s.out * out;
+    // a corner is the spot over or under, slid aside: it slides back at a wall instead of being lost
+    const reach = s.down === 0 ? gap : gap * CORNER_REACH;
+    const x0 = side === 0 ? shipX - w / 2 : side > 0 ? shipX + reach : shipX - reach - w;
+    const x = s.down === 0 ? x0 : clampX(x0);
+    const y = s.down < 0 ? shipY - gap - h : s.down > 0 ? shipY + gap : Math.max(bounds.top, Math.min(shipY - h / 2, bounds.bottom - h));
+    let cost = Infinity;
+    if (x >= bounds.left && x + w <= bounds.right && y >= bounds.top && y + h <= bounds.bottom) {
+      cost = cuePenalty(x, y, w, h, circles, segments, CUE_LINE_WEIGHT);
+      for (const b of hud) if (x < b.x + b.w && b.x < x + w && y < b.y + b.h && b.y < y + h) cost += b.weight ?? HUD_WEIGHT;
+    }
+    return { x, y, slot: side * 3 + s.down, column: side === 0, below: s.down > 0, cost };
+  });
+  let at = spots.find((s) => s.slot === prev && s.cost < HUD_WEIGHT);
+  if (!at || since >= (at.cost >= CUE_LINE_WEIGHT ? REST_ON_LINE : REST)) {
+    // no spot yet (or it is gone): over the ship, else under it
+    at ??= spots.find((s) => s.column && s.cost < HUD_WEIGHT) ?? { ...spots[0], cost: Infinity };
+    const from = at;
+    for (const s of spots) {
+      const margin = s.column && from.column ? 1 : SIDE_MARGIN;
+      if (s.cost < at.cost && s.cost <= from.cost - margin) at = s;
+    }
+  }
+  return { x: at.x, y: Math.max(bounds.top, at.y), w, h, below: at.below, slot: at.slot };
 }
 
 /** Label look (css px). */
