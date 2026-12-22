@@ -184,7 +184,7 @@ const box = { x: 10, y: 20, w: 100, h: 200 };
   const before = g.document;
   g.document = {
     createElement: () => {
-      const e = { className: "", innerHTML: "", textContent: "", children: [] as Part[], appendChild: (c: Part) => void e.children.push(c) };
+      const e = { className: "", innerHTML: "", textContent: "", children: [] as Part[], appendChild: (c: Part) => void e.children.push(c), setAttribute() {} };
       return e;
     },
   };

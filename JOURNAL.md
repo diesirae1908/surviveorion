@@ -4,6 +4,22 @@ Newest first. Every substantive change gets a dated entry here (what changed,
 why, commit hash, follow-ups), committed together with the work. See
 `AGENTS.md` -> "Recording your work".
 
+## 2026-12-22 PT | First Flight says TUTORIAL; the result loses its flight drawing
+
+Local only, on `sam/orion-flight-lab-dec21` over fdfe265, per Sam's brief `reports/orion-daily-2026-12-22/first-ui-release.md` (Lucas: "we dont know we start a tutorial here", and the gold line on the result is a scribble). Commit 6f1bf9d. No switch, score, sim, control, data, server or native change.
+
+**What changed**
+- First Flight (`showFirstFlightHud` in `src/ui.ts`). A tag under the clock, "TUTORIAL, Costs no attempt", stays for the whole flight and comes back after Pause. The skip is solid gold with dark words, 48 px high (52 on desktop): "Skip tutorial, Fly the real patrol". Under 390 px wide the tag sits under the skip, because the clock leaves no room between them.
+- The launch warp said DAILY PATROL before a First Flight. It now says TUTORIAL there (`tutorial` in `RenderOpts`). The skip's own warp still says DAILY PATROL.
+- Both `skippableFirstFlight` paths look the same now. The switch only decides whether the skip launches with the quick warp, as before. The marker, the hints, Training Ground, How to play and challenge arrivals are untouched.
+- Result v2 (`src/resultView.ts`, `src/styles/result.css`). The flight drawing is gone with its styles, its inputs and `pathData`, and so is the height kept for it. The medal bar follows the score. Phones on their side get a 64 px score. `flightTrace.ts` stays for the share card, and `world.shipTrack` for the clip file.
+
+**Tests.** `test:first-flight` now also flies the real client on the fake page: switch on, off and missing, warp words, Pause, keyboard skip, completion, death, a returning pilot, and attempts and run tokens at each step. `test:result-view` checks what the screen is made of. Both fail on the old code. One guest-save case presses the skip by its new words. Green: tsc, Vite (no write), first flight, slice4 funnel, result view, guest save 3504, result board, day report page, share card, no-em-dash, sim-test. Full `npm test` not run here.
+
+**Limitations and follow-ups**
+- No browser. Positions come from the real font's letter widths and the HUD's own numbers. Look at 320, 375, 390 and 1456 wide and at 740 x 360.
+- The tag is page text over the canvas, so it does not fade when the ship flies under it. It takes no touches.
+
 ## 2026-12-22 PT | Screen edges: charger count, compact lobby, focus after midnight; challenge test repaired
 
 Local only, on `sam/orion-flight-lab-dec21` over 4742920, per Sam's brief `reports/orion-daily-2026-12-22/edge-fit-builder.md` and one follow-up (the challenge test). Commits 9ddf4a6, 868a807, 8e83e35, and test only bae75a2. No switch, score, sim, data, server or native change.
