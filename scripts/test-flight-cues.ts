@@ -319,6 +319,87 @@ for (const [cw, ch] of SIZES) {
   const lane: Box = { x: s.css(x, 0).x - half, y: 0, w: half * 2, h: 568 };
   check("320x568: SLOW MOTION at the left edge leaves the charger's lane clear", !!box && texts.some((t) => t.text.startsWith("SLOW MOTION")) && !hits(box, lane), { box, lane });
 }
+// ---------------------------------------------------------------- "×4 ON THE LINE": whole, on the field, off the charger
+{
+  const R = CHARGER.bodyRadius;
+  for (const [cw, ch] of [[320, 568], [740, 360], [390, 844]] as [number, number][]) {
+    const s = screen(DAY, cw, ch);
+    s.w.drones.length = 0;
+    s.w.time = 30;
+    Object.assign(s.w.ship, { x: 0, y: 0, prevX: 0, prevY: 0 });
+    const layer = s.pf.current!;
+    const c = spawnCharger(layer.chargers, s.w, { angle: 0, dashes: 1, warn: 0 }, layer.chargerStats);
+    const size = fieldWorldSize(cw, ch);
+    const f = fieldLayout(cw, ch, size.w, size.h);
+    const [hx, hy] = [size.w / 2, size.h / 2];
+    /** A charger locked at (x, y) aiming at `deg` (0 right, 90 up) with `n` drones on its line: the count as painted, and where it goes with room on every side. */
+    const count = (x: number, y: number, deg: number, n = 4): { at: Painted; usual: Box; body: { x: number; y: number } } => {
+      const [ux, uy] = [Math.cos((deg * Math.PI) / 180), Math.sin((deg * Math.PI) / 180)];
+      Object.assign(c, { phase: "locked", x, prevX: x, y, prevY: y, pathX0: x, pathY0: y, pathX1: x + ux * 20, pathY1: y + uy * 20, aimX: ux, aimY: uy, cue: false });
+      s.w.drones = Array.from({ length: n }, (_, k) => {
+        const [dx, dy] = [x + ux * (2 + k), y + uy * (2 + k)];
+        return { x: dx, y: dy, prevX: dx, prevY: dy, scale: 0.9, alive: true, allied: false } as Drone;
+      });
+      layer.focus.phase = "idle";
+      const at = s.paint({ showShip: false }).find((t) => t.text === `×${n} ON THE LINE`)!;
+      const a = s.css(x + ux * 1.3, y + uy * 1.3);
+      return { at, usual: { x: a.x - at.w / 2, y: a.y - 18 - at.h / 2, w: at.w, h: at.h }, body: s.css(x, y) };
+    };
+    const STROKE = 1.5; // half of the outline around the letters
+    const inField = (b: Box, m = STROKE): boolean => b.x - m >= f.ox && b.x + b.w + m <= f.ox + f.fieldCssW && b.y - m >= f.oy && b.y + b.h + m <= f.oy + f.fieldCssH;
+    const onBody = (b: Box, p: { x: number; y: number }): boolean => Math.hypot(Math.max(b.x - p.x, 0, p.x - b.x - b.w), Math.max(b.y - p.y, 0, p.y - b.y - b.h)) < R * 1.45 * s.scale;
+    const moved = (r: { at: Painted; usual: Box }): number => Math.hypot(r.at.x - r.usual.x, r.at.y - r.usual.y);
+    const E = 0.45;
+    const spots: [string, number, number, number][] = [
+      ["left wall, aiming up", -hx + E, 0, 90],
+      ["left wall, aiming down", -hx + E, 0, 270],
+      ["left wall, aiming right", -hx + E, 0, 0],
+      ["right wall, aiming up", hx - E, 0, 90],
+      ["right wall, aiming down", hx - E, 0, 270],
+      ["right wall, aiming left", hx - E, 0, 180],
+      ["top, aiming down", 0, hy - E, 270],
+      ["top, aiming right", 0, hy - E, 0],
+      ["top, aiming up", 0, hy - E, 90],
+      ["bottom, aiming up", 0, -hy + E, 90],
+      ["bottom, aiming left", 0, -hy + E, 180],
+      ["bottom, aiming down", 0, -hy + E, 270],
+      ["top left corner, aiming right", -hx + E, hy - E, 0],
+      ["bottom right corner, aiming left", hx - E, -hy + E, 180],
+    ];
+    for (const [where, x, y, deg] of spots) {
+      const r = count(x, y, deg);
+      check(`${cw}x${ch}: the count is whole at the ${where}`, inField(r.at), r);
+      check(`${cw}x${ch}: ... and off the charger, unless it never had to move`, moved(r) < 0.01 || !onBody(r.at, r.body), r);
+    }
+    for (const deg of [0, 90, 180, 270]) {
+      const r = count(0, 0, deg);
+      check(`${cw}x${ch}: mid-field, aiming ${deg}: exactly where it always was`, moved(r) < 0.01, r);
+    }
+    // everywhere a charger can lock, every way it can aim, short and long counts
+    const bad: string[] = [];
+    let kept = 0;
+    let shifted = 0;
+    let far = 0;
+    for (const n of [2, 12]) {
+      for (let i = 0; i <= 8; i++) {
+        for (let j = 0; j <= 8; j++) {
+          for (let deg = 0; deg < 360; deg += 15) {
+            const r = count((hx - E) * (i / 4 - 1), (hy - E) * (j / 4 - 1), deg, n);
+            const m = moved(r);
+            if (m < 0.01) kept++;
+            else shifted++;
+            far = Math.max(far, m);
+            if (!inField(r.at)) bad.push(`cut at ${i},${j} ${deg}`);
+            if (m >= 0.01 && onBody(r.at, r.body)) bad.push(`on the charger at ${i},${j} ${deg}`);
+            if (m >= 0.01 && inField(r.usual, STROKE + 4)) bad.push(`moved for nothing at ${i},${j} ${deg}`);
+          }
+        }
+      }
+    }
+    check(`${cw}x${ch}: whole, off the charger and moved only when it must, over 3888 locks`, bad.length === 0 && kept + shifted === 2 * 81 * 24 && kept > shifted, { bad: bad.length, first: bad.slice(0, 3), kept, shifted });
+    check(`${cw}x${ch}: and never far from its charger's line`, far < 130, far);
+  }
+}
 interface LabelRun {
   frames: number;
   onLine: number;

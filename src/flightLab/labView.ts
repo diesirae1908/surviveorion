@@ -102,6 +102,31 @@ export function slowedCrowd(neighbours: number): number {
   return Math.max(0, Math.min(1, (neighbours - FOCUS_CROWD.from) / (FOCUS_CROWD.full - FOCUS_CROWD.from)));
 }
 
+/** "×4 ON THE LINE" (css px): how far over its spot on the line it sits, and the room it keeps to the field's edge (the screen shake moves it up to 3.5). */
+const BAIT = { px: 17, stroke: 3, rise: 18, margin: 4 };
+
+/**
+ * Where the bait count's centre goes, css px in the field: over `at`, as ever,
+ * while all of it (outline included) is on the field. Else it slides in from
+ * the side and, where it must also change height or would slide over the
+ * charger, takes the nearest height that is clear: over or under its spot, or
+ * just over or under the charger's `body`.
+ */
+function placeBait(at: { x: number; y: number }, w: number, h: number, field: { w: number; h: number }, body: { x: number; y: number; r: number }): { x: number; y: number } {
+  const [halfW, halfH] = [w / 2 + BAIT.margin, h / 2 + BAIT.margin];
+  const within = (v: number, half: number, size: number): number => (size < half * 2 ? size / 2 : Math.max(half, Math.min(v, size - half)));
+  const usual = at.y - BAIT.rise;
+  const x = within(at.x, halfW, field.w);
+  if (x === at.x && within(usual, halfH, field.h) === usual) return { x, y: usual };
+  const aside = Math.max(0, Math.abs(body.x - x) - w / 2);
+  const clear = (y: number): boolean => Math.hypot(aside, Math.max(0, Math.abs(body.y - y) - h / 2)) >= body.r;
+  const reach = body.r + h / 2 + 0.01;
+  const heights = [usual, at.y + BAIT.rise, body.y - reach, body.y + reach]
+    .filter((y) => within(y, halfH, field.h) === y && clear(y))
+    .sort((a, b) => Math.abs(a - usual) - Math.abs(b - usual));
+  return { x, y: heights[0] ?? within(usual, halfH, field.h) };
+}
+
 const RIPPLE_CAP = 3;
 const WAVE_CAP = 2;
 const FOCUS_BLUE = "140, 210, 255";
@@ -330,21 +355,24 @@ export class LabView {
     return n;
   }
 
-  /** "×7 ON THE LINE" in gold beside the charger, upright in screen space. */
-  private drawBaitCount(ctx: CanvasRenderingContext2D, f: ViewFrame, x: number, y: number, n: number): void {
+  /** "×7 ON THE LINE" in gold beside the charger, upright in screen space and whole on the field. */
+  private drawBaitCount(ctx: CanvasRenderingContext2D, f: ViewFrame, c: Charger, x: number, y: number, n: number): void {
     const lay = fieldLayout(f.cssW, f.cssH, f.viewW, f.viewH);
     ctx.save();
     ctx.translate(x, y);
     ctx.scale(1 / lay.scale, -1 / lay.scale);
     ctx.textAlign = "center";
     ctx.textBaseline = "middle";
-    ctx.font = '700 17px "Rajdhani", system-ui, sans-serif';
-    ctx.lineWidth = 3;
+    ctx.font = `700 ${BAIT.px}px "Rajdhani", system-ui, sans-serif`;
+    ctx.lineWidth = BAIT.stroke;
     ctx.strokeStyle = "rgba(10, 10, 18, 0.85)";
     const text = `×${n} ON THE LINE`;
-    ctx.strokeText(text, 0, -18);
+    const at = this.toCss(f, x, y);
+    const body = { ...this.toCss(f, c.pathX0, c.pathY0), r: CHARGER.bodyRadius * 1.45 * lay.scale }; // to the tip of its nose
+    const to = placeBait(at, ctx.measureText(text).width + BAIT.stroke, BAIT.px * 1.2 + BAIT.stroke, { w: f.cssW, h: f.cssH }, body);
+    ctx.strokeText(text, to.x - at.x, to.y - at.y);
     ctx.fillStyle = PALETTE.gold;
-    ctx.fillText(text, 0, -18);
+    ctx.fillText(text, to.x - at.x, to.y - at.y);
     ctx.restore();
   }
 
@@ -466,7 +494,7 @@ export class LabView {
       if (c.cue && shipAlive && segDist2(ship.x, ship.y, x0, y0, x1, y1) < 2.2 * 2.2) this.drawSidestep(ctx, ship, ux, uy, t);
       // the payoff, legible before the dash: drones on the committed line
       const bait = shipAlive ? this.onLine(x0, y0, x1, y1) : 0;
-      if (bait >= 2) this.drawBaitCount(ctx, f, x0 + ux * 1.3, y0 + uy * 1.3, bait);
+      if (bait >= 2) this.drawBaitCount(ctx, f, c, x0 + ux * 1.3, y0 + uy * 1.3, bait);
     } else {
       const k = Math.min(1, c.t / CHARGER.windupTime);
       ctx.setLineDash([0.28, 0.22]);
