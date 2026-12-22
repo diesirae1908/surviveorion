@@ -4,6 +4,29 @@ Newest first. Every substantive change gets a dated entry here (what changed,
 why, commit hash, follow-ups), committed together with the work. See
 `AGENTS.md` -> "Recording your work".
 
+## 2026-12-22 PT | Day report, contact form and What's new: nine repairs and layout (default off, ui.lobby)
+
+Local only, on `sam/orion-flight-lab-dec21` over 48dff9b, per Sam's brief `reports/orion-daily-2026-12-22/day-report-repair.md`. Commits c10b759, 232162a, de49bf8, 779b546, 485b964, 546c92d. `dayReport`, `creatorContact` and `updatesDot` stay off by default and website only. No route, schema, score, game or setting change. The only server file is `server/admin.html` (search text).
+
+**What changed**
+- Keyboard. A card or form over the lobby or a result now holds the keyboard (`openOverlay` in `src/ui.ts`): what is under it is inert, Tab stays inside, Escape closes, and focus goes back. PATROL COMPLETE focuses the card, never a button, so a key held over from the result does nothing. This one applies with the switches off too, as does the guard on What's new and on the feedback form over a result.
+- A best refused for the cap. The card for that pilot and date closes at once, and the lobby is corrected at once from what the page knows, then again when the profile answers. Share checks the best again. A best the board has not confirmed says so.
+- Rollover and sign-in. After Pacific midnight the open card names its day and offers only Back to lobby. A changed pilot, also from another tab, closes it.
+- Contact form. Escape in a field closes the form and keeps the result. A late reply never takes over another screen. The signed-out or unknown case now says the callsign goes along if signed in.
+- What's new. With `updatesDot` on nothing opens by itself. New combined entry, first in `upcoming`, needs all three features. Reading it covers its parts. Upcoming entries stay in `upcoming` for good.
+- Comparison. "vs previous patrol" is left out when the account has, or may have had, archive access, or when the day's flights are unknown or over the cap. Place reads "at last filing" when a later flight was filed after the best.
+- Admin. The repeated topic filter treats any run of whitespace as one space on both sides.
+- Layout. Best, timer and actions first, small links last, two columns in short landscape. Contact in one column up to 480 px.
+
+**Results at 546c92d.** `tsc`, Vite (no write), day report page 304, day report 29 groups, patrol flight 441/0 (33 days, 90 s flights), patrol flight page 35/0, result board, guest save 3504 and the other gates in the brief green. The new page tests gave 124 failures on the old source.
+
+**Limitations and follow-ups**
+- No real browser, phone keyboard or screen reader check. The layout is checked in source only and needs the size probe.
+- At release, set the dates of the `upcoming` entries to the real publish date, on or after the newest ordinary entry.
+- A lapsed App Store Gold is not visible to the client, so that account can still get a comparison unless its day went over the cap.
+- Escape in the contact form drops the draft: nothing typed is stored.
+- `test-day-report.ts` and `test-day-report-page.ts` are not in the `npm test` list.
+
 ## 2026-12-22 PT | Daily flight: same steering, same flight (default off, overdrive.dailyFlight)
 
 Local only, on `sam/orion-flight-lab-dec21` over 247b3e2, per Sam's brief `reports/orion-daily-2026-12-22/flight-replay-builder.md`. Commits 782f5ac, 63f5d9c, 0791ec2. No server, score route, schema, auth, native, dependency or mutator schedule change. With the switch off, in the app, in the archive and in the lab, the old course code runs as before.
