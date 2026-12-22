@@ -953,6 +953,16 @@ function spawnBurstFormation(world: World, minutes: number): void {
   }
 }
 
+/**
+ * A formation cut short by the drone cap (SPAWNER.maxDrones) used to skip its
+ * remaining layout draws. How full the field is depends on what the pilot has
+ * killed, so the Daily flight spends them anyway and the rest of the day stays
+ * the same for everyone. Every other run keeps the old cut (no draws).
+ */
+function fullFieldDraws(world: World, n: number): void {
+  if (world.flightCourse) for (let i = 0; i < n; i++) rand();
+}
+
 /** Which arena edge a wall marches in from. */
 type WallSide = 0 | 1 | 2 | 3; // left, right, bottom, top
 
@@ -1019,7 +1029,10 @@ function spawnWallSpan(
       const x = alongX ? off : startX - dirX * back;
       const y = alongX ? startY - dirY * back : off;
       const d = spawnAt(world, x, y, minutes, { scale: cfg.scale, speedScale: cfg.speedScale });
-      if (!d) return;
+      if (!d) {
+        if (world.flightCourse) continue; // full field: see fullFieldDraws
+        return;
+      }
       d.scriptMode = "straight";
       d.scriptDirX = dirX;
       d.scriptDirY = dirY;
@@ -1078,7 +1091,10 @@ function spawnSerpentFormation(world: World, minutes: number): void {
   const hdy = Math.sin(aim);
 
   const head = spawnAt(world, hx, hy, minutes, { scale: cfg.scale, speedScale: cfg.speedScale });
-  if (!head) return;
+  if (!head) {
+    fullFieldDraws(world, count - 1);
+    return;
+  }
   head.scriptMode = "straight";
   head.scriptDirX = hdx;
   head.scriptDirY = hdy;
@@ -1091,7 +1107,10 @@ function spawnSerpentFormation(world: World, minutes: number): void {
       scale: cfg.scale,
       speedScale: cfg.speedScale,
     });
-    if (!seg) break;
+    if (!seg) {
+      fullFieldDraws(world, count - 1 - i);
+      break;
+    }
     seg.scriptMode = "follow";
     seg.followTarget = prev;
     seg.scriptTimer = cfg.duration + 0.5 + i * 0.05;
@@ -1147,7 +1166,11 @@ function spawnSwarmFormation(world: World, minutes: number): void {
       minutes,
       { scale: cfg.scale, speedScale: cfg.speedScale },
     );
-    if (!d) return;
+    if (!d) {
+      if (!world.flightCourse) return;
+      fullFieldDraws(world, 2); // this one's heading and timer, below
+      continue;
+    }
     const a = aim + randRange(-0.18, 0.18);
     d.scriptMode = "straight";
     d.scriptDirX = Math.cos(a);

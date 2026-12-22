@@ -16,7 +16,8 @@ import { spawn } from "node:child_process";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
-import { DRONE, FIXED_DT, LIGHTHOUSE, PICKUPS, SHIP } from "../src/config";
+import { DRONE, FIXED_DT, LIGHTHOUSE, PICKUPS, SHIP, SPAWNER } from "../src/config";
+import { updateSpawner } from "../src/enemies";
 import { createWorld, tick } from "../src/gameState";
 import { rulesFromDefaults, dailyFlightRules, type RunRules } from "../src/flags";
 import { killLighthouse, updateLighthouses } from "../src/lighthouse";
@@ -282,6 +283,7 @@ function fly(date: string, flight: boolean, pilot: Pilot, seconds: number, o: Fl
     if (!o.replay) s.inputs.push(input);
     const roster = new Set(w.drones);
     const evolutionTimer = w.assemblyTimer;
+    const crowdTimer = w.crowdAssemblyTimer;
     const lighthouseTimer = w.lighthouseTimer;
     const ev: World["events"] = [];
     step(r, input, (w) => {
@@ -309,14 +311,21 @@ function fly(date: string, flight: boolean, pilot: Pilot, seconds: number, o: Fl
     const beat = w.assemblyTimer > evolutionTimer + 1;
     if (beat) s.evolutionClock.push(`${t4()}:${w.assemblyTimer.toFixed(6)}`);
     if (w.lighthouseTimer > lighthouseTimer + 1) s.lighthouseClock.push(`${t4()}:${w.lighthouseTimer.toFixed(6)}`);
+    // the crowd valve runs after the scheduled evolution and may fire on the same
+    // tick: with both, the first of two creatures is the scheduled one, and a
+    // single creature could be either's, so it is not compared
+    const crowd = w.crowdAssemblyTimer > crowdTimer + 1;
+    let scheduled = beat && (!crowd || ev.filter((e) => e.type === "assembly").length === 2);
     for (const e of ev) {
       if (e.type === "formation") s.formation.push(`${t4()}:${e.kind}`);
       else if (e.type === "pickupSpawn") (holdOne ? s.holdOne : s.pickups).push(holdOne ? e.power : `${t4()}:${e.power}:${e.x.toFixed(6)}:${e.y.toFixed(6)}`);
       else if (e.type === "lighthouseSpawn") s.lighthouses.set(t4(), w.lighthouses.find((l) => l.x === e.x && l.y === e.y)?.angle.toFixed(6) ?? "gone");
       else if (e.type === "assembly") {
         if (direct) s.creatures.push(`${t4()}:${e.kind}`);
-        else if (beat) s.evolved.set(t4(), e.kind);
-        else s.crowdEvolutions++;
+        else if (scheduled) {
+          s.evolved.set(t4(), e.kind);
+          scheduled = false;
+        } else s.crowdEvolutions++;
       } else if (e.type === "floodSurge" || e.type === "lightsOut" || e.type === "ringWarning") s.hazards.push(`${t4()}:${e.type}`);
       else if (e.type === "ambientSpawn") s.ambient.push(t4());
     }
@@ -611,6 +620,28 @@ check("pops: the clearance a shared pop keeps is wider than contact", SHARED_POP
       check(`lighthouse ${at}: ${name} keeps the old skip (no draw), and never flies the course`, off[0].next !== off[1].next && off.every((r) => !r.flown));
     }
   }
+}
+
+// ---------------------------------------------------------------- a full field (the drone cap) spends the same draws
+{
+  const kinds = new Set<string>();
+  const trial = (rules: RunRules, full: boolean): string => {
+    const { w } = daily("2026-12-22", rules, 11);
+    const filler = w.drones[0];
+    for (let i = 0; i < 60; i++) {
+      w.time = 240;
+      w.drones = full ? Array.from({ length: SPAWNER.maxDrones }, () => filler) : [filler];
+      w.formationTimer = w.nextFormationDelay;
+      updateSpawner(w, FIXED_DT);
+      for (const e of w.events) if (e.type === "formation") kinds.add(e.kind);
+      w.events.length = 0;
+    }
+    return `${rand()}|${scheduleRand()}`;
+  };
+  const flight = [trial(withFlight(), false), trial(withFlight(), true)];
+  const off = [trial(plain(), false), trial(plain(), true)];
+  check("full field: 60 late formations leave both seeded streams where an empty field does", flight[0] === flight[1] && ["wall", "serpent", "swarm", "pincer", "megawall"].every((k) => kinds.has(k)), { flight, kinds: [...kinds] });
+  check("full field: with the switch off the old cut stays (it skips draws)", off[0] !== off[1] && off[0] === flight[0]);
 }
 
 // ---------------------------------------------------------------- FOCUS on the production path
