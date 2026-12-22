@@ -82,6 +82,34 @@ export interface RenderOpts {
   pace: PaceView | null;
   /** Equipped cosmetics (WS-O2); `trail: null` = the default hull trail. */
   cosmetics: { trail: TrailCosmetic | null };
+  /** Extra layers of the run in progress (the Daily Patrol flight); absent = none. */
+  overlay?: RenderOverlay | null;
+}
+
+/** The live field box an overlay draws in (css px on the canvas; `dpr` canvas px per css px). */
+export interface OverlayFrame {
+  dpr: number;
+  /** The field's css box on the canvas. */
+  ox: number;
+  oy: number;
+  cssW: number;
+  cssH: number;
+  /** World extent the field shows (the renderer's, not a smaller arena's). */
+  viewW: number;
+  viewH: number;
+  /** Notch inset reaching into the field (css px). */
+  safeTop: number;
+}
+
+/**
+ * Layers drawn by the run itself, between the renderer's own: `world` after
+ * the ship and before particles, popups and the HUD (context in world units,
+ * y up, screen shake included, clipped to the field); `screen` after the
+ * field tints and before the HUD (context in canvas px, no transform).
+ */
+export interface RenderOverlay {
+  world(ctx: CanvasRenderingContext2D, f: OverlayFrame): void;
+  screen(ctx: CanvasRenderingContext2D, f: OverlayFrame): void;
 }
 
 const pingPong = (t: number): number => {
@@ -435,6 +463,7 @@ export class Renderer {
     this.drawMissiles(world, opts.alpha);
     this.drawDrones(world, opts.alpha, opts.flags.overdriveFx, streakFx);
     if (opts.showShip && world.phase === "playing") this.drawShip(world, opts);
+    if (opts.overlay) opts.overlay.world(ctx, this.overlayFrame(dpr));
     particles.draw(
       ctx,
       {
@@ -462,6 +491,12 @@ export class Renderer {
     }
     feel.drawOverlay(ctx, world, opts);
     ctx.restore();
+    if (opts.overlay) {
+      ctx.save();
+      opts.overlay.screen(ctx, this.overlayFrame(dpr));
+      ctx.restore();
+      ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+    }
     if (opts.showHud) this.drawHud(world, opts);
     else {
       const pauseBtn = typeof document !== "undefined" ? document.getElementById("pause-btn") : null;
@@ -485,6 +520,20 @@ export class Renderer {
       else if (opts.fx.kind === "intro") this.drawIntroFx(opts.fx.t, opts.uiTime);
       else this.drawDeathFx(opts.fx.t, opts.uiTime);
     }
+  }
+
+  private overlayFrame(dpr: number): OverlayFrame {
+    const f = this.field;
+    return {
+      dpr,
+      ox: f.ox,
+      oy: f.oy,
+      cssW: f.fieldCssW,
+      cssH: f.fieldCssH,
+      viewW: this.viewW,
+      viewH: this.viewH,
+      safeTop: Math.max(0, this.safe.top - f.oy),
+    };
   }
 
   /** RED ALERT flavor: a slow-pulsing red edge glow, clipped to the field. */

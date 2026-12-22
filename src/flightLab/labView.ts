@@ -37,6 +37,12 @@ export interface ViewFrame {
   safeTop: number;
   /** Current flight time (for the streak window arc). */
   simTime: number;
+  /**
+   * Where this frame's css box sits on the canvas (css px; 0 when it is the
+   * whole canvas). The real game draws in its letterboxed field.
+   */
+  ox?: number;
+  oy?: number;
 }
 
 interface Ripple {
@@ -76,6 +82,18 @@ const RAM_WHITE = "255, 250, 235";
 function ramBlink(left: number, uiTime: number, reduced: boolean): boolean {
   if (left > RAM.warnFrom) return false;
   return reduced ? true : Math.sin(uiTime * Math.PI * 2 * (left < 0.6 ? 9 : 6)) > 0;
+}
+
+/**
+ * FOCUS motion detail in a crowd: within `radius` (world units) of `from`
+ * other drones the wake starts to shorten and the outline to thin, fully by
+ * `full`. `wake` is the longest wake (the 04c wake was 0.6 units, square-ended).
+ */
+export const FOCUS_CROWD = { radius: 1.2, from: 2, full: 6, wake: 0.38 };
+
+/** 0 alone .. 1 in a full crowd. */
+export function slowedCrowd(neighbours: number): number {
+  return Math.max(0, Math.min(1, (neighbours - FOCUS_CROWD.from) / (FOCUS_CROWD.full - FOCUS_CROWD.from)));
 }
 
 const RIPPLE_CAP = 3;
@@ -138,6 +156,9 @@ export class LabView {
     this.waves.push({ x, y, t: 0, life: f.reduced ? 0.35 : 0.4, kind: "ramOff" });
     this.ramFlare = 0;
   }
+
+  /** Drones within FOCUS_CROWD.radius of each drone this frame (FOCUS detail thins in a crowd). */
+  private crowd = new Map<Drone, number>();
 
   /** World units -> css px. */
   toCss(f: ViewFrame, x: number, y: number): { x: number; y: number; scale: number } {
@@ -207,9 +228,6 @@ export class LabView {
     drones: readonly Drone[] = [],
     ram: RamView | null = null,
   ): void {
-    this.drones = drones;
-    this.chargers = chargers;
-    this.ship = shipAlive ? ship : null;
     const lay = fieldLayout(f.cssW, f.cssH, f.viewW, f.viewH);
     const s = lay.scale * f.dpr;
     ctx.save();
@@ -217,6 +235,28 @@ export class LabView {
     ctx.beginPath();
     ctx.rect(-f.viewW / 2, -f.viewH / 2, f.viewW, f.viewH);
     ctx.clip();
+    this.drawWorldLayer(ctx, f, chargers, focus, ship, shipAlive, drones, ram);
+    ctx.restore();
+  }
+
+  /**
+   * The world-space layer on a context already in world units (y up), the
+   * way the real game's renderer holds it between its own layers.
+   */
+  drawWorldLayer(
+    ctx: CanvasRenderingContext2D,
+    f: ViewFrame,
+    chargers: readonly Charger[],
+    focus: FocusState | null,
+    ship: Ship,
+    shipAlive: boolean,
+    drones: readonly Drone[] = [],
+    ram: RamView | null = null,
+  ): void {
+    this.drones = drones;
+    this.chargers = chargers;
+    this.ship = shipAlive ? ship : null;
+    ctx.save();
     for (const w of this.waves) this.drawWave(ctx, w, f);
     for (const c of chargers) this.drawTelegraph(ctx, c, f, ship, shipAlive);
     this.drawWake(ctx);
@@ -565,15 +605,19 @@ export class LabView {
   }
 
   /**
-   * Every slowed hostile while FOCUS runs: a thin cool ring and a short cool
-   * wake behind its real motion (strokes only, the red bodies and lines stay
-   * readable). Scaled by the real depth, so it eases in and out with the slow.
+   * Every slowed hostile while FOCUS runs: a thin cool outline just inside
+   * its own edge and a short wake that tapers to a point behind its real
+   * motion (fills and strokes only, the red bodies and lines stay readable).
+   * Nothing is drawn outside a body but the wake, so no outline reads as a
+   * bigger hitbox, and in a crowd (FOCUS_CROWD) the wake shortens and both
+   * thin out so the gaps between drones stay clear. Scaled by the real
+   * depth, so it eases in and out with the slow.
    */
   private drawSlowed(ctx: CanvasRenderingContext2D, f: ViewFrame, chargers: readonly Charger[], k: number): void {
     if (k <= 0) return;
     const c = CUE_STYLE.cyan;
+    this.countCrowd();
     ctx.save();
-    ctx.lineCap = "round";
     for (const d of this.drones) {
       if (!d.alive || d.allied) continue;
       const x = d.prevX + (d.x - d.prevX) * f.alpha;
@@ -582,20 +626,30 @@ export class LabView {
       const my = d.y - d.prevY;
       const m = Math.hypot(mx, my);
       const r = droneRadius(d);
-      if (m > 1e-5) {
-        ctx.strokeStyle = `rgba(${c}, ${(0.34 * k).toFixed(3)})`;
-        ctx.lineWidth = Math.max(0.05, r * 0.5);
+      const crowd = slowedCrowd(this.crowd.get(d) ?? 0);
+      const len = FOCUS_CROWD.wake * (1 - 0.7 * crowd);
+      if (m > 1e-5 && len > 0.04) {
+        // a wedge from the trailing edge to a point: never wider than the body
+        const ux = mx / m;
+        const uy = my / m;
+        const half = r * 0.55 * (1 - 0.5 * crowd);
+        const bx = x - ux * r * 0.85;
+        const by = y - uy * r * 0.85;
+        ctx.fillStyle = `rgba(${c}, ${(0.3 * k * (1 - 0.5 * crowd)).toFixed(3)})`;
         ctx.beginPath();
-        ctx.moveTo(x - (mx / m) * r, y - (my / m) * r);
-        ctx.lineTo(x - (mx / m) * (r + 0.6), y - (my / m) * (r + 0.6));
-        ctx.stroke();
+        ctx.moveTo(bx - uy * half, by + ux * half);
+        ctx.lineTo(bx - ux * len, by - uy * len);
+        ctx.lineTo(bx + uy * half, by - ux * half);
+        ctx.closePath();
+        ctx.fill();
       }
-      ctx.strokeStyle = `rgba(${c}, ${(0.62 * k).toFixed(3)})`;
-      ctx.lineWidth = 0.035;
+      ctx.strokeStyle = `rgba(${c}, ${(0.62 * k * (1 - 0.55 * crowd)).toFixed(3)})`;
+      ctx.lineWidth = 0.035 * (1 - 0.5 * crowd);
       ctx.beginPath();
-      ctx.arc(x, y, r + 0.12, 0, Math.PI * 2);
+      ctx.arc(x, y, Math.max(0.02, r - 0.03), 0, Math.PI * 2);
       ctx.stroke();
     }
+    ctx.lineCap = "round";
     for (const ch of chargers) {
       if (ch.phase === "warn" || ch.phase === "burnout") continue;
       const x = ch.prevX + (ch.x - ch.prevX) * f.alpha;
@@ -603,10 +657,44 @@ export class LabView {
       ctx.strokeStyle = `rgba(${c}, ${(0.62 * k).toFixed(3)})`;
       ctx.lineWidth = 0.045;
       ctx.beginPath();
-      ctx.arc(x, y, CHARGER.bodyRadius + 0.22, 0, Math.PI * 2);
+      ctx.arc(x, y, CHARGER.bodyRadius, 0, Math.PI * 2);
       ctx.stroke();
     }
     ctx.restore();
+  }
+
+  /** How many live hostiles sit within FOCUS_CROWD.radius of each one (a grid, not all pairs). */
+  private countCrowd(): void {
+    this.crowd.clear();
+    const R = FOCUS_CROWD.radius;
+    const cells = new Map<string, Drone[]>();
+    const key = (i: number, j: number): string => `${i},${j}`;
+    for (const d of this.drones) {
+      if (!d.alive || d.allied) continue;
+      const kk = key(Math.floor(d.x / R), Math.floor(d.y / R));
+      const list = cells.get(kk);
+      if (list) list.push(d);
+      else cells.set(kk, [d]);
+    }
+    for (const d of this.drones) {
+      if (!d.alive || d.allied) continue;
+      const i = Math.floor(d.x / R);
+      const j = Math.floor(d.y / R);
+      let n = 0;
+      for (let a = -1; a <= 1; a++) {
+        for (let b = -1; b <= 1; b++) {
+          for (const o of cells.get(key(i + a, j + b)) ?? []) {
+            if (o !== d && (o.x - d.x) ** 2 + (o.y - d.y) ** 2 <= R * R) n++;
+          }
+        }
+      }
+      this.crowd.set(d, n);
+    }
+  }
+
+  /** Neighbours of a drone in the last FOCUS frame (tests). */
+  crowdOf(d: Drone): number {
+    return this.crowd.get(d) ?? 0;
   }
 
   /** The drones a counted close pass went by: a bright blue ring that fades. */
@@ -673,7 +761,7 @@ export class LabView {
     ram: RamView | null = null,
   ): void {
     ctx.save();
-    ctx.setTransform(f.dpr, 0, 0, f.dpr, 0, 0);
+    ctx.setTransform(f.dpr, 0, 0, f.dpr, (f.ox ?? 0) * f.dpr, (f.oy ?? 0) * f.dpr);
     const alive = this.ship !== null;
     if (focus && alive && focus.phase === "active") this.drawRim(ctx, f, focusDepth(focus));
     for (const r of this.ripples) this.drawRipple(ctx, canvas, f, r);
@@ -768,9 +856,9 @@ export class LabView {
     ctx.arc(r.x, r.y, rad + th, 0, Math.PI * 2);
     ctx.arc(r.x, r.y, Math.max(0, rad - th), 0, Math.PI * 2, true);
     ctx.clip();
-    // lens: the field just inside the ring, magnified outward
-    const dx = r.x * f.dpr;
-    const dy = r.y * f.dpr;
+    // lens: the field just inside the ring, magnified outward (canvas pixels)
+    const dx = (r.x + (f.ox ?? 0)) * f.dpr;
+    const dy = (r.y + (f.oy ?? 0)) * f.dpr;
     ctx.setTransform(mag, 0, 0, mag, dx * (1 - mag), dy * (1 - mag));
     ctx.globalAlpha = 0.9;
     ctx.drawImage(canvas, 0, 0);

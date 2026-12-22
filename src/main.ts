@@ -22,7 +22,7 @@ import {
   utcDateStr,
   type MonthKey,
 } from "./dailyHistory";
-import { createWorld, resizeWorld, tick, DEATH_TO_GAMEOVER_SECONDS } from "./gameState";
+import { createWorld, resizeWorld, DEATH_TO_GAMEOVER_SECONDS } from "./gameState";
 import { closestCallLabel } from "./highlights";
 import {
   appFlags,
@@ -97,6 +97,7 @@ import {
   type Mutator,
 } from "./mutators";
 import { Particles } from "./particles";
+import { PatrolFlight } from "./patrolFlight";
 import { Popups } from "./popups";
 import { Renderer, type TransitionFx } from "./render";
 import { equippedTrail, type TrailCosmetic } from "./cosmetics";
@@ -1153,6 +1154,10 @@ const input = new Input(canvas);
 const audio = new AudioSystem();
 const particles = new Particles();
 const popups = new Popups();
+/** The Daily Patrol flight (`overdrive.dailyFlight`): decided once per launch in startRun. */
+const patrolFlight = new PatrolFlight({ particles, popups, audio, holdSim: (ms) => holdSim(ms) });
+/** Stands in for the popups while the flight's FOCUS label is over the pilot (graze points still paid). */
+const QUIET_POPUPS = { spawn: () => {} } as unknown as Popups;
 let screenShakeExplicit = hasSavedScreenShake();
 const settings = loadSettings({
   microShakeDefault: clientFlagsSnapshot(PREVIEW_FLAGS).hud?.microShakeDefault === true,
@@ -1376,6 +1381,11 @@ interface FinishedRun {
   countsToday: boolean;
   /** Patrol date the run was launched on, whatever the clock says now. */
   day: string;
+  /**
+   * FOCUS activations of this flight when it flew the Daily Patrol flight (0 when none
+   * opened), null when it did not. Display only: never sent with the score.
+   */
+  focus: number | null;
   score: number;
   time: number;
   maxMultiplier: number;
@@ -2969,6 +2979,19 @@ function startRun(): void {
     rules,
   );
   world.clipView = { w: canvas.clientWidth, h: canvas.clientHeight };
+  // The Daily Patrol flight, decided here once from the pinned rules: the live
+  // web Daily and its unranked practice only, never an archive day, Training,
+  // First Flight, another mode or the app builds.
+  patrolFlight.launch(world, {
+    rules,
+    patrolDate: runPatrolDate,
+    daily: runIsDaily,
+    archive: isArchiveRun(),
+    training: runIsTraining,
+    firstFlight: runIsFirstFlight,
+    appBuild: isAppBinary(),
+    gameMode: runGameMode,
+  });
   orders.onRunStart({
     patrolDate: runPatrolDate,
     daily: runIsDaily,
@@ -3555,6 +3578,7 @@ function showGameOverUi(): void {
     daily: runIsDaily,
     countsToday,
     day: runPatrolDate,
+    focus: patrolFlight.focusCount(),
     score: Math.floor(world.score),
     time: world.time,
     maxMultiplier: world.maxMultiplier,
@@ -4890,7 +4914,8 @@ function drainEvents(w: World): void {
     // presentation modules first; each is gated by its own switch and is a
     // no-op with every switch off. droneKilled and graze live in feel.ts.
     overdriveFx.onEvent(e, ctx);
-    feel.onEvent(e, ctx);
+    // the Daily flight's FOCUS label sits on the pilot: a graze keeps its spark, sound and pay, not its "+N"
+    feel.onEvent(e, e.type === "graze" && patrolFlight.quietGraze() ? { ...ctx, popups: QUIET_POPUPS } : ctx);
     deathFx.onEvent(e, ctx);
     orders.onEvent(e);
     switch (e.type) {
@@ -5114,9 +5139,10 @@ function frame(now: number): void {
     } else {
       accumulator += dt;
       while (accumulator >= FIXED_DT) {
-        tick(world, input.sample(), FIXED_DT);
+        patrolFlight.tick(world, input.sample(), FIXED_DT);
         if (state === "tutorial") tutorial?.update(FIXED_DT);
         drainEvents(world);
+        patrolFlight.drain();
         accumulator -= FIXED_DT;
       }
     }
@@ -5168,6 +5194,8 @@ function frame(now: number): void {
 
   particles.update(dt);
   popups.update(dt);
+  const flightLive = state === "playing" || state === "paused";
+  patrolFlight.frame(dt, flightLive, state === "paused", effectiveEffects(settings) === "lite");
 
   renderer.render(world, particles, popups, {
     alpha: state === "playing" ? accumulator / FIXED_DT : 1,
@@ -5191,6 +5219,7 @@ function frame(now: number): void {
     effects: effectiveEffects(settings),
     pace: pace.snapshot(world),
     cosmetics: currentCosmetics(),
+    overlay: flightLive ? patrolFlight.overlay(state === "playing" ? accumulator / FIXED_DT : 1, uiTime) : null,
   });
 
   requestAnimationFrame(frame);
@@ -5215,7 +5244,7 @@ if (import.meta.env.DEV) Object.defineProperty(window, "__orion", {
       const steps = Math.round(seconds / FIXED_DT);
       for (let i = 0; i < steps && world.phase !== "dead"; i++) {
         const sample = input.sample();
-        tick(
+        patrolFlight.tick(
           world,
           {
             turn: override?.turn ?? sample.turn,
@@ -5228,6 +5257,7 @@ if (import.meta.env.DEV) Object.defineProperty(window, "__orion", {
           FIXED_DT,
         );
         drainEvents(world);
+        patrolFlight.drain();
       }
       if (world.phase === "dead") onGameOver();
     },

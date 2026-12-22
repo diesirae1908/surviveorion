@@ -304,8 +304,8 @@ check("shouldRecordLocalBest: real run records", shouldRecordLocalBest(BASE_RULE
 check("shouldRecordLocalBest: any preview does not", !shouldRecordLocalBest(BASE_RULES, true) && !shouldRecordLocalBest(pv, false) && !shouldRecordLocalBest(pvOff, false));
 
 // bundle generation stamp
-check("ENGINE_GEN is the max capsSince generation (3) and never hand-written", ENGINE_GEN === 3 && ENGINE_GEN === Math.max(...Object.values((registryJson as unknown as { capsSince: Record<string, Record<string, number>> }).capsSince).flatMap((m) => Object.values(m))));
-check("rulesetStamp: base stays base, ruleset ids gain +g<ENGINE_GEN>", rulesetStamp(BASE_RULES) === "base" && rulesetStamp({ ...BASE_RULES, rulesetId: "overdrive@4#cafe0001" }) === "overdrive@4#cafe0001+g3");
+check("ENGINE_GEN is the max capsSince generation (4, overdrive.dailyFlight) and never hand-written", ENGINE_GEN === 4 && ENGINE_GEN === Math.max(...Object.values((registryJson as unknown as { capsSince: Record<string, Record<string, number>> }).capsSince).flatMap((m) => Object.values(m))));
+check("rulesetStamp: base stays base, ruleset ids gain +g<ENGINE_GEN>", rulesetStamp(BASE_RULES) === "base" && rulesetStamp({ ...BASE_RULES, rulesetId: "overdrive@4#cafe0001" }) === "overdrive@4#cafe0001+g4");
 check("rulesetStamp: matches the server's accepted charset and length", /^[a-z0-9.@#:+]+$/.test(rulesetStamp({ ...BASE_RULES, rulesetId: "overdrive@4#cafe0001" })));
 
 // registry shape: defaults are no-op

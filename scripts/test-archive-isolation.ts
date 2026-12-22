@@ -43,6 +43,7 @@ const { deriveGameOverRank, Ui } = await import("../src/ui");
 const { ApiError, COUNT_UNKNOWN } = await import("../src/api");
 const { hashString } = await import("../src/math");
 const { getMutatorsForDateStr } = await import("../src/mutators");
+const { flightApplies } = await import("../src/patrolFlight");
 
 const ROOT = path.resolve(new URL(".", import.meta.url).pathname, "..");
 const main = await transformWithOxc(fs.readFileSync(path.join(ROOT, "src/main.ts"), "utf8"), "main.ts");
@@ -142,6 +143,9 @@ function boot(over: Env = {}): { env: Env; pending: Pending[]; ui: Record<string
     medalThresholdsFor: () => ({ copper: 100, silver: 500, gold: 1000 }),
     cachedCombinedDaily: null, boardReadSeq: 0, cachedBoardSeq: 0, sanitizeCallsignForDisplay: (s: string) => s,
     resolveRunRules: () => ({ preview: false, overdrive: null }), rulesetStamp: () => "base", ordersParamsFor: () => null,
+    // the Daily Patrol flight: records each launch and answers with the real gate
+    isAppBinary: () => false, flightLaunches: [] as any[],
+    patrolFlight: { launch: (_w: unknown, l: any) => (env.flightLaunches.push(l), flightApplies(l)), focusCount: () => null },
     createWorld: newWorld, mutatorViewScale: () => 1, clamp01: (n: number) => n,
     // drawing, sound, recording
     renderer: { viewW: 1, viewH: 1, resize: noop }, canvas: { clientWidth: 1, clientHeight: 1 },
@@ -1322,6 +1326,26 @@ await scenario("shell: Main menu on Pause reports the saved quit", async () => {
   await r.warp();
   check("shell: a Restart that takes off sends the abandoned flight's one dailyQuit before its next spend", r.flew() && today().quits === 1 && today().used === 2 && flown.length === 1 &&
     same(flown[0], { type: "dailyQuit", date: TODAY, ownerSince: 5, used: 1, quits: 1 }), [flown, today()]);
+});
+
+// The Daily Patrol flight (overdrive.dailyFlight): on for today's Daily and its
+// unranked practice, never for an archive day, whatever the pinned rules say.
+await scenario("patrol flight: today and practice fly it, an archive day never does", async () => {
+  const flightRules = () => ({ preview: false, overdrive: { dailyFlight: true } });
+  const gate: Record<string, boolean> = {};
+  for (const kind of ["daily", "unranked", "archive"] as const) {
+    seed(kind === "unranked" ? { ...SEED, used: 3 } : SEED); // practice opens once the ranked attempts are spent
+    const t = boot({ gold: false, fair: true, resolveRunRules: flightRules });
+    launch(t, kind);
+    const l = t.env.flightLaunches.at(-1);
+    gate[kind] = !!l && flightApplies(l);
+    if (kind === "archive") check("patrol flight: the archive launch is told it is an archive day", l?.archive === true && l?.patrolDate === PAST, l);
+  }
+  check("patrol flight: today's Daily on, practice on, archive off", same(gate, { daily: true, unranked: true, archive: false }), gate);
+  seed();
+  const off = boot();
+  launch(off, "daily");
+  check("patrol flight: no flight row means no flight", off.env.flightLaunches.length === 1 && !flightApplies(off.env.flightLaunches[0]), off.env.flightLaunches);
 });
 
 if (failures > 0) {

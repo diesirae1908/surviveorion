@@ -239,11 +239,32 @@ export function chargerContactReach(world: World): number {
   return shipContactRadius(world) + (shipRamInvulnerable(world) ? CHARGER.bodyRadius : CHARGER.hitRadius);
 }
 
-function destroyCharger(world: World, c: Charger, by: "blast" | "shield" | "ram", events: LabEvent[], stats: ChargerStats): void {
+/**
+ * What destroying a charger pays. The lab pays CHARGER.killPointsScale; the
+ * real Daily pays SHARED_CHARGER_KILL_SCALE, the highest per-kill scale the
+ * server's ceiling allows (server/validate.mjs MAX_KILL_SCALE).
+ */
+export interface ChargerRules {
+  killPointsScale: number;
+}
+
+/** server/validate.mjs MAX_KILL_SCALE (pulse x2 on a frozen drone x1.5): a Daily charger kill never pays more. */
+export const SHARED_CHARGER_KILL_SCALE = 3;
+
+const LAB_CHARGER_RULES: ChargerRules = { killPointsScale: CHARGER.killPointsScale };
+
+function destroyCharger(
+  world: World,
+  c: Charger,
+  by: "blast" | "shield" | "ram",
+  events: LabEvent[],
+  stats: ChargerStats,
+  rules: ChargerRules,
+): void {
   c.alive = false;
   stats.destroyed += 1;
   const points = registerKill(world, c.x, c.y, {
-    pointsScale: CHARGER.killPointsScale,
+    pointsScale: rules.killPointsScale,
     multiplierScale: CHARGER.killMultiplierScale,
   });
   events.push({ type: "chargerDown", id: c.id, x: c.x, y: c.y, points, by });
@@ -274,14 +295,22 @@ function killShip(world: World, c: Charger): void {
  * pilot the moment the shell ran out. A banked shield is never spent while a
  * ram is up, and ordinary flight (no ram) is unchanged.
  */
-function shipContact(world: World, c: Charger, ax: number, ay: number, events: LabEvent[], stats: ChargerStats): boolean {
+function shipContact(
+  world: World,
+  c: Charger,
+  ax: number,
+  ay: number,
+  events: LabEvent[],
+  stats: ChargerStats,
+  rules: ChargerRules,
+): boolean {
   if (world.phase !== "playing") return false;
   const s = world.ship;
   if (shipRamInvulnerable(world)) {
     if (!chargerRammable(world, c)) return false;
     const r = chargerContactReach(world);
     if (segDist2(s.x, s.y, ax, ay, c.x, c.y) > r * r) return false;
-    destroyCharger(world, c, "ram", events, stats);
+    destroyCharger(world, c, "ram", events, stats, rules);
     return true;
   }
   if (!chargerLethal(c)) return false;
@@ -292,7 +321,7 @@ function shipContact(world: World, c: Charger, ax: number, ay: number, events: L
   if (segDist2(s.x, s.y, sweep ? ax : c.x, sweep ? ay : c.y, c.x, c.y) > r * r) return false;
   if (world.powers.shieldActive) {
     detonateShield(world);
-    destroyCharger(world, c, "shield", events, stats);
+    destroyCharger(world, c, "shield", events, stats, rules);
     return true;
   }
   if ((s.shieldIFrames ?? 0) > 0) return false;
@@ -301,7 +330,7 @@ function shipContact(world: World, c: Charger, ax: number, ay: number, events: L
 }
 
 /** Pilot blasts (shockwave, missiles, meteors) destroy a charger they touch. */
-function blastContact(world: World, c: Charger, events: LabEvent[], stats: ChargerStats): boolean {
+function blastContact(world: World, c: Charger, events: LabEvent[], stats: ChargerStats, rules: ChargerRules): boolean {
   if (!chargerLethal(c) || world.phase !== "playing") return false;
   for (const b of world.powers.blasts) {
     if (b.lethalToShip) continue;
@@ -309,7 +338,7 @@ function blastContact(world: World, c: Charger, events: LabEvent[], stats: Charg
     const dx = b.x - c.x;
     const dy = b.y - c.y;
     if (r > 0 && dx * dx + dy * dy <= r * r) {
-      destroyCharger(world, c, "blast", events, stats);
+      destroyCharger(world, c, "blast", events, stats, rules);
       return true;
     }
   }
@@ -359,7 +388,14 @@ const smooth = (t: number): number => t * t * (3 - 2 * t);
  * Advance every charger by `dt` (already scaled by FOCUS: hostiles only).
  * Must run after `tick` so kills land in the same step's event list.
  */
-export function updateChargers(list: Charger[], world: World, dt: number, events: LabEvent[], stats: ChargerStats): void {
+export function updateChargers(
+  list: Charger[],
+  world: World,
+  dt: number,
+  events: LabEvent[],
+  stats: ChargerStats,
+  rules: ChargerRules = LAB_CHARGER_RULES,
+): void {
   const slots = attackSlotsAt(world.time);
   for (const c of list) {
     if (!c.alive) continue;
@@ -454,7 +490,7 @@ export function updateChargers(list: Charger[], world: World, dt: number, events
           stats.baitKills += kills;
           stats.bestBait = Math.max(stats.bestBait, c.dashKills);
         }
-        if (shipContact(world, c, ax, ay, events, stats)) break;
+        if (shipContact(world, c, ax, ay, events, stats, rules)) break;
         if (done) {
           stats.lastImpactAt = world.time;
           world.shake = Math.max(world.shake, 0.25);
@@ -490,9 +526,9 @@ export function updateChargers(list: Charger[], world: World, dt: number, events
     if (c.phase !== "dash") {
       // swept from last step's spot: an entering charger moves several units
       // in a second and must not step past a bubble between two checks
-      if (shipContact(world, c, c.prevX, c.prevY, events, stats)) continue;
+      if (shipContact(world, c, c.prevX, c.prevY, events, stats, rules)) continue;
     }
-    blastContact(world, c, events, stats);
+    blastContact(world, c, events, stats, rules);
   }
   for (let i = list.length - 1; i >= 0; i--) if (!list[i].alive) list.splice(i, 1);
 }

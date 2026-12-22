@@ -259,6 +259,11 @@ export interface SpawnTelegraph {
   y: number;
   timer: number; // counts down to the pop
   duration: number;
+  /**
+   * Placed by the Daily Patrol flight layer (`overdrive.dailyFlight`), never by the
+   * engine: pops with no seeded draw (see enemies.ts updateTelegraphs).
+   */
+  unseeded?: boolean;
 }
 
 /** STARFALL only: a ground reticle marking where a meteor is about to land. */

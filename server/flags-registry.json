@@ -15,14 +15,15 @@
       "forms.vortex": 2,
       "alwaysHotScale": 2,
       "bestClearanceInBand": 3,
-      "smoothHotDecay": 3
+      "smoothHotDecay": 3,
+      "dailyFlight": 4
     }
   },
   "flags": {
     "overdrive": {
       "kind": "gameplay",
       "area": "gameplay",
-      "description": "Grazes charge the hull. Full charge = HOT (held until no drone is in the graze band, max 3 s, when armWhenClear is on): the next orb fires its Overdrive form. Loose drones near a HOT ship speed up.",
+      "description": "Grazes charge the hull. Full charge = HOT (held until no drone is in the graze band, max 3 s, when armWhenClear is on): the next orb fires its Overdrive form. Loose drones near a HOT ship speed up. dailyFlight (gen 4): the live web Daily Patrol and its unranked practice fly red chargers, two-pass FOCUS and the staged rhythm.",
       "default": {
         "enabled": false,
         "params": {
@@ -63,7 +64,8 @@
           },
           "alwaysHotScale": 1,
           "bestClearanceInBand": false,
-          "smoothHotDecay": false
+          "smoothHotDecay": false,
+          "dailyFlight": false
         }
       },
       "bounds": {

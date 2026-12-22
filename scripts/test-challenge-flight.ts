@@ -240,6 +240,7 @@ function boot(over: Env = {}, v2 = false): Tab {
     finishedRun: null, latestDailyResult: null, lastRunShare: null, cachedCombinedDaily: null, boardReadSeq: 0, cachedBoardSeq: 0,
     pendingDaily: true, pendingTraining: false, pendingFirstFlight: false, pendingUnranked: false, pendingGameMode: "classic", pendingNativeAuth: null,
     runIsTraining: false, runIsFirstFlight: false, runIsDaily: false, runIsUnranked: false, runRefunded: false, runGameMode: "classic",
+    patrolFlight: { launch: () => false, focusCount: () => null }, // the Daily Patrol flight: off here (scripts/test-patrol-flight.ts covers it)
     runMode: "desktop", runPatrolDate: TODAY, activeRunToken: null, activeRunTokenSeq: 0, activeFlight: {}, pageDay: null, launchCheck: null, briefingOpen: false, pageFlights: [], safeRetryOn: () => false, shellSignedOutPosted: false,
     PATROL_CLOSED_CODES: new Set(), dailyLateFinishOn: () => true, bestScore: 0, bestTime: 0, prevBestScore: 0, prevBestTime: 0,
     lastRunWasBest: false, lastRunWasBestTime: false, currentViewScale: 1, lastFirstFlightHint: "", SHARE_TRACE_BOX: { w: 1, h: 1 },

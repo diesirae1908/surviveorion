@@ -1,9 +1,17 @@
-import { PICKUPS, SPAWNER, type PowerId } from "../config";
-import { escalate, hashString } from "../math";
-import type { World } from "../types";
-import { chargerPostAt, spawnCharger, type Charger, type ChargerStats } from "./charger";
+import { DRONE, PICKUPS, SHIP, type PowerId } from "../config";
+import { ambientSpawnRate } from "../enemies";
+import { hashString } from "../math";
+import {
+  mutatorAmbientRateScale,
+  mutatorExtraPowerIds,
+  mutatorPickupHoldOne,
+  mutatorPickupPairs,
+  mutatorPowerWeights,
+} from "../mutators";
+import type { SpawnTelegraph, World } from "../types";
+import { chargerPostAt, lockTimeAt, spawnCharger, type Charger, type ChargerStats } from "./charger";
 import type { LabEvent, RhythmPhase } from "./events";
-import { RHYTHM } from "./tuning";
+import { CHARGER, RHYTHM } from "./tuning";
 
 /**
  * Rhythm director (Flight Lab 03): shapes the real engine run on SIM time.
@@ -29,6 +37,20 @@ import { RHYTHM } from "./tuning";
  * Every decision comes from the patrol date (lab RNG, never the engine's
  * seeded streams) and the clock, so all three runs and practice on one day
  * fly the same course and a new day varies it.
+ *
+ * Shared mode (the real Daily Patrol, `overdrive.dailyFlight`): every pilot
+ * must get the same seeded script whatever they do, so
+ *   - the director's own drones pop with no seeded draw (`unseeded`
+ *     telegraphs: their count depends on where the pilot is), and one about
+ *     to pop on the pilot is moved off first;
+ *   - the breather after a dash runs on the course clock (windows planned
+ *     from each charger beat), never on the moment a dash really landed,
+ *     which depends on the pilot;
+ *   - a zero-ambient day (formation, creature and Flood days) gets no
+ *     director drones and no extra ambient, and the extra ambient scales
+ *     with the day's ambient rate;
+ *   - power placements (the opening orb, the 22.6 s drop, relief drops) only
+ *     happen on a day whose drop table is the standard one.
  */
 export type StagedKind = "crossfire" | "net" | "stampede";
 
@@ -101,6 +123,21 @@ export function planForDay(date: string): DayPlan {
     pairAngle: pair.angle,
     pairTurn: pair.turn,
   };
+}
+
+/**
+ * Staged pattern of cycle `i`: the rotation from the day's first pattern.
+ * With `noRepeat` (the real Daily) it steps on once more when it would
+ * repeat the pattern flown just before (the intense window's for cycle 0),
+ * so the same attack never comes twice in a row. The offline lab keeps its
+ * plain rotation.
+ */
+export function cycleStagedKind(p: DayPlan, i: number, noRepeat = false): StagedKind {
+  const at = STAGED_KINDS.indexOf(p.staged) + 1 + i;
+  const k = STAGED_KINDS[at % STAGED_KINDS.length];
+  if (!noRepeat) return k;
+  const prev = i === 0 ? p.intenseStaged : cycleStagedKind(p, i - 1, true);
+  return k === prev ? STAGED_KINDS[(at + 1) % STAGED_KINDS.length] : k;
 }
 
 /** Which beat the clock is in. */
@@ -184,8 +221,33 @@ interface PackOptions {
   minDist?: number;
 }
 
+export interface DirectorOptions {
+  /** The real Daily Patrol: no seeded draws, no pilot-dependent spawner spending (see above). */
+  shared?: boolean;
+}
+
+/** Closest a director drone may pop to the pilot in shared mode (world units, centre to centre). */
+export const SHARED_POP_CLEARANCE = SHIP.radius + DRONE.radius + 0.9;
+
+/**
+ * True when the day's drop table is the standard one: no mutator weights,
+ * extra powers, pairs or hold-one drops. Only then may the director place a
+ * power itself (a monopower or pair day keeps exactly its own drops).
+ */
+export function standardDropDay(): boolean {
+  return (
+    Object.keys(mutatorPowerWeights()).length === 0 &&
+    mutatorExtraPowerIds().length === 0 &&
+    !mutatorPickupPairs() &&
+    !mutatorPickupHoldOne()
+  );
+}
+
 export class Director {
   readonly plan: DayPlan;
+  readonly shared: boolean;
+  /** Shared mode: clock windows (sim seconds) after each planned dash, see `breathing`. */
+  readonly breathers: { from: number; to: number }[] = [];
   private beats: Beat[] = [];
   private cyclesPlanned = -1;
   /** Telegraphs whose drones pop slower (light targets, the bait line). */
@@ -201,7 +263,9 @@ export class Director {
   constructor(
     readonly host: DirectorHost,
     date: string,
+    opts: DirectorOptions = {},
   ) {
+    this.shared = opts.shared === true;
     this.plan = planForDay(date);
     this.planOpening();
   }
@@ -237,6 +301,7 @@ export class Director {
   before(dt: number): void {
     const w = this.world;
     if (w.phase !== "playing") return;
+    if (this.shared) this.clearPops(dt);
     const t = w.time;
     // the first engine formation waits for the learn window (never dropped)
     if (t < RHYTHM.firstFormationAt) {
@@ -260,6 +325,7 @@ export class Director {
     }
     if (this.recovering) {
       // a breather after a dash: ambient pops wait, the course's own beats run on
+      // (shared mode: on the course clock, so the spawner spends the same for everyone)
       w.sustainedSpawnCooldown = Math.max(w.sustainedSpawnCooldown, dt * 2);
       w.spawnAccumulator = Math.min(w.spawnAccumulator, 0.5);
       return;
@@ -268,11 +334,10 @@ export class Director {
     // opening does not want (the engine's draws per spawn are unchanged)
     const keep = ambientScale(t);
     if (keep < 1) {
-      const rate = escalate(t / 60, SPAWNER.spawnsPerSecond);
-      w.spawnAccumulator -= (1 - keep) * rate * dt;
+      w.spawnAccumulator -= (1 - keep) * ambientSpawnRate(w) * dt;
     }
     const extra = extraSpawnRate(t);
-    if (extra > 0) w.spawnAccumulator += extra * dt;
+    if (extra > 0) w.spawnAccumulator += extra * (this.shared ? mutatorAmbientRateScale() : 1) * dt;
     else if (extra < 0) w.spawnAccumulator = Math.max(-1, w.spawnAccumulator + extra * dt);
   }
 
@@ -288,9 +353,81 @@ export class Director {
     return 0;
   }
 
-  /** Room to recover right after a charger dash lands (no arrivals, wide standoff). */
+  /**
+   * Room to recover right after a charger dash lands (no arrivals, wide
+   * standoff). The lab reads the real landing; shared mode reads the course
+   * clock (`breathing`), the same for every pilot.
+   */
   get recovering(): boolean {
+    if (this.shared) return this.breathing(this.world.time);
     return this.world.time - this.host.chargerStats.lastImpactAt < RHYTHM.recoverAfterDash;
+  }
+
+  /** Shared mode: `t` falls in a planned post-dash window. */
+  breathing(t: number): boolean {
+    return this.breathers.some((b) => t >= b.from && t < b.to);
+  }
+
+  /**
+   * Shared mode: plan the breathers of a charger placed now, from the course
+   * clock alone: arrival, the windup, its lock and a short dash per planned
+   * dash, then RHYTHM.recoverAfterDash of quiet.
+   */
+  private planBreathers(warn: number, dashes: number, first: boolean): void {
+    const t0 = this.world.time;
+    let at = t0 + warn + CHARGER.enterTime + CHARGER.windupTime;
+    for (let i = 0; i < dashes; i++) {
+      at += lockTimeAt(at, first && i === 0) + 0.4;
+      this.breathers.push({ from: at, to: at + RHYTHM.recoverAfterDash });
+      at += CHARGER.recoverTime + CHARGER.windupTime;
+    }
+    const now = this.world.time;
+    for (let i = this.breathers.length - 1; i >= 0; i--) if (this.breathers[i].to < now) this.breathers.splice(i, 1);
+  }
+
+  /** Shared mode on a zero-ambient day: the director places no drones of its own. */
+  private get placesDrones(): boolean {
+    return !this.shared || mutatorAmbientRateScale() > 0;
+  }
+
+  /**
+   * Shared mode: a director drone that pops this tick never lands on the
+   * pilot. It moves straight out to SHARED_POP_CLEARANCE (inside the field),
+   * else it waits a quarter second and is checked again. No draw either way.
+   */
+  private clearPops(dt: number): void {
+    const w = this.world;
+    const s = w.ship;
+    const hw = w.viewW / 2 - 0.8;
+    const hh = w.viewH / 2 - 0.8;
+    const min = SHARED_POP_CLEARANCE;
+    for (const tg of w.spawnTelegraphs) {
+      if (!tg.unseeded || tg.timer > dt + 1e-9) continue;
+      const dx = tg.x - s.x;
+      const dy = tg.y - s.y;
+      const dist = Math.hypot(dx, dy);
+      if (dist >= min) continue;
+      const ux = dist > 1e-3 ? dx / dist : s.x > 0 ? -1 : 1;
+      const uy = dist > 1e-3 ? dy / dist : 0;
+      const nx = Math.max(-hw, Math.min(hw, s.x + ux * min));
+      const ny = Math.max(-hh, Math.min(hh, s.y + uy * min));
+      if (Math.hypot(nx - s.x, ny - s.y) >= min - 1e-6) {
+        this.moveSlow(tg.x, tg.y, nx, ny);
+        tg.x = nx;
+        tg.y = ny;
+      } else {
+        tg.timer += 0.25;
+      }
+    }
+  }
+
+  /** Keep a slowed telegraph's pace entry on it when it moves. */
+  private moveSlow(x: number, y: number, nx: number, ny: number): void {
+    const e = this.slow.find((p) => p.x === x && p.y === y);
+    if (e) {
+      e.x = nx;
+      e.y = ny;
+    }
   }
 
   /** Engine telegraphs that appeared this tick, moved off the pilot in the opening. */
@@ -368,7 +505,7 @@ export class Director {
     const s = p.side;
     // Immediately useful power: the engine's first dealt orb becomes the
     // day's power, parked two units from the ship (no seeded draw changes).
-    const first = w.pickups[0];
+    const first = standardDropDay() ? w.pickups[0] : undefined;
     if (first) {
       const at = this.pt(-s * 1.9, 1.1);
       first.power = p.firstPower;
@@ -391,7 +528,9 @@ export class Director {
     this.add(17.0, (d) => d.lineSwarm(second, 5, 0.95, 0.46, 1.3, "second-swarm", 0.75));
     this.add(18.0, (d) => d.charger(second, 1, 0.8, false, "second-charger"));
     // a power to fly for before the first staged wave (the pilot still has to reach it)
-    this.add(22.6, (d) => d.powerDrop(p.firstPower === "shockwave" ? "pulse" : "shockwave"));
+    this.add(22.6, (d) => {
+      if (standardDropDay()) d.powerDrop(p.firstPower === "shockwave" ? "pulse" : "shockwave");
+    });
     // staged wave A, a short relief, staged wave B, a short relief
     this.add(RHYTHM.stagedFrom, (d) => d.staged(p.staged, 0.7, true));
     this.add(RHYTHM.lullFrom, (d) => d.banner("BREATHE", "Three quiet seconds.", "lull"));
@@ -417,7 +556,7 @@ export class Director {
     const r = labRng(hashString(`orion-flightlab-${p.date}-cycle-${i}`));
     const t0 = RHYTHM.cyclesFrom + i * RHYTHM.cycleLength;
     const grow = 0.9 + 0.25 * i;
-    const kind = STAGED_KINDS[(STAGED_KINDS.indexOf(p.staged) + 1 + i) % STAGED_KINDS.length];
+    const kind = cycleStagedKind(p, i, this.shared);
     const ambush = Math.floor(r() * 8) * (Math.PI / 4) + (r() - 0.5) * 0.3;
     const fu = (r() < 0.5 ? -1 : 1) * (0.18 + r() * 0.16);
     const fv = (r() < 0.5 ? -1 : 1) * (0.12 + r() * 0.16);
@@ -449,6 +588,7 @@ export class Director {
 
   /** A pack of engine spawn telegraphs around a field point (never on the pilot). */
   packAt(c: { x: number; y: number }, n: number, radius: number, warn: number, what: string, opts: PackOptions = {}): void {
+    if (!this.placesDrones) return;
     const w = this.world;
     const hw = w.viewW / 2 - 1.0;
     const hh = w.viewH / 2 - 1.0;
@@ -469,6 +609,7 @@ export class Director {
    * in front of the post, `gap` apart, with a small zigzag.
    */
   lineSwarm(angle: number, n: number, start: number, gap: number, warn: number, what: string, speed = 1): void {
+    if (!this.placesDrones) return;
     const w = this.world;
     const post = chargerPostAt(w, this.rot(angle));
     const len = Math.hypot(post.postX, post.postY) || 1;
@@ -483,6 +624,13 @@ export class Director {
       });
     }
     this.log.push({ at: w.time, what, x: post.postX, y: post.postY });
+  }
+
+  /** A telegraph the director places (shared mode: it pops with no seeded draw). */
+  private newTelegraph(x: number, y: number, warn: number): SpawnTelegraph {
+    const tg: SpawnTelegraph = { x, y, timer: warn, duration: warn };
+    if (this.shared) tg.unseeded = true;
+    return tg;
   }
 
   /** One engine telegraph, kept off the pilot: pushed out, else mirrored, else skipped. */
@@ -510,7 +658,7 @@ export class Director {
       if (Math.hypot(p.x - s.x, p.y - s.y) < min * 0.85) p = clampIn(s.x - (dx / dist) * min, s.y - (dy / dist) * min);
       if (Math.hypot(p.x - s.x, p.y - s.y) < min * 0.85) return; // no room: skip this one drone
     }
-    const tg = { x: p.x, y: p.y, timer: warn, duration: warn };
+    const tg = this.newTelegraph(p.x, p.y, warn);
     this.seenTelegraphs.add(tg);
     w.spawnTelegraphs.push(tg);
     // the first minute's lab drones fly a little slower unless a beat says otherwise
@@ -527,6 +675,7 @@ export class Director {
    * side, and no drone can pop on top of the ship.
    */
   ring(n: number, radius: number, warn: number, gap = 0): void {
+    if (!this.placesDrones) return;
     const w = this.world;
     const hw = w.viewW / 2 - 0.8;
     const hh = w.viewH / 2 - 0.8;
@@ -537,7 +686,7 @@ export class Director {
       const x = w.ship.x + Math.cos(a) * radius;
       const y = w.ship.y + Math.sin(a) * radius;
       if (Math.abs(x) > hw || Math.abs(y) > hh) continue;
-      const tg = { x, y, timer: warn, duration: warn };
+      const tg = this.newTelegraph(x, y, warn);
       this.seenTelegraphs.add(tg);
       w.spawnTelegraphs.push(tg);
       const speed = curveAt(RHYTHM.labSpeedCurve, w.time);
@@ -548,6 +697,7 @@ export class Director {
 
   /** One charger from long-axis frame angle `angle`. */
   charger(angle: number, dashes: number, warn: number, teach: boolean, what: string): void {
+    if (this.shared) this.planBreathers(warn, dashes, this.host.chargerStats.seen === 0);
     const c = spawnCharger(this.host.chargers, this.world, { angle: this.rot(angle), dashes, warn, teach }, this.host.chargerStats);
     this.log.push({ at: this.world.time, what, x: c.postX, y: c.postY });
   }
@@ -618,6 +768,7 @@ export class Director {
 
   /** Relief: a shield (or a shockwave if one is banked) near the ship, no seeded draws. */
   reliefDrop(): void {
+    if (!standardDropDay()) return;
     const w = this.world;
     const hw = w.viewW / 2 - PICKUPS.edgeInset;
     const hh = w.viewH / 2 - PICKUPS.edgeInset;

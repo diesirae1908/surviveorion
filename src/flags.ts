@@ -62,6 +62,12 @@ export interface OverdriveParams {
   bestClearanceInBand?: boolean;
   /** Generation 3: smoothly drain charge at hotMaxSeconds instead of hard-wiping to 0. Absent in older rows: false. */
   smoothHotDecay?: boolean;
+  /**
+   * Generation 4: the live web Daily Patrol (ranked and its unranked practice) flies the
+   * patrol flight (src/patrolFlight.ts). Absent in older rows: false. Read through
+   * `dailyFlightRules` only.
+   */
+  dailyFlight?: boolean;
 }
 export type OverdriveRules = OverdriveParams;
 
@@ -557,6 +563,16 @@ export function resolveRunRules(patrolDate: string, ctx: RunRulesContext = {}): 
  */
 export function rulesetStamp(rules: RunRules): string {
   return rules.rulesetId === "base" ? "base" : `${rules.rulesetId}+g${ENGINE_GEN}`;
+}
+
+/**
+ * Whether the run's pinned rules carry the patrol flight (`overdrive.dailyFlight`,
+ * generation 4). Only the rules resolved at launch decide, so a row written
+ * mid-flight never changes the flight in progress. Where it applies (live web
+ * Daily only) is `flightApplies` in patrolFlight.ts.
+ */
+export function dailyFlightRules(rules: RunRules): boolean {
+  return rules.overdrive?.dailyFlight === true;
 }
 
 /**

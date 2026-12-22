@@ -282,6 +282,34 @@ export class AudioSystem {
     this.currentFileEl()?.pause();
   }
 
+  private musicDuck = 1;
+
+  /**
+   * Duck the music bus to `level` (1 = full) with a short glide; the Daily
+   * Patrol flight holds 0.6 through FOCUS and puts 1 back when it ends, is
+   * paused, quit or the pilot dies. A no-op until audio is unlocked.
+   */
+  setMusicDuck(level: number): void {
+    const k = Math.max(0, Math.min(1, level));
+    if (k === this.musicDuck || !this.ctx || !this.musicGain) return;
+    this.musicDuck = k;
+    this.musicGain.gain.setTargetAtTime(k, this.ctx.currentTime, 0.08);
+  }
+
+  /** The music bus level the last duck asked for (1 = none). */
+  get musicDuckLevel(): number {
+    return this.musicDuck;
+  }
+
+  /**
+   * The context and the SFX bus for cue voices made elsewhere (the Daily
+   * Patrol flight's synth), so the Sound setting and clip recording cover
+   * them. Null before the audio unlock.
+   */
+  cueOutput(): { ctx: AudioContext; out: AudioNode } | null {
+    return this.ctx && this.sfxGain ? { ctx: this.ctx, out: this.sfxGain } : null;
+  }
+
   private applySoundSetting(): void {
     if (this.sfxGain && this.ctx) {
       this.sfxGain.gain.setValueAtTime(this.soundEnabled ? 1 : 0, this.ctx.currentTime);

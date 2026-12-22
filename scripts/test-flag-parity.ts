@@ -124,6 +124,30 @@ check("overdrive gen-3 booleans: capsSince = 3, false or absent needs gen 1, tru
     server.requiredGenForParams({ ...defOd, smoothHotDecay: true }) === 3
   );
 })());
+check("overdrive gen-4 dailyFlight: capsSince = 4, default false, false or absent needs gen 1, true needs gen 4", (() => {
+  const withoutNew = { ...defOd };
+  delete withoutNew.dailyFlight;
+  return (
+    caps.dailyFlight === 4 &&
+    defOd.dailyFlight === false &&
+    server.requiredGenForParams(withoutNew) === 1 &&
+    server.requiredGenForParams({ ...defOd, dailyFlight: false }) === 1 &&
+    server.requiredGenForParams({ ...defOd, dailyFlight: true }) === 4 &&
+    server.requiredGenForParams({ ...defOd, dailyFlight: true, smoothHotDecay: true }) === 4
+  );
+})());
+check("dailyFlight rows: false or absent keep the ruleset id; a flight row is its own ruleset on client and server", (() => {
+  const absentRow: FlagRow[] = [{ id: 12, from: "2026-12-01", enabled: true, hash: "1234abcd", params: oldFx.params.overdrive }];
+  const falseRow: FlagRow[] = [{ id: 12, from: "2026-12-01", enabled: true, hash: "1234abcd", params: { ...oldFx.params.overdrive, dailyFlight: false } }];
+  const onRows: FlagRow[] = [...absentRow, { id: 13, from: "2026-12-05", enabled: true, hash: "f119a7e4", params: { ...oldFx.params.overdrive, dailyFlight: true } }];
+  return (
+    server.rulesetIdFor("2026-12-06", falseRow) === "overdrive@12#1234abcd" &&
+    rulesetIdFrom("2026-12-06", absentRow) === rulesetIdFrom("2026-12-06", falseRow) &&
+    server.rulesetIdFor("2026-12-06", onRows) === "overdrive@13#f119a7e4" &&
+    rulesetIdFrom("2026-12-06", onRows) === "overdrive@13#f119a7e4" &&
+    server.rulesetIdFor("2026-12-04", onRows) === "overdrive@12#1234abcd"
+  );
+})());
 check("rulesetIdFor stays identical when new overdrive booleans are false or absent", (() => {
   const absentRow: FlagRow[] = [{ id: 12, from: "2026-12-01", enabled: true, hash: "1234abcd", params: oldFx.params.overdrive }];
   const falseRow: FlagRow[] = [{ id: 12, from: "2026-12-01", enabled: true, hash: "1234abcd", params: { ...oldFx.params.overdrive, bestClearanceInBand: false, smoothHotDecay: false } }];

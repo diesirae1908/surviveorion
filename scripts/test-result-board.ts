@@ -261,6 +261,7 @@ function boot(over: Env = {}, v2 = false, gates = false): { env: Env; call: Call
     calendarHandlers: noop, daysInMonth: (_y: number, m: number) => m === 10 ? 30 : 31,
     utcDateStr: (y: number, m: number, d: number) => new Date(Date.UTC(y, m, d)).toISOString().slice(0, 10),
     runIsTraining: false, runIsFirstFlight: false, runIsDaily: true, runIsUnranked: false, runRefunded: false,
+    patrolFlight: { launch: () => false, focusCount: () => null }, isAppBinary: () => false, // the Daily Patrol flight: off here (scripts/test-patrol-flight.ts covers it)
     runGameMode: "classic", runMode: "desktop", activeRunToken: null, runPatrolDate: TODAY,
     PATROL_CLOSED_CODES: new Set(), dailyLateFinishOn: () => true, activeFlight: {}, pageDay: null, launchCheck: null, pageFlights: [], safeRetryOn: () => false,
     bestScore: 500, prevBestScore: 0, prevBestTime: 0, lastRunWasBest: false, lastRunWasBestTime: false,

@@ -33,13 +33,17 @@ export class LabSynth {
     return this.live.size;
   }
 
-  /** Build the graph on a context created inside a user gesture. */
-  attach(ctx: AudioContext): void {
+  /**
+   * Build the graph on a context created inside a user gesture. `dest` is
+   * where the cues go (the real game passes its SFX bus); the lab plays
+   * straight to the speakers.
+   */
+  attach(ctx: AudioContext, dest: AudioNode = ctx.destination): void {
     if (this.ctx) return;
     this.ctx = ctx;
     const out = ctx.createGain();
     out.gain.value = this.muted ? 0 : 0.9;
-    out.connect(ctx.destination);
+    out.connect(dest);
     const sfxBus = ctx.createGain();
     sfxBus.gain.value = 0.55;
     sfxBus.connect(out);

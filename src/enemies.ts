@@ -498,6 +498,19 @@ function graceSpawnScale(world: World): number {
   return 1 - 0.35 * world.grace * clamp01(1 - world.time / 60);
 }
 
+/**
+ * Ambient spawns per second the spawner adds right now (the exact rate
+ * `updateSpawner` accumulates). Read by the Daily Patrol flight layer
+ * (`overdrive.dailyFlight`) to thin the opening by a share of the real rate.
+ */
+export function ambientSpawnRate(world: World): number {
+  return (
+    escalate(Math.max(difficultyMinutes(world), mutatorAmbientMinutesFloor()), SPAWNER.spawnsPerSecond) *
+    graceSpawnScale(world) *
+    mutatorAmbientRateScale()
+  );
+}
+
 export function updateSpawner(world: World, dt: number): void {
   if (world.phase !== "playing" || world.sandbox) return;
 
@@ -517,11 +530,7 @@ export function updateSpawner(world: World, dt: number): void {
   }
 
   const minutes = difficultyMinutes(world);
-  world.spawnAccumulator +=
-    escalate(Math.max(minutes, mutatorAmbientMinutesFloor()), SPAWNER.spawnsPerSecond) *
-    graceSpawnScale(world) *
-    mutatorAmbientRateScale() *
-    dt;
+  world.spawnAccumulator += ambientSpawnRate(world) * dt;
 
   updateTelegraphs(world, dt, minutes);
   if (!mutatorFormationsDisabled()) handleFormations(world, minutes, dt);
@@ -564,7 +573,12 @@ function updateTelegraphs(world: World, dt: number, minutes: number): void {
     t.timer -= dt;
     if (t.timer <= 0) {
       world.spawnTelegraphs.splice(i, 1);
-      spawnAt(world, t.x, t.y, minutes, mutatorAmbientSoftCapActive() ? { ambient: true } : undefined);
+      const opts = mutatorAmbientSoftCapActive() ? { ambient: true } : undefined;
+      // A layer-placed telegraph (the Daily Patrol flight layer) pops with no
+      // seeded draw: its count depends on where the pilot is, so it must never
+      // move the shared `rand` stream. Engine telegraphs never carry the tag.
+      if (t.unseeded) spawnWithJitter(world, t.x, t.y, minutes, 0, opts);
+      else spawnAt(world, t.x, t.y, minutes, opts);
       world.events.push({ type: "droneSpawn", x: t.x, y: t.y });
     }
   }
@@ -633,6 +647,18 @@ function spawnAt(
 ): Drone | null {
   // draw before the cap checks so a capped run consumes the same layout rolls
   const jitter = (rand() - 0.5) * 2 * SPAWNER.scaleJitter;
+  return spawnWithJitter(world, x, y, minutes, jitter, opts);
+}
+
+/** `spawnAt` after its one seeded draw: the size jitter is given, nothing is drawn here. */
+function spawnWithJitter(
+  world: World,
+  x: number,
+  y: number,
+  minutes: number,
+  jitter: number,
+  opts?: { scale?: number; speedScale?: number; ambient?: boolean },
+): Drone | null {
   if (world.drones.length >= SPAWNER.maxDrones) return null;
   // ambient relief valve: a field silted up with loose singles stops taking
   // more of them (formations/assemblies still deliver their patterns)
