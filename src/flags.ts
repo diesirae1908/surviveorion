@@ -116,6 +116,28 @@ export interface LobbyParams {
   tabBar: boolean;
   briefing: boolean;
   pilotTab: boolean;
+  /**
+   * Website only, read with `=== true` (rows written before these existed hold none: off).
+   * `dayReport`: the day's best and what this device measured, on Patrol Complete.
+   * `creatorContact`: "Talk to the creator" on the lobby, menu, settings and both results.
+   * `updatesDot`: a "What's new" label with its unread dot on the lobby (never a popup for gated entries).
+   */
+  dayReport?: boolean;
+  creatorContact?: boolean;
+  updatesDot?: boolean;
+}
+
+/** The ui.lobby day report, contact and What's new layer on this page. Never in the app binaries. */
+export interface DayUiFeatures {
+  dayReport: boolean;
+  creatorContact: boolean;
+  updatesDot: boolean;
+}
+
+/** Off unless ui.lobby is on with the param explicitly true, and never in an app build. */
+export function dayUiFeatures(lobby: LobbyParams | null, appBinary: boolean): DayUiFeatures {
+  const on = (v: unknown): boolean => !appBinary && !!lobby && v === true;
+  return { dayReport: on(lobby?.dayReport), creatorContact: on(lobby?.creatorContact), updatesDot: on(lobby?.updatesDot) };
 }
 
 /** Challenge links (ui.challenge). Sub-switches default true; the whole layer is gated by `enabled`. Read each with `=== true`. */

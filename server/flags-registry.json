@@ -164,10 +164,10 @@
     "ui.lobby": {
       "kind": "client",
       "area": "ui.lobby",
-      "description": "Web lobby v3: hero, board podium, flight log, bottom tab bar, mission briefing and pilot dossier. Web only, never in the App Store play view.",
+      "description": "Web lobby v3: hero, board podium, flight log, bottom tab bar, mission briefing and pilot dossier. Web only, never in the App Store play view. dayReport, creatorContact and updatesDot (default off, website only, independent of gameplay): the day's best on Patrol Complete, Talk to the creator, and a What's new label with its unread dot.",
       "default": {
         "enabled": false,
-        "params": { "tabBar": true, "briefing": true, "pilotTab": true }
+        "params": { "tabBar": true, "briefing": true, "pilotTab": true, "dayReport": false, "creatorContact": false, "updatesDot": false }
       },
       "bounds": {}
     },

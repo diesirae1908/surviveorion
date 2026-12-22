@@ -714,12 +714,33 @@ export function patrolCompleteShownKey(date = patrolDayString()): string {
   return `patrolCompleteShown:${date}`;
 }
 
+/**
+ * Days shown on this page. Storage can refuse reads or writes (private mode, a full or blocked
+ * store): the popup then still shows once per page, never on every lobby, and never throws.
+ */
+const patrolCompleteShownHere = new Set<string>();
+
 export function hasShownPatrolComplete(date = patrolDayString()): boolean {
-  return localStorage.getItem(patrolCompleteShownKey(date)) === "1";
+  if (patrolCompleteShownHere.has(date)) return true;
+  try {
+    return localStorage.getItem(patrolCompleteShownKey(date)) === "1";
+  } catch {
+    return false;
+  }
 }
 
 export function markPatrolCompleteShown(date = patrolDayString()): void {
-  localStorage.setItem(patrolCompleteShownKey(date), "1");
+  patrolCompleteShownHere.add(date);
+  try {
+    localStorage.setItem(patrolCompleteShownKey(date), "1");
+  } catch {
+    // denied: this page's memory holds it
+  }
+}
+
+/** Test seam: forget the days this page has shown. */
+export function resetPatrolCompleteShownForTest(): void {
+  patrolCompleteShownHere.clear();
 }
 
 /** True if the popup should fire now. Marks the day as shown. Gold Patrol / admin never see it. */
