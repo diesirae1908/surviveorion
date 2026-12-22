@@ -649,6 +649,99 @@
   }
 }
 
+/* Smallest phones, only while the talk row is there (ui.lobby creatorContact / updatesDot): the same
+   parts closer together, so Launch, Talk to the creator and What's new clear the tab bar on an
+   ordinary day. Longer days still scroll. Tap targets keep their size. */
+@media (orientation: portrait) and (max-width: 899px) and (max-height: 600px) {
+  .lobby-v3:has(.lobby-talk-row) .v3-main {
+    gap: 6px;
+  }
+
+  .lobby-v3:has(.lobby-talk-row) .v3-kicker,
+  .lobby-v3:has(.lobby-talk-row) .v3-launch,
+  .lobby-v3 .lobby-talk-row {
+    margin-top: 0;
+  }
+
+  .lobby-v3:has(.lobby-talk-row) .v3-emblem {
+    --emblem: 56px !important;
+    height: 60px;
+  }
+
+  .lobby-v3:has(.lobby-talk-row) .v3-launch {
+    gap: 4px;
+  }
+}
+
+/* phones on their side: the day on the left, its launch on the right, the cards full width below */
+@media (orientation: landscape) and (max-width: 899px) and (max-height: 499px) {
+  .lobby-v3:has(.lobby-talk-row) .v3-header,
+  .lobby-v3:has(.lobby-talk-row) .v3-main {
+    max-width: 760px;
+  }
+
+  .lobby-v3:has(.lobby-talk-row) .v3-main {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
+    grid-template-areas:
+      "banner banner"
+      "emblem launch"
+      "text launch"
+      "side side"
+      "log log";
+    grid-template-rows: auto auto 1fr auto auto;
+    align-items: start;
+    gap: 0 20px;
+  }
+
+  .lobby-v3:has(.lobby-talk-row) .challenge-banner {
+    grid-area: banner;
+  }
+
+  .lobby-v3:has(.lobby-talk-row) .v3-emblem {
+    --emblem: 56px !important;
+    grid-area: emblem;
+    height: 64px;
+  }
+
+  .lobby-v3:has(.lobby-talk-row) .v3-hero {
+    display: flex;
+    grid-area: text;
+    flex-direction: column;
+    align-items: stretch;
+    gap: 6px;
+    min-width: 0;
+  }
+
+  .lobby-v3:has(.lobby-talk-row) .v3-kicker,
+  .lobby-v3:has(.lobby-talk-row) .v3-launch,
+  .lobby-v3 .lobby-talk-row {
+    margin-top: 0;
+  }
+
+  /* half the width: one name in a size that fits the column (a Sunday pair is smaller already) */
+  .lobby-v3:has(.lobby-talk-row) .v3-emblem:not(.double) + .v3-hero .v3-name {
+    font-size: 34px !important;
+    letter-spacing: 0.06em;
+    text-indent: 0.06em;
+  }
+
+  .lobby-v3:has(.lobby-talk-row) .v3-launch {
+    grid-area: launch;
+    min-width: 0;
+  }
+
+  .lobby-v3:has(.lobby-talk-row) .v3-side {
+    grid-area: side;
+    margin-top: 12px;
+  }
+
+  .lobby-v3:has(.lobby-talk-row) .v3-flightlog {
+    grid-area: log;
+    margin-top: 12px;
+  }
+}
+
 /* ---- desktop: two columns, nav on top ---- */
 @media (min-width: 900px) {
   .lobby-v3 .tier-chip-free .tier-chip-label {

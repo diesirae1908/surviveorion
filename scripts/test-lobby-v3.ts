@@ -186,6 +186,15 @@ check("every fill target still emitted by ui.ts (ids and classes)", LOBBY_FILL_T
 check("paintUpdatePill prefers the PILOT tab dot", uiSource.includes(`".tab-pilot .update-pill"`));
 check("lobby.css scopes layout under .lobby-v3 and never styles .lobby-v2", !cssSource.includes("lobby-v2") && /\.lobby-v3/.test(cssSource));
 check("tab bar is 56 px with 44 px targets", /height: 56px/.test(cssSource) && /min-height: 44px/.test(cssSource));
+{
+  // the smallest phones: every compact rule needs the talk row, and none hides a part or shrinks a target
+  const compact = [...cssSource.matchAll(/@media \(orientation: (portrait|landscape)\)([^{]*)\{\n([\s\S]*?)\n\}/g)];
+  check("two compact layouts, one per orientation", compact.map((c) => c[1]).join() === "portrait,landscape");
+  check("they stop below 390 x 740 and desktop", compact.every((c) => /max-width: 899px/.test(c[2]) && Number(c[2].match(/max-height: (\d+)px/)?.[1]) <= 600));
+  const selectors = compact.flatMap((c) => c[3].replace(/\/\*[\s\S]*?\*\//g, "").split("}").map((r) => r.split("{")[0].trim()).filter(Boolean)).flatMap((s) => s.split(",").map((x) => x.trim()));
+  check("only with the talk row in the lobby", selectors.length > 10 && selectors.every((s) => /^\.lobby-v3(:has\(\.lobby-talk-row\)| \.lobby-talk-row$)/.test(s)), selectors.filter((s) => !s.includes("lobby-talk-row")).join());
+  check("nothing hidden, no tap target or order touched", compact.every((c) => !/display: none|visibility|min-height|\border:|button/.test(c[3])));
+}
 check("no em dash in the new files", !fs.readFileSync(path.join(srcDir, "lobby", "lobbyV3.ts"), "utf8").includes("—") && !cssSource.includes("—"));
 
 if (failures > 0) {
