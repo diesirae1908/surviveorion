@@ -2241,18 +2241,20 @@ export class Ui {
   }
 
   /**
-   * Paint the lobby again with `paint` (for another pilot). Focus held on one of its buttons goes to the
-   * same control in the new lobby, the same role with the same words, and only then: a key meant for one
-   * button never presses another. Focus held nowhere in the lobby is left where it was.
+   * Paint the lobby again with `paint` (for another pilot, or a new day). Focus held on one of its buttons
+   * goes to the same control in the new lobby, the same role with the same words, and only then: a key meant
+   * for one button never presses another. Focus parked on the lobby itself is parked on the new one. Focus
+   * held nowhere in the lobby is left where it was.
    */
   repaintLobbyKeepingFocus(paint: () => void): void {
     const screen = this.root.querySelector<HTMLElement>(".daily-lobby");
     const held = document.activeElement;
+    const parked = !!screen && held === screen;
     const key = screen && held && held !== screen && held.tagName === "BUTTON" && screen.contains(held) ? this.lobbyControlKey(held) : null;
     paint();
-    if (key === null) return;
+    if (key === null && !parked) return;
     const fresh = this.root.querySelector<HTMLElement>(".daily-lobby");
-    const same = fresh ? Array.from(fresh.querySelectorAll<HTMLElement>("button")).find((b) => this.lobbyControlKey(b) === key) : undefined;
+    const same = fresh && key !== null ? Array.from(fresh.querySelectorAll<HTMLElement>("button")).find((b) => this.lobbyControlKey(b) === key) : undefined;
     if (same) same.focus({ preventScroll: true });
     else if (fresh) this.parkFocus(fresh);
   }

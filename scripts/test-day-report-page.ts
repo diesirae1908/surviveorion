@@ -478,6 +478,29 @@ for (const way of ["See You Tomorrow", "Escape"]) {
   });
 }
 
+// the same way out by keyboard: the focus stays with the lobby painted in its place, and the key held down presses nothing there
+for (const way of ["See You Tomorrow", "Escape", "Back to lobby"]) {
+  await test(`the clock rolls and ${way} is pressed on a keyboard: focus on the new lobby, nothing pressed by the held key`, async () => {
+    const p = await Pilot.open({ ui: true, v2: true });
+    await flyDay(p, false);
+    await p.base();
+    const copied = p.clipboard();
+    const flights = p.flights;
+    p.page.now = Date.parse(`${NEXT}T08:00:05Z`);
+    if (way === "Back to lobby") await p.page.run(16_000); // the card notices first
+    if (way !== "Escape") p.page.button(new RegExp(`^${way}$`), CARD)!.focus();
+    const hit = (repeat: boolean): unknown => (way === "Escape" ? p.page.press("Escape", { repeat }) : p.page.keydown("Enter", repeat));
+    hit(false);
+    const lobby = p.page.$(".daily-lobby");
+    check("card gone, on the new lobby", !p.card && !!lobby && /WED DEC 23/i.test(p.text(".daily-lobby")), p.text());
+    check("the focus is on that lobby, not lost and on no button", p.focused === lobby, p.at);
+    for (let i = 0; i < 5; i++) hit(true);
+    await p.page.run(1_000);
+    check("held down, it launches, shares and opens nothing", p.flights === flights && copied.length === 0 && p.hook.state === "menu" && p.page.$(".daily-lobby") === lobby && p.focused === lobby, [p.hook.state, p.at]);
+    check("the lobby is in reach", p.inert === 0);
+  });
+}
+
 await test("the same day, or another pilot after midnight: the way out repaints nothing", async () => {
   for (const other of [false, true]) {
     const p = await Pilot.open({ ui: true, v2: true });

@@ -3862,9 +3862,9 @@ function todayReportView(): PatrolReportView {
     current,
     closed: () => patrolDateStr() !== date && samePilot(),
     fresh: () => todayReport(date),
-    // the lobby under it is the closed day's: painted again for today
+    // the lobby under it is the closed day's: painted again for today, with the focus the card gave back to it
     toLobby: () => {
-      if (state === "menu") showMenu();
+      if (state === "menu") ui.repaintLobbyKeepingFocus(showMenu);
     },
     // the lobby's own share of the day's best (shareCurrent outside a result)
     share: () => (current() && state === "menu" ? shareCurrent("square") : Promise.resolve("failed" as const)),
