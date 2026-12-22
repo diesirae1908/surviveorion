@@ -733,15 +733,19 @@ function feedbackKind(f) {
 }
 function feedbackSubject(f) {
   const first = String(f && f.message != null ? f.message : "").trim().split(/\r?\n/)[0] || "";
-  return first.replace(/\s+/g, " ").toLowerCase().slice(0, 80);
+  return feedbackText(first).slice(0, 80);
+}
+/** How subjects, a filter and the text it looks in are compared: any run of spaces, tabs or new lines is one space. */
+function feedbackText(v) {
+  return String(v == null ? "" : v).replace(/\s+/g, " ").trim().toLowerCase();
 }
 function feedbackView(list, kind, query) {
   const counts = { all: list.length, player: 0, crash: 0 };
   for (const f of list) counts[feedbackKind(f)] += 1;
-  const q = String(query == null ? "" : query).trim().toLowerCase();
+  const q = feedbackText(query);
   const rows = list.filter((f) =>
     (kind === "all" || feedbackKind(f) === kind) &&
-    (!q || [f.message, f.callsign, f.email, f.context].some((v) => String(v == null ? "" : v).toLowerCase().includes(q))));
+    (!q || [f.message, f.callsign, f.email, f.context].some((v) => feedbackText(v).includes(q))));
   const bySubject = new Map();
   for (const f of rows) {
     const k = feedbackSubject(f);
