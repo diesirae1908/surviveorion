@@ -242,7 +242,8 @@ function boot(over: Env = {}, v2 = false, gates = false): { env: Env; call: Call
   store.clear();
   clock = NOON;
   const ui: any = Object.create(Ui.prototype);
-  Object.assign(ui, { root: body, cb: {}, pauseBtn: new El("button"), clear: () => (body.innerHTML = "") });
+  // overlays: the constructor's own (no form or card is open here)
+  Object.assign(ui, { root: body, cb: {}, pauseBtn: new El("button"), overlays: [], clear: () => (body.innerHTML = "") });
   const env: Env = {
     ...save, ...medals, ...goal, patrolDateStr, dailyNumber, shouldSubmit, deriveGameOverRank, sanitizeCallsignForDisplay, ApiError, COUNT_UNKNOWN, sameSignIn,
     ui, api: new Api(), pendingNativeAuth: null, shellSignedOutPosted: false,

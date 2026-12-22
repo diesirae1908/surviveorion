@@ -8,9 +8,13 @@
 //   on that patrol, for that same day owner, and only when they cover every attempt of the day and
 //   agree with its best. Anything less shows nothing: a missing measurement is never a zero.
 // - "vs previous patrol" needs the signed-in account's own server history for the day before, read
-//   under this same sign-in, and the same rules on both days. Never a guest's local day.
-// - A rank is the one stored with the best when it was filed, and says so ("at filing"). The daily
-//   board mixes pilots and filler bots, so it is never called a live or worldwide place.
+//   under this same sign-in, and the same rules on both days. Never a guest's local day. A past patrol
+//   replayed from the archive can raise that day's best, so an account that has, or may have had,
+//   archive access gets no comparison, nor does a day with more flights than the ranked cap.
+// - A rank is the one the server named when the best, or a later flight of the day, was filed, and
+//   says which ("at filing", "at last filing"). The daily board mixes pilots and filler bots, so it is
+//   never called a live or worldwide place.
+// - A best the server has not confirmed says so (`scope`), and then has no comparison and no rank.
 import { nextPatrolMidnight } from "./patrolDate";
 import type { DailyAttempts, DailyOwner } from "./save";
 
@@ -74,7 +78,8 @@ export function loadDayMeasures(): DayMeasures | null {
   if (storageDenied) return pageMeasures;
   try {
     const raw = localStorage.getItem(DAY_MEASURES_KEY);
-    if (raw === null) return pageMeasures;
+    // the store works and holds none: another tab dropped a refused flight's, so this page's copy is no proof either
+    if (raw === null) return null;
     const parsed: unknown = JSON.parse(raw);
     return validMeasures(parsed) ? parsed : null;
   } catch {
@@ -132,7 +137,12 @@ export interface DayReportInput {
   previousBest: number | null;
   /** A confirmed account is signed in and owns `day`. */
   signedIn: boolean;
+  /** The server has said this best is on the board. Not given: taken as confirmed. */
+  confirmed?: boolean;
 }
+
+/** A best only this device vouches for: a guest's, or a signed-in pilot's the board has not confirmed. */
+export type BestScope = "device" | "unconfirmed";
 
 export interface DayReport {
   date: string;
@@ -141,8 +151,12 @@ export interface DayReport {
   best: { score: number; run: number | null } | null;
   /** Best minus the previous patrol's best, null when not proven comparable. */
   delta: number | null;
-  /** Board place stored with the best when it was filed. */
+  /** Board place the server named at the day's last filing. */
   rankAtFiling: number | null;
+  /** That filing was the best's own flight, the last of the day. Otherwise a later one may have moved the place. */
+  rankFromBest?: boolean;
+  /** Set when the server has not confirmed the best. */
+  scope?: BestScope;
   /** Seconds, only when every attempt was measured here. */
   longest: number | null;
   /** Total FOCUS, only when every attempt flew the flight and was measured here, and above zero. */
@@ -167,12 +181,16 @@ export function buildDayReport(input: DayReportInput): DayReport {
   const covered = measuresCover(day, input.measures) ? input.measures : null;
   const focusRuns = covered?.runs.map((r) => r.focus) ?? [];
   const focusTotal = covered && focusRuns.every((f) => f !== null) ? focusRuns.reduce<number>((s, f) => s + (f ?? 0), 0) : null;
+  const account = input.signedIn && !!day.owner;
+  const scope: BestScope | null = !account ? "device" : input.confirmed === false ? "unconfirmed" : null;
   return {
     date: input.date,
     closed,
     best: { score: best.score, run },
-    delta: input.previousBest !== null && input.previousBest > 0 ? best.score - input.previousBest : null,
-    rankAtFiling: input.signedIn && !!day.owner && Number.isSafeInteger(best.rank) && (best.rank as number) >= 1 ? best.rank : null,
+    delta: scope === null && input.previousBest !== null && input.previousBest > 0 ? best.score - input.previousBest : null,
+    rankAtFiling: scope === null && Number.isSafeInteger(best.rank) && (best.rank as number) >= 1 ? best.rank : null,
+    rankFromBest: run !== null && run === day.used,
+    ...(scope ? { scope } : {}),
     longest: covered ? Math.max(...covered.runs.map((r) => r.seconds)) : null,
     focus: focusTotal !== null && focusTotal > 0 ? focusTotal : null,
   };
@@ -187,19 +205,26 @@ export function previousPatrolDate(date: string): string {
 /**
  * The previous patrol's best for this account, or null. Only from the signed-in account's own server
  * history read under this same sign-in, only for the patrol right before, only with a real score, and
- * only when both days ran the same rules.
+ * only when both days ran the same rules. The history mixes in archive replays without saying so:
+ * nothing for an account that can or may have been able to fly them, and nothing for a day whose
+ * flights are not told or are more than its ranked cap.
  */
 export function previousPatrolBest(opts: {
   date: string;
   verified: boolean;
   comparable: boolean;
-  history: { signIn: unknown; entries: ReadonlyArray<{ date: string; best: number }> } | null;
+  /** The account has archive access, may have had it, or its profile has not said. */
+  archiveAccess: boolean;
+  /** Ranked flights the patrol before allowed. */
+  previousCap: number;
+  history: { signIn: unknown; entries: ReadonlyArray<{ date: string; best: number; runs?: number }> } | null;
   signIn: unknown;
 }): number | null {
-  if (!opts.verified || !opts.comparable || !opts.history || opts.history.signIn !== opts.signIn) return null;
+  if (!opts.verified || !opts.comparable || opts.archiveAccess || !opts.history || opts.history.signIn !== opts.signIn) return null;
   const prev = previousPatrolDate(opts.date);
   const entry = opts.history.entries.find((e) => e.date === prev);
-  return entry && Number.isFinite(entry.best) && entry.best > 0 ? Math.floor(entry.best) : null;
+  if (!entry || !isCount(entry.runs) || entry.runs < 1 || entry.runs > opts.previousCap) return null;
+  return Number.isFinite(entry.best) && entry.best > 0 ? Math.floor(entry.best) : null;
 }
 
 // --- words ---
@@ -207,6 +232,19 @@ export function previousPatrolBest(opts: {
 export const REPORT_KICKER = "BEST OF THE DAY";
 export const REPORT_NO_RUN = "No finished flight on this patrol. A new sky opens at midnight Pacific.";
 export const REPORT_CLOSED = "This patrol has closed. Today's patrol is open in the lobby.";
+export const REPORT_SCOPE: Record<BestScope, string> = {
+  device: "On this device",
+  unconfirmed: "On this device, not confirmed on the board",
+};
+
+const MONTHS = ["JAN", "FEB", "MAR", "APR", "MAY", "JUN", "JUL", "AUG", "SEP", "OCT", "NOV", "DEC"];
+
+/** "BEST OF THE DAY", or the day's own name once that patrol is over: "BEST OF DEC 22". */
+export function reportKicker(r: Pick<DayReport, "date" | "closed">): string {
+  if (!r.closed) return REPORT_KICKER;
+  const [, m, d] = r.date.split("-").map(Number);
+  return `BEST OF ${MONTHS[m - 1]} ${d}`;
+}
 
 export function formatScore(n: number): string {
   return Math.floor(n).toLocaleString("en-US");
@@ -223,8 +261,9 @@ export function deltaLine(delta: number): string {
   return `${delta > 0 ? "+" : "-"}${formatScore(Math.abs(delta))} vs previous patrol`;
 }
 
-export function rankLine(rank: number): string {
-  return `#${rank} on the board at filing`;
+/** `own`: the place came with the best's own filing. If not known, a later one may have moved it. */
+export function rankLine(rank: number, own = false): string {
+  return `#${rank} on the board at ${own ? "filing" : "last filing"}`;
 }
 
 /** Time to the next Pacific midnight, e.g. "Next patrol in 5h 12m". */
@@ -241,7 +280,8 @@ export function nextPatrolLine(now: Date = new Date()): string {
 export function reportDetailLines(r: DayReport): Array<{ text: string; tone: "up" | "even" | "quiet" }> {
   const out: Array<{ text: string; tone: "up" | "even" | "quiet" }> = [];
   if (r.delta !== null) out.push({ text: deltaLine(r.delta), tone: r.delta > 0 ? "up" : r.delta === 0 ? "even" : "quiet" });
-  if (r.rankAtFiling !== null) out.push({ text: rankLine(r.rankAtFiling), tone: "quiet" });
+  if (r.scope) out.push({ text: REPORT_SCOPE[r.scope], tone: "quiet" });
+  if (r.rankAtFiling !== null) out.push({ text: rankLine(r.rankAtFiling, r.rankFromBest), tone: "quiet" });
   if (r.longest !== null) out.push({ text: `Longest flight ${formatFlight(r.longest)}`, tone: "quiet" });
   if (r.focus !== null) out.push({ text: `Focus ×${r.focus}`, tone: "quiet" });
   return out;

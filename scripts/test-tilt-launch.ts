@@ -84,6 +84,7 @@ class El {
   }
   focus(): void {}
   setAttribute(): void {}
+  toggleAttribute(): void {}
   addEventListener(type: string, f: (e?: any) => void): void {
     if (type === "click") this.clicks.push(f);
   }
@@ -104,6 +105,7 @@ class El {
 const heard = new Map<string, Set<(e: any) => void>>();
 const tell = (type: string, e: any): void => [...(heard.get(type) ?? [])].forEach((f) => f(e));
 let touch = true;
+g.HTMLElement = El;
 g.document = { createElement: () => new El(), getElementById: () => null, body: new El(), querySelector: () => null };
 g.window = {
   innerWidth: 390, innerHeight: 800, location: { search: "", hostname: "x" },
@@ -254,7 +256,7 @@ function page(o: Opts = {}) {
   const { cb, newRows: onRows, ...call } = new Function("scope", `with (scope) { ${js}\nreturn { ${LIFTED.join(", ")}, newRows: ${newRows}, onAuthChange: ${authHook}, cb: { ${callbacks} } }; }`)(scope) as Record<string, any>;
   o.flags?.onFlagsChange(onRows);
   Object.assign(ui, {
-    root, pauseBtn: new El(), clear: () => (root.innerHTML = ""), toast: (s: string) => toasts.push(s), hideToast: noop, setChallengeBanner: noop,
+    root, pauseBtn: new El(), overlays: [], clear: () => (root.innerHTML = ""), toast: (s: string) => toasts.push(s), hideToast: noop, setChallengeBanner: noop,
     toggleRow: () => new El(), senseButton: () => new El(), lobbyUpdatesGen: 0, lobbyInfo: { online: true, maxAttempts: 3, attemptsLeft: 3 },
     showDailyLobby: () => {
       root.innerHTML = "";

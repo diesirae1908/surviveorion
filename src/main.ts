@@ -109,6 +109,7 @@ import {
   previousPatrolDate,
   recordRunMeasure,
   sameMeasureOwner,
+  type DayReport,
 } from "./dayReport";
 import type { UpdateFeature } from "./updates";
 import { Popups } from "./popups";
@@ -1435,7 +1436,7 @@ let finishedRun: FinishedRun | null = null;
 /** ui.lobby dayReport: the last ranked result of this page, the flight it came from and the sign-in it ended under. */
 let reportFlight: { finished: FinishedRun; flight: typeof activeFlight; signIn: SignIn | null } | null = null;
 /** ui.lobby dayReport: the signed-in account's server history as the lobby last read it, and the sign-in it was read under. */
-let reportHistory: { signIn: SignIn | null; entries: Array<{ date: string; best: number }> } | null = null;
+let reportHistory: { signIn: SignIn | null; entries: Array<{ date: string; best: number; runs?: number }> } | null = null;
 /**
  * A guest name being signed up from a result. Base drops it: its late reply then signs nobody in. Fly again keeps it:
  * the next result shows the name held until the reply (`out`), and asks before it files for that pilot.
@@ -1885,6 +1886,7 @@ const community = new CommunityUi(
     // a new pilot signed in gets it painted for them (a focused control hands its focus to the same control
     // there); a sign-out, a deletion or the same pilot's profile mends it in place (its focus stays), and a
     // menu page in front keeps its place
+    ui.syncPatrolReport(); // a day report of the pilot before goes first: the lobby is in front again then
     const lobbyUp = state !== "launching" && !briefingOpen && ui.lobbyInFront();
     if (lobbyUp && api.signedIn && lobbyPilot !== api.signIn) ui.repaintLobbyKeepingFocus(showMenu);
     else syncLobbyPilot(lobbyUp || undefined);
@@ -2174,6 +2176,7 @@ function fillLobbyWeek(extra = false): void {
         all.push(...r.entries);
         ui.setLobbyWeekServer(all);
         reportHistory = { signIn: viewer, entries: all }; // read under this sign-in, for "vs previous patrol"
+        ui.syncPatrolReport();
         // Only fetch an earlier chunk if the pilot's streak actually reaches the boundary.
         const hitsBoundary = r.entries.some((e) => e.date === clampedFrom);
         if (hitsBoundary && clampedFrom > DAILY_EPOCH_DATE && depth < 6) {
@@ -3779,15 +3782,58 @@ function rulesComparable(a: string, b: string): boolean {
   return ka !== null && ka === rulesKey(b);
 }
 
-/** Today's card: the pilot's own day, checked again (same patrol, same sign-in, same owner) before any action. */
-function todayReportView(): PatrolReportView {
-  const date = patrolDateStr();
+/** Another tab has signed in or out since this page did. Storage that refuses reads proves nothing. */
+function sessionElsewhere(): boolean {
+  try {
+    return api.sessionReplaced;
+  } catch {
+    return false;
+  }
+}
+
+/** The sign-in a day report card on screen belongs to: the frame loop sees it change (syncReportPilot). */
+let reportCardFor: SignIn | null = null;
+
+/** Whether the pilot a card opens for is still the one here: same sign-in on this page, the same stored one, same account. */
+function reportPilot(): () => boolean {
   const signIn = api.signIn;
-  const owner = pilotOwner();
+  const since = pilotOwner().ownerSince;
+  const elsewhere = sessionElsewhere();
+  reportCardFor = signIn;
+  // an account still loading when the card opened is the same pilot once its profile names it
+  return () => api.signIn === signIn && sessionElsewhere() === elsewhere && (since === undefined || pilotOwner().ownerSince === since);
+}
+
+/** Every frame, and only a comparison: a sign-in that changed under a card takes the card away. */
+function syncReportPilot(): void {
+  if (!reportCardFor || reportCardFor === api.signIn) return;
+  reportCardFor = null;
+  ui.syncPatrolReport();
+}
+
+/** The server has said this day's best is on the board: in the account's own day, or in the reply to its flight. */
+function bestOnBoard(day: DailyAttempts): boolean {
+  const best = day.best;
+  if (!best) return false;
+  if (api.dailyToday?.date === day.date && api.dailyToday.best >= best.score) return true;
+  return pageFlights.some((f) => {
+    const run = f.confirmed;
+    return !!run && !f.capped && !f.refunded && run.day === day.date && run.score === best.score && pilotStillOn(run);
+  });
+}
+
+/** The account can replay past patrols, or may have been able to: its history can then hold a replay's best. */
+function mayHaveReplayed(): boolean {
+  return !api.profileReady || isGoldPatrol() || creatorAccess || api.clipInbox || api.stripeCustomer || api.tier !== "free";
+}
+
+/** The day report of today's patrol for the pilot on this page, read now. */
+function todayReport(date: string): DayReport {
   const found = pilotDay();
   const day = found && found.date === date ? found : null;
   const verified = !!day && verifiedOwner(day);
-  const report = buildDayReport({
+  const previous = previousPatrolDate(date);
+  return buildDayReport({
     date,
     today: date,
     day,
@@ -3795,21 +3841,33 @@ function todayReportView(): PatrolReportView {
     previousBest: previousPatrolBest({
       date,
       verified,
-      comparable: rulesComparable(previousPatrolDate(date), date),
+      comparable: rulesComparable(previous, date),
+      archiveAccess: mayHaveReplayed(),
+      previousCap: rankedDailyCap(previous),
       history: reportHistory,
-      signIn,
+      signIn: api.signIn,
     }),
     signedIn: verified,
+    confirmed: !!day && bestOnBoard(day),
   });
-  const current = (): boolean => {
-    const now = pilotOwner();
-    return patrolDateStr() === date && api.signIn === signIn && now.owner === owner.owner && now.ownerSince === owner.ownerSince;
-  };
+}
+
+/** Today's card: the pilot's own day, checked again (same patrol, same pilot, same best) before any action. */
+function todayReportView(): PatrolReportView {
+  const date = patrolDateStr();
+  const samePilot = reportPilot();
+  const current = (): boolean => patrolDateStr() === date && samePilot();
   return {
-    report,
+    report: todayReport(date),
     current,
+    closed: () => patrolDateStr() !== date && samePilot(),
+    fresh: () => todayReport(date),
+    // the lobby under it is the closed day's: painted again for today
+    toLobby: () => {
+      if (state === "menu") showMenu();
+    },
     // the lobby's own share of the day's best (shareCurrent outside a result)
-    share: report.best ? () => (current() && state === "menu" ? shareCurrent("square") : Promise.resolve("failed" as const)) : null,
+    share: () => (current() && state === "menu" ? shareCurrent("square") : Promise.resolve("failed" as const)),
     flyUnranked: unrankedDailyUnlocked()
       ? () => {
           // the existing practice gate, asked again at the press
@@ -3853,8 +3911,10 @@ function maybeShowClosedPatrol(): boolean {
         measures: loadDayMeasures(),
         previousBest: null, // a closed day's card makes no comparison
         signedIn: true,
+        confirmed: bestOnBoard(day),
       }),
       current: () => false,
+      closed: reportPilot(),
       share: null,
       flyUnranked: null,
     },
@@ -4428,7 +4488,10 @@ function renderRankResult(r: SubmitResult, run: FinishedRun, flight: typeof acti
     if (isShellHost()) exportNativeSession(); // the last copy Swift got was from before the reply
     // The lobby in front is mended where it stands: count and best, no refetch, popup or new buttons. A screen
     // opened from it keeps the lobby's info up to date for the way back.
-    if (!onScreen && state === "menu" && !briefingOpen) ui.refreshDailyLobby(dailyLobbyInfo(), ui.lobbyInFront());
+    if (!onScreen && state === "menu" && !briefingOpen) {
+      ui.refreshDailyLobby(dailyLobbyInfo(), ui.lobbyShowing());
+      ui.syncPatrolReport(); // its best is on the board now
+    }
   }
   if (!onScreen) return;
   ui.setGameOverRank(
@@ -4809,14 +4872,19 @@ function submitRun(finished: FinishedRun): void {
         if (!flight.capped) {
           dropCappedRun(finished, flight);
           if (isShellHost()) exportNativeSession();
+          // The day report on screen can show this flight as the best: that card goes at once, on its own patrol
+          // and pilot only, and the lobby under it is mended below.
+          if (pilotStillOn(finished) && ui.patrolReportDate() === finished.day) ui.hidePatrolComplete();
           // This page's count was out of date: get the real one, and the best another device may have filed.
-          // A lobby in front is mended where it stands, count, best and launch controls, with no refetch,
+          // A lobby on screen is mended where it stands, count, best and launch controls, with no refetch,
           // popup or move of the focus. A screen opened from it keeps the lobby's info for the way back.
+          // Once now, from what this page knows since the refusal, as the profile can be slow or lost, and again
+          // when it answers.
           const mend = (): void => {
-            if (state === "menu" && !briefingOpen) ui.refreshDailyLobby(dailyLobbyInfo(), ui.lobbyInFront());
+            if (state === "menu" && !briefingOpen) ui.refreshDailyLobby(dailyLobbyInfo(), ui.lobbyShowing());
           };
+          mend();
           if (pilotStillOn(finished)) void api.refreshAccount().then(mend);
-          else mend();
         }
         // the key that pressed Retry stays on the slot through the repaint: the next one must not act on the page
         const slot = finishedRun === finished ? document.getElementById("rank-line") : null;
@@ -5006,6 +5074,7 @@ document.addEventListener("visibilitychange", () => {
     audio.setThrustLevel(0);
   } else {
     audio.resume();
+    ui.syncPatrolReport(); // the day, or the sign-in in another tab, may have changed while this one was away
     if (state === "menu" || state === "gameover" || state === "paused" || briefingOpen) {
       if (!IS_NATIVE_PLAY) audio.resumeMusic();
     }
@@ -5017,6 +5086,8 @@ document.addEventListener("visibilitychange", () => {
 window.addEventListener("storage", (e) => {
   if (e.key === DAILY_ATTEMPTS_KEY) pilotDay();
 });
+// The day report on screen follows it, and goes if another tab signed in or out.
+window.addEventListener("storage", () => ui.syncPatrolReport());
 
 window.addEventListener("orion-native-pause", () => {
   if (state === "playing") pause();
@@ -5264,6 +5335,7 @@ function frame(now: number): void {
   last = now;
   uiTime += dt;
   syncPatrolCalendar();
+  syncReportPilot();
 
   // cinematic transition timeline
   if (state === "intro" && fx?.kind === "intro") {

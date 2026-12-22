@@ -79,7 +79,7 @@ import {
 } from "./updates";
 import { APP_STORE_URL } from "./webGate";
 import { dailyFairnessParamsFor, type DayUiFeatures, type LobbyParams } from "./flags";
-import { formatScore, nextPatrolLine, REPORT_CLOSED, REPORT_KICKER, REPORT_NO_RUN, reportDetailLines, type DayReport } from "./dayReport";
+import { formatScore, nextPatrolLine, REPORT_CLOSED, REPORT_NO_RUN, reportDetailLines, reportKicker, type DayReport } from "./dayReport";
 import {
   aheadLabel,
   boardV3Model,
@@ -120,11 +120,32 @@ export interface PatrolReportView {
   report: DayReport;
   /** Same patrol and same pilot as when the card opened. Every action asks first. */
   current: () => boolean;
+  /** Not current only because the patrol is over: the same pilot's card stays, closed. Otherwise the card goes. */
+  closed?: () => boolean;
+  /** The same day read again, so the card never keeps a best that is no longer the day's. */
+  fresh?: () => DayReport;
+  /** The way back from a card whose patrol closed while it was up: the lobby under it is the old day's. */
+  toLobby?: () => void;
   /** Share the day's best through the lobby's own share; null when it may not. */
   share: (() => Promise<ShareOutcome>) | null;
   /** Fly unranked through the existing gate; null when it is not open. */
   flyUnranked: (() => void) | null;
 }
+
+/** A card or form over the screens in #ui. While it is up the keyboard stays in it and what is under it is inert. */
+interface Overlay {
+  /** Its element in #ui. */
+  el: HTMLElement;
+  /** What Tab starts from, and where the focus goes when it is lost. Never a button. */
+  dialog: HTMLElement;
+  onEscape: () => void;
+  /** Where the focus was, and goes back to. */
+  returnTo: HTMLElement | null;
+  /** The same control in a screen drawn again meanwhile. */
+  standIn?: () => HTMLElement | null;
+}
+
+const isEnterOrSpace = (e: KeyboardEvent): boolean => e.key === "Enter" || e.key === " " || e.code === "Enter" || e.code === "Space";
 
 export interface UiCallbacks {
   onPlay: (gameMode: GameMode) => void;
@@ -770,6 +791,12 @@ export class Ui {
     this.pauseBtn.addEventListener("click", () => this.cb.onPauseRequest());
     document.body.appendChild(this.pauseBtn);
 
+    // Before every other listener: a card or form over a screen takes the keyboard first (see openOverlay)
+    window.addEventListener("keydown", (e) => this.onOverlayKey(e), true);
+    window.addEventListener("keyup", (e) => {
+      if (isEnterOrSpace(e)) this.keyHeldOver = false;
+    }, true);
+
     // Escape backs out of a submenu, one level, same as tapping its corner
     // arrow. Gated on isTypingTarget (a form field wants its own Escape,
     // e.g. clearing itself) and on the submenu's screen still being the one
@@ -790,10 +817,117 @@ export class Ui {
     });
   }
 
-  private clear(): void {
+  /** Overlays open now, the front one last. Another class can wipe #ui: read them through `topOverlay`. */
+  private overlays: Overlay[] = [];
+  /** Enter or Space may still be down from the press that opened or closed an overlay: its repeats press nothing. */
+  private keyHeldOver = false;
+
+  private topOverlay(): Overlay | null {
+    this.overlays = this.overlays.filter((o) => this.root.contains(o.el));
+    return this.overlays[this.overlays.length - 1] ?? null;
+  }
+
+  /** Everything in #ui but the front overlay is out of reach while one is up, and in reach again once none is. */
+  private syncInert(): void {
+    const top = this.topOverlay();
+    for (const child of Array.from(this.root.children)) child.toggleAttribute("inert", !!top && child !== top.el);
+  }
+
+  /**
+   * Put a card or form over the screen. The focus goes to `first`: the dialog itself unless it is a field to
+   * type in, never a button, so the key that opened it can press nothing in it.
+   */
+  private openOverlay(o: Omit<Overlay, "returnTo">, first: HTMLElement = o.dialog): void {
+    const at = document.activeElement;
+    const returnTo = at instanceof HTMLElement && at !== document.body ? at : null;
+    o.dialog.tabIndex = -1;
+    if (!this.root.contains(o.el)) this.root.appendChild(o.el);
+    this.topOverlay();
+    this.overlays.push({ ...o, returnTo });
+    this.keyHeldOver = true;
+    this.syncInert();
+    first.focus({ preventScroll: true });
+  }
+
+  /** Take an overlay away. The focus goes back where it was if that is still there, never to another button. */
+  private closeOverlay(el: Element | null): void {
+    if (!el) return;
+    const o = this.overlays.find((x) => x.el === el);
+    this.overlays = this.overlays.filter((x) => x !== o);
+    el.remove();
+    this.syncInert();
+    if (!o) return;
+    this.keyHeldOver = true;
+    this.noteKeysMoved();
+    const top = this.topOverlay();
+    if (top?.el.contains(document.activeElement)) return;
+    const front = this.root.lastElementChild;
+    for (const to of [o.returnTo?.isConnected ? o.returnTo : (o.standIn?.() ?? null), top?.dialog ?? null]) {
+      if (!to || (top && !top.el.contains(to))) continue;
+      to.focus({ preventScroll: true });
+      if (document.activeElement === to) return;
+    }
+    if (front instanceof HTMLElement) this.parkFocus(front);
+  }
+
+  /** What Tab can reach in an overlay, in order. */
+  private overlayStops(o: Overlay): HTMLElement[] {
+    return Array.from(o.el.querySelectorAll<HTMLElement>("button, a[href], textarea, input, select")).filter(
+      (c) => !(c as HTMLButtonElement).disabled && !c.closest("[hidden]"),
+    );
+  }
+
+  private onOverlayKey(e: KeyboardEvent): void {
+    const stop = (): void => {
+      e.preventDefault();
+      e.stopImmediatePropagation();
+    };
+    const presses = isEnterOrSpace(e);
+    if (presses && !e.repeat) this.keyHeldOver = false;
+    if (presses && e.repeat && this.keyHeldOver) return stop();
+    const top = this.topOverlay();
+    // a key that belongs to an input method (its Escape, its Enter) is the field's own
+    if (!top || e.isComposing || e.keyCode === 229) return;
+    const target = e.target instanceof HTMLElement ? e.target : null;
+    if (e.code === "Escape" || e.key === "Escape") {
+      stop();
+      if (!e.repeat) top.onEscape();
+      return;
+    }
+    if ((e.code === "Tab" || e.key === "Tab") && !e.ctrlKey && !e.altKey && !e.metaKey) {
+      stop();
+      const stops = this.overlayStops(top);
+      if (e.shiftKey) stops.reverse();
+      // from the dialog itself (not one of them) the first of the order; a control CSS hides refuses the focus
+      const at = stops.indexOf(document.activeElement as HTMLElement);
+      for (const next of [...stops.slice(at + 1), ...stops.slice(0, at + 1)]) {
+        next.focus();
+        if (document.activeElement === next) return;
+      }
+      top.dialog.focus({ preventScroll: true });
+      return;
+    }
+    if (!presses) return;
+    if (!target || !top.el.contains(target)) {
+      stop(); // the focus was lost under it: nothing there may take the key
+      top.dialog.focus({ preventScroll: true });
+    } else if (e.repeat && !isTypingTarget(target)) {
+      stop(); // one press, one action
+    }
+  }
+
+  /** `keep`: an overlay that stays up, untouched, while the screen under it is drawn again. */
+  private clear(keep: Element | null = null): void {
     this.stopLobbyCountdown();
     this.hideLobbyMenu();
-    this.root.innerHTML = "";
+    if (keep) {
+      for (const child of Array.from(this.root.children)) if (child !== keep) child.remove();
+    } else {
+      if (this.topOverlay()) this.keyHeldOver = true;
+      this.root.innerHTML = "";
+      this.overlays = [];
+      this.stopPatrolTimer();
+    }
     this.submenuBack = null;
     this.submenuBackScreen = null;
     this.dailyBoardFull = null;
@@ -859,20 +993,32 @@ export class Ui {
   }
 
   hidePatrolComplete(): void {
-    const open = this.patrolCompleteOpen;
-    this.patrolCompleteOpen = null;
-    if (open) {
-      if (open.timer) window.clearInterval(open.timer);
-      window.removeEventListener("keydown", open.onKey, true);
-    }
-    document.getElementById("patrol-complete-catcher")?.remove();
-    // focus goes back where it was, if that is still on screen (never to a launch it was not on)
-    const back = open?.returnTo;
-    if (back && back.isConnected && typeof back.focus === "function") back.focus();
+    this.stopPatrolTimer();
+    this.closeOverlay(document.getElementById("patrol-complete-catcher"));
   }
 
-  /** The PATROL COMPLETE card on screen: its timer, key handler and where focus goes back to. */
-  private patrolCompleteOpen: { timer: number; onKey: (e: KeyboardEvent) => void; returnTo: HTMLElement | null } | null = null;
+  private stopPatrolTimer(): void {
+    if (this.patrolReport) window.clearInterval(this.patrolReport.timer);
+    this.patrolReport = null;
+  }
+
+  /** The day report card on screen: the patrol it is about, its clock, and its check of who and what it shows. */
+  private patrolReport: { date: string; timer: number; sync: () => boolean } | null = null;
+
+  /** The patrol whose day report is on screen, null when none is. */
+  patrolReportDate(): string | null {
+    return this.hasPatrolComplete() ? (this.patrolReport?.date ?? null) : null;
+  }
+
+  /** The day, the pilot or the day's best may have changed: the day report card follows, closes or goes. */
+  syncPatrolReport(): void {
+    if (this.hasPatrolComplete()) this.patrolReport?.sync();
+  }
+
+  /** The lobby is on screen, in front or under a card. */
+  lobbyShowing(): boolean {
+    return this.lobbyInFront() || (!!this.topOverlay() && this.baseScreen()?.classList.contains("daily-lobby") === true);
+  }
 
   /** A form or card that sits over the result or lobby and takes the keyboard (Space and Enter must not fly). */
   modalOpen(): boolean {
@@ -897,7 +1043,6 @@ export class Ui {
     /** ui.lobby dayReport: the day's best and what was measured, with its own actions. */
     report?: PatrolReportView;
   }): void {
-    const returnTo = document.activeElement instanceof HTMLElement ? document.activeElement : null;
     this.hidePatrolComplete();
     const fairness = this.isGoldFairness(opts?.fairness);
     const view = opts?.report;
@@ -910,122 +1055,151 @@ export class Ui {
     heading.id = "patrol-complete-title";
     card.setAttribute("aria-labelledby", heading.id);
     card.appendChild(heading);
-    const closedNote = this.el("p", "patrol-report-closed", REPORT_CLOSED);
-    closedNote.hidden = true;
-    if (view) card.appendChild(this.patrolReportBlock(view.report, closedNote));
-    const line1 = fairness && opts?.unrankedOpen ? PATROL_COMPLETE_BODY_1_FAIR : PATROL_COMPLETE_BODY_1;
-    const line2 = fairness ? PATROL_COMPLETE_BODY_GOLD_FAIR : PATROL_COMPLETE_BODY_GOLD;
-    const body = this.el(
-      "div",
-      "patrol-complete-body",
-      // a closed patrol's card does not offer today's practice
-      (view?.report.closed ? "" : `<p class="patrol-complete-today">${line1}</p>`) + (opts?.isGold ? "" : `<p>${line2}</p>`),
-    );
-    if (body.innerHTML) card.appendChild(body);
-    // Share best and Fly unranked belong to the patrol and pilot of this card: checked again on every press
-    const actions = this.el("div", "patrol-report-actions", "");
-    const closeDay = (): void => {
-      actions.remove();
-      body.querySelector(".patrol-complete-today")?.remove();
-      closedNote.hidden = false;
-      nextLine.remove();
-    };
-    if (view && !view.report.closed) {
-      if (view.share && view.report.best) {
-        const share = this.button("Share best", true, () => {
-          if (!view.current()) return closeDay();
-          share.disabled = true;
-          void view.share!().then((outcome) => {
-            share.disabled = false;
-            share.textContent = outcome === "copied" ? "Copied!" : outcome === "shared" ? "Shared!" : "Couldn't share";
-            window.setTimeout(() => (share.textContent = "Share best"), 1600);
-          });
-        });
-        share.classList.add("chamfer", "patrol-report-share");
-        actions.appendChild(share);
-      }
-      if (view.flyUnranked) {
-        const fly = this.button("Fly unranked", false, () => {
-          if (!view.current()) return closeDay();
-          this.hidePatrolComplete();
-          view.flyUnranked!();
-        });
-        fly.classList.add("chamfer", "small-btn", "patrol-report-fly");
-        actions.appendChild(fly);
-      }
-      if (actions.children.length > 0) card.appendChild(actions);
-    }
-    card.appendChild(closedNote);
-    const primary = this.button("See You Tomorrow", !view || actions.children.length === 0, () => {
+    let onEscape = (): void => {
       this.hidePatrolComplete();
       opts?.onDismiss?.();
-    });
-    primary.classList.add("chamfer");
-    if (view && actions.children.length > 0) primary.classList.add("small-btn", "patrol-report-dismiss");
-    card.appendChild(primary);
-    if (!opts?.isGold && opts?.showGoldOffer !== false && this.cb.onUnlockGoldPatrol) {
-      const unlock = this.button("Unlock Gold Patrol", false, () => this.cb.onUnlockGoldPatrol?.("patrol_complete"));
-      unlock.classList.add("small-btn", "chamfer", "patrol-complete-unlock");
-      card.appendChild(unlock);
-    }
-    if (!opts?.isGold && appStoreCtaLive() && !isAppBinary()) {
-      const store = document.createElement("a");
-      store.className = "patrol-complete-store chamfer";
+    };
+    const unlock =
+      !opts?.isGold && opts?.showGoldOffer !== false && this.cb.onUnlockGoldPatrol
+        ? this.button("Unlock Gold Patrol", false, () => this.cb.onUnlockGoldPatrol?.("patrol_complete"))
+        : null;
+    const store = !opts?.isGold && appStoreCtaLive() && !isAppBinary() ? document.createElement("a") : null;
+    if (store) {
       store.href = APP_STORE_URL;
       store.target = "_blank";
       store.rel = "noopener";
       store.textContent = "Get ORION on iPhone";
-      card.appendChild(store);
     }
-    const nextLine = this.el("div", "patrol-report-next", view && !view.report.closed ? nextPatrolLine() : "");
-    if (view && !view.report.closed) card.appendChild(nextLine);
+    if (view) {
+      // the buttons say what is open now: best, clock and actions first, then the other places as small links
+      onEscape = this.fillPatrolReport(card, view, onEscape);
+      const links = this.el("div", "patrol-report-links", "");
+      if (unlock) unlock.className = "link-btn patrol-complete-unlock";
+      if (store) store.className = "patrol-report-link";
+      for (const link of [unlock, store]) if (link) links.appendChild(link);
+      if (links.children.length > 0) card.appendChild(links);
+    } else {
+      const line1 = fairness && opts?.unrankedOpen ? PATROL_COMPLETE_BODY_1_FAIR : PATROL_COMPLETE_BODY_1;
+      const line2 = fairness ? PATROL_COMPLETE_BODY_GOLD_FAIR : PATROL_COMPLETE_BODY_GOLD;
+      card.appendChild(this.el("div", "patrol-complete-body", `<p>${line1}</p>${opts?.isGold ? "" : `<p>${line2}</p>`}`));
+      const primary = this.button("See You Tomorrow", true, onEscape);
+      primary.classList.add("chamfer");
+      card.appendChild(primary);
+      if (unlock) {
+        unlock.classList.add("small-btn", "chamfer", "patrol-complete-unlock");
+        card.appendChild(unlock);
+      }
+      if (store) {
+        store.className = "patrol-complete-store chamfer";
+        card.appendChild(store);
+      }
+    }
     catcher.appendChild(card);
-    this.root.appendChild(catcher);
-    // The next patrol clock, on the Pacific day (DST included). Once the day turns, or the pilot on this
-    // page changes, the card only says so: nothing on it can share or fly any more.
-    const timer =
-      view && !view.report.closed
-        ? window.setInterval(() => {
-            if (!catcher.isConnected) return this.hidePatrolComplete();
-            if (!nextLine.isConnected) return;
-            if (!view.current()) return closeDay();
-            nextLine.textContent = nextPatrolLine();
-          }, 15_000)
-        : 0;
-    const onKey = (e: KeyboardEvent): void => {
-      if (!catcher.isConnected) return;
-      if (e.code === "Escape" || e.key === "Escape") {
-        e.preventDefault();
-        e.stopImmediatePropagation();
-        this.hidePatrolComplete();
-        opts?.onDismiss?.();
-        return;
-      }
-      if (e.code === "Tab" || e.key === "Tab") {
-        // keep the keyboard inside the card
-        const stops = Array.from(card.querySelectorAll<HTMLElement>("button, a")).filter((b) => !(b as HTMLButtonElement).disabled);
-        if (stops.length === 0) return;
-        const at = stops.indexOf(document.activeElement as HTMLElement);
-        const next = e.shiftKey ? (at <= 0 ? stops.length - 1 : at - 1) : at === stops.length - 1 ? 0 : at + 1;
-        e.preventDefault();
-        stops[next].focus();
-      }
+    this.openOverlay({ el: catcher, dialog: card, onEscape });
+  }
+
+  /**
+   * The day report's part of the card, kept true while it is up. Its actions belong to one patrol, one pilot and
+   * the best on screen, checked at every press, on the clock, and when main.ts hears of a change (syncPatrolReport):
+   * - the patrol closed: the old day keeps its name and its best, and only the way back is left;
+   * - another pilot or session: the card goes;
+   * - another best: it is shown, and a press on Share meant for the old one shares nothing.
+   * Returns what Escape does, the same as the card's own way out.
+   */
+  private fillPatrolReport(card: HTMLElement, view: PatrolReportView, dismiss: () => void): () => void {
+    let shown = view.report;
+    let closedHere = false;
+    const main = this.el("div", "patrol-report-main", "");
+    main.setAttribute("aria-live", "polite");
+    const actions = this.el("div", "patrol-report-actions", "");
+    const nextLine = this.el("div", "patrol-report-next", "");
+    nextLine.setAttribute("aria-live", "off"); // a clock is not news every minute
+    card.appendChild(main);
+    card.appendChild(actions);
+
+    const leave = (): void => {
+      dismiss();
+      if (closedHere) view.toLobby?.();
     };
-    window.addEventListener("keydown", onKey, true);
-    this.patrolCompleteOpen = { timer, onKey, returnTo };
-    const first = card.querySelector<HTMLElement>("button.primary") ?? primary;
-    first.focus();
+    const share = this.button("Share best", true, () => {
+      const best = shown.best;
+      if (!sync() || !best || shown.best?.score !== best.score || shown.best.run !== best.run) return;
+      share.disabled = true;
+      card.focus({ preventScroll: true }); // a disabled button drops the focus
+      void view.share!().then((outcome) => {
+        share.disabled = false;
+        if (share.isConnected && document.activeElement === card) share.focus({ preventScroll: true });
+        share.textContent = outcome === "copied" ? "Copied!" : outcome === "shared" ? "Shared!" : "Couldn't share";
+        window.setTimeout(() => (share.textContent = "Share best"), 1600);
+      });
+    });
+    share.classList.add("chamfer", "patrol-report-share");
+    const fly = this.button("Fly unranked", false, () => {
+      if (!sync()) return;
+      this.hidePatrolComplete();
+      view.flyUnranked!();
+    });
+    fly.classList.add("chamfer", "small-btn", "patrol-report-fly");
+
+    const paint = (): void => {
+      const at = document.activeElement;
+      const held = at instanceof HTMLElement && actions.contains(at) ? at : null;
+      main.innerHTML = "";
+      main.appendChild(this.patrolReportBlock(shown));
+      if (shown.closed) main.appendChild(this.el("p", "patrol-report-closed", REPORT_CLOSED));
+      else {
+        nextLine.textContent = nextPatrolLine();
+        main.appendChild(nextLine);
+      }
+      actions.innerHTML = "";
+      if (!shown.closed && view.share && shown.best) actions.appendChild(share);
+      if (!shown.closed && view.flyUnranked) actions.appendChild(fly);
+      const only = actions.children.length === 0;
+      const out = this.button(shown.closed ? "Back to lobby" : "See You Tomorrow", only, leave);
+      out.classList.add("chamfer", "patrol-report-dismiss");
+      if (!only) out.classList.add("small-btn");
+      actions.appendChild(out);
+      // the focus stays with its own button, and never moves to another one
+      if (held) (held.isConnected ? held : card).focus({ preventScroll: true });
+    };
+    /** True while the card's actions still stand, for what it shows once this returns. */
+    const sync = (): boolean => {
+      if (shown.closed) {
+        if (view.closed && !view.closed()) this.hidePatrolComplete();
+        return false;
+      }
+      if (!view.current()) {
+        if (!view.closed?.()) {
+          this.hidePatrolComplete();
+          return false;
+        }
+        closedHere = true;
+        shown = { ...shown, closed: true };
+        paint();
+        return false;
+      }
+      const now = view.fresh?.() ?? shown;
+      if (JSON.stringify(now) !== JSON.stringify(shown)) {
+        shown = now;
+        paint();
+      } else nextLine.textContent = nextPatrolLine();
+      return true;
+    };
+    paint();
+    // the next patrol clock runs on the Pacific day (DST included)
+    const timer = window.setInterval(() => (card.isConnected ? void sync() : this.stopPatrolTimer()), 15_000);
+    this.patrolReport = { date: shown.date, timer, sync };
+    return leave;
   }
 
   /** The best of the day, centered, with what is proven about it. Nothing about a run that is not known. */
-  private patrolReportBlock(r: DayReport, closedNote: HTMLElement): HTMLElement {
+  private patrolReportBlock(r: DayReport): HTMLElement {
     const block = this.el("div", "patrol-report", "");
     if (!r.best) {
       block.appendChild(this.el("p", "patrol-report-empty", REPORT_NO_RUN));
-      if (r.closed) closedNote.hidden = false;
       return block;
     }
-    const kicker = this.el("div", "patrol-report-kicker", REPORT_KICKER);
+    const kicker = this.el("div", "patrol-report-kicker", reportKicker(r));
     if (r.best.run !== null) kicker.appendChild(this.el("span", "patrol-report-run", ` · Run ${r.best.run}`));
     block.appendChild(kicker);
     const score = this.el("div", "patrol-report-score", formatScore(r.best.score));
@@ -1042,7 +1216,6 @@ export class Ui {
       }
       block.appendChild(list);
     }
-    if (r.closed) closedNote.hidden = false;
     return block;
   }
 
@@ -1551,7 +1724,7 @@ export class Ui {
   }
 
   hideFieldUpdate(): void {
-    document.getElementById("field-update-catcher")?.remove();
+    this.closeOverlay(document.getElementById("field-update-catcher"));
   }
 
   /**
@@ -1567,6 +1740,9 @@ export class Ui {
     const catcher = this.el("div", "field-update-catcher", "");
     catcher.id = "field-update-catcher";
     const card = this.el("div", "field-update-modal chamfer", "");
+    card.setAttribute("role", "dialog");
+    card.setAttribute("aria-modal", "true");
+    card.setAttribute("aria-label", `Field update: ${update.title}`);
     card.appendChild(this.el("div", "heading gold", "FIELD UPDATE"));
     card.appendChild(this.el("div", "field-update-date", escapeHtml(update.date)));
     card.appendChild(this.el("div", "field-update-title", escapeHtml(update.title)));
@@ -1603,7 +1779,7 @@ export class Ui {
     gotIt.classList.add("chamfer");
     card.appendChild(gotIt);
     catcher.appendChild(card);
-    this.root.appendChild(catcher);
+    this.openOverlay({ el: catcher, dialog: card, onEscape: dismiss });
   }
 
   private bootLobbyUpdates(): void {
@@ -1618,7 +1794,8 @@ export class Ui {
         if (!latest) return;
         const lastSeen = loadLastSeenUpdateId();
         const runCount = loadRunCount();
-        if (!feedAutoShow(feed, lastSeen, runCount)) {
+        // with the lobby's own "What's new" line, an ordinary entry gets its dot and nothing opens by itself
+        if (this.dayUi().updatesDot || !feedAutoShow(feed, lastSeen, runCount)) {
           if (lastSeen === null && runCount === 0) {
             saveLastSeenUpdateId(latest.id);
             this.paintUpdatePill();
@@ -1677,12 +1854,12 @@ export class Ui {
     card.setAttribute("aria-label", "What's new");
     card.appendChild(this.el("div", "heading gold", "WHAT'S NEW"));
     card.appendChild(this.el("div", "field-update-title", "Field updates could not load right now. Try again in a moment."));
-    const gotIt = this.button("GOT IT", true, () => this.hideFieldUpdate());
+    const close = (): void => this.hideFieldUpdate();
+    const gotIt = this.button("GOT IT", true, close);
     gotIt.classList.add("chamfer");
     card.appendChild(gotIt);
     catcher.appendChild(card);
-    this.root.appendChild(catcher);
-    gotIt.focus();
+    this.openOverlay({ el: catcher, dialog: card, onEscape: close });
   }
 
   private appStoreBadge(): HTMLElement {
@@ -4236,7 +4413,7 @@ export class Ui {
   /** The result's way to write in: "Talk to the creator" when ui.lobby creatorContact is on. Over the result, never instead of it. */
   private resultContactLink(): HTMLElement {
     const contact = this.dayUi().creatorContact;
-    const link = this.el("button", `link-btn${contact ? " creator-contact-link" : ""}`, contact ? CREATOR_CONTACT_LABEL : "Found a bug? Send feedback");
+    const link = this.el("button", `link-btn result-contact${contact ? " creator-contact-link" : ""}`, contact ? CREATOR_CONTACT_LABEL : "Found a bug? Send feedback");
     (link as HTMLButtonElement).type = "button";
     link.addEventListener("click", () => this.showFeedback(null));
     return link;
@@ -4262,7 +4439,12 @@ export class Ui {
       talk.type = "button";
       talk.className = "lobby-talk-link";
       talk.textContent = CREATOR_CONTACT_LABEL;
-      talk.addEventListener("click", () => this.showFeedback(() => this.backToLobby(info)));
+      talk.addEventListener("click", () =>
+        this.showFeedback(() => {
+          this.backToLobby(info);
+          this.root.querySelector<HTMLElement>(".lobby-talk-link")?.focus({ preventScroll: true });
+        }),
+      );
       row.appendChild(talk);
     }
     if (day.updatesDot) {
@@ -4296,24 +4478,27 @@ export class Ui {
     // closure that already ran.
     const prevBack = this.submenuBack;
     const prevScreen = this.submenuBackScreen;
-    // where the keyboard was (the result's Talk link): it goes back there when the overlay closes
-    const returnTo = overlay && document.activeElement instanceof HTMLElement ? document.activeElement : null;
     if (!overlay) {
       this.newPage();
       this.pauseBtn.style.display = "none";
     }
 
-    const screen = this.el("div", `screen feedback-screen${overlay ? " feedback-overlay" : ""}`, "");
+    const screen = this.el("div", `screen feedback-screen${overlay ? " feedback-overlay" : ""}${contact ? " creator-contact" : ""}`, "");
+    const title = contact ? "TALK TO THE CREATOR" : "PILOT DEBRIEF";
+    if (overlay) {
+      screen.setAttribute("role", "dialog");
+      screen.setAttribute("aria-modal", "true");
+      screen.setAttribute("aria-label", title);
+    }
     const onBack =
       onBackOrNull ??
       ((): void => {
-        screen.remove();
         this.submenuBack = prevBack;
         this.submenuBackScreen = prevScreen;
-        if (returnTo?.isConnected) returnTo.focus();
+        this.closeOverlay(screen);
       });
     this.makeSubmenu(screen, onBack);
-    screen.appendChild(this.el("div", "heading gold small", contact ? "TALK TO THE CREATOR" : "PILOT DEBRIEF"));
+    screen.appendChild(this.el("div", "heading gold small", title));
     screen.appendChild(this.el("div", "divider", ""));
     screen.appendChild(
       this.el(
@@ -4346,7 +4531,8 @@ export class Ui {
     }
     screen.appendChild(email);
     if (contact) {
-      // what travels with the words: the signed-in callsign and the device line api.sendFeedback adds
+      // what travels with the words: the signed-in callsign and the device line api.sendFeedback adds. With no
+      // profile read yet a held sign-in still goes with the message, so the callsign is named as a possibility.
       const sender = this.cb.feedbackSender?.() ?? null;
       const note = this.el(
         "div",
@@ -4354,7 +4540,7 @@ export class Ui {
         escapeHtml(
           sender
             ? `Sent with your callsign ${sanitizeCallsignForDisplay(sender)} and your browser and screen size, so bugs can be found. Never shown on the board.`
-            : "Sent with your browser and screen size, so bugs can be found. Never shown on the board.",
+            : "Sent with your browser and screen size, and your callsign if signed in, so bugs can be found. Never shown on the board.",
         ),
       );
       const privacy = document.createElement("button");
@@ -4389,7 +4575,9 @@ export class Ui {
         return;
       }
       sending = true;
+      const hadFocus = document.activeElement === send;
       send.disabled = true;
+      if (hadFocus) screen.focus({ preventScroll: true }); // a disabled button drops the focus
       send.textContent = contact ? "Sending…" : "Transmitting…";
       error.textContent = "";
       this.cb
@@ -4422,17 +4610,29 @@ export class Ui {
           if (!screen.isConnected) return;
           // the draft stays as typed
           send.disabled = false;
+          if (hadFocus && document.activeElement === screen) send.focus({ preventScroll: true });
           send.textContent = sendLabel;
           error.textContent = e instanceof Error ? e.message : "Transmission failed. Try again.";
         });
     });
-    screen.appendChild(send);
-
     const back = this.button("Back", false, onBack);
     back.classList.add("small-btn");
-    screen.appendChild(back);
+    const row = contact ? this.el("div", "creator-contact-actions", "") : screen;
+    row.appendChild(send);
+    row.appendChild(back);
+    if (row !== screen) screen.appendChild(row);
     this.root.appendChild(screen);
-    if (contact) message.focus();
+    if (!overlay && !contact) return;
+    this.openOverlay(
+      {
+        el: screen,
+        dialog: screen,
+        onEscape: onBack,
+        standIn: () => this.root.querySelector<HTMLElement>(".gameover-actions .result-contact"),
+      },
+      // a phone's keyboard would hide the words above the field: there the pilot taps it
+      contact && !isCoarsePointerDevice() ? message : screen,
+    );
   }
 
   private fieldLabel(text: string, forId: string): HTMLElement {
@@ -4705,7 +4905,18 @@ export class Ui {
    * kept) version of.
    */
   showGameOver(stats: GameOverStats): void {
-    this.clear();
+    // A result drawn again (its score was refused, its pilot named) under a form the pilot is writing in: the
+    // form is never touched, so its words, focus and phone keyboard stay. The new result goes under it.
+    this.topOverlay();
+    const form = this.overlays.find((o) => o.el.classList.contains("feedback-overlay"))?.el ?? null;
+    this.clear(form);
+    this.paintGameOver(stats);
+    if (!form) return;
+    while (this.root.lastElementChild && this.root.lastElementChild !== form) this.root.insertBefore(this.root.lastElementChild, form);
+    this.syncInert();
+  }
+
+  private paintGameOver(stats: GameOverStats): void {
     this.pauseBtn.style.display = "none";
     if (stats.resultV2) {
       this.showGameOverV2(stats);

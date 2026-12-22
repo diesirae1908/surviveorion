@@ -212,7 +212,7 @@ function boot(over: Env = {}, v2 = false): Tab {
   save.bumpRunCount();
   challenge.storeChallengeContext(g.sessionStorage, CODE);
   const ui: any = Object.create(Ui.prototype);
-  Object.assign(ui, { root: body, pauseBtn: new El("button"), challengeBanner: null, clear: () => (body.innerHTML = ""), hideAll: () => (body.innerHTML = "") });
+  Object.assign(ui, { root: body, pauseBtn: new El("button"), overlays: [], challengeBanner: null, clear: () => (body.innerHTML = ""), hideAll: () => (body.innerHTML = "") });
   ui.cb = { onShare: () => call.shareCurrent("square"), onRestart: noop, onQuitToMenu: noop };
   // the lobby around the banner is not under test: the banner element itself is the real one
   ui.showDailyLobby = () => {
