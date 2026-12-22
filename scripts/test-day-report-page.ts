@@ -37,6 +37,8 @@ const UPDATES = readFileSync(join(ROOT, "public/updates.json"), "utf8");
 const DAILY = "/api/scores/conditional";
 const CAPPED = "daily attempt limit reached, next patrol at midnight Pacific";
 const CARD = "#patrol-complete-catcher";
+/** The day's ranked flights on this device (DAILY_ATTEMPTS_KEY in src/save.ts). */
+const DAY_KEY = "orion.dailyAttempts";
 const NEWS = "#field-update-catcher";
 const FORM = ".feedback-screen";
 /** Lucas's example day. */
@@ -451,6 +453,44 @@ await test("the clock rolls and Share best is pressed before the card noticed: n
   await settle();
   check("nothing shared", copied.length === 0);
   check("the closed card instead", p.text(CARD).includes("This patrol has closed") && !!p.page.button(/^Back to lobby$/, CARD), p.text(CARD));
+});
+
+// midnight passes and the card is dismissed inside the 15 s before its next look at the clock
+for (const way of ["See You Tomorrow", "Escape"]) {
+  await test(`the clock rolls and ${way} comes before the card noticed: the new patrol's lobby`, async () => {
+    const p = await Pilot.open({ ui: true, v2: true });
+    await flyDay(p, false);
+    await p.base();
+    const under = p.page.$(".daily-lobby");
+    check("the closed day's lobby under the card, its flights used", !!under && !!p.page.$(".lobby-result") && /TUE DEC 22/i.test(p.text(".daily-lobby")), p.text());
+    const flights = p.flights;
+    const day = p.page.storage.getItem(DAY_KEY);
+    check("the day's record is there", !!day && day.includes(DAY), day);
+    p.page.now = Date.parse(`${NEXT}T08:00:05Z`);
+    if (way === "Escape") p.escape();
+    else p.page.tap(/^See You Tomorrow$/, CARD);
+    check("card gone, lobby painted again at once", !p.card && !!p.page.$(".daily-lobby") && p.page.$(".daily-lobby") !== under, p.text());
+    const lobby = p.text(".daily-lobby");
+    check("on the new patrol, ready to launch", /WED DEC 23/i.test(lobby) && !/DEC 22|FLY UNRANKED/i.test(lobby) && !p.page.$(".lobby-result") && !!p.page.$(".launch"), lobby);
+    check("no flight started or spent by it", p.flights === flights && p.page.storage.getItem(DAY_KEY) === day, p.page.storage.getItem(DAY_KEY));
+    check("no marker for the new day", p.page.storage.getItem(`patrolCompleteShown:${NEXT}`) === null);
+    check("the lobby is in reach", p.inert === 0);
+  });
+}
+
+await test("the same day, or another pilot after midnight: the way out repaints nothing", async () => {
+  for (const other of [false, true]) {
+    const p = await Pilot.open({ ui: true, v2: true });
+    await flyDay(p, false);
+    await p.base();
+    const under = p.page.$(".daily-lobby");
+    if (other) {
+      p.page.now = Date.parse(`${NEXT}T08:00:05Z`);
+      p.page.window.__orionApi.signIn = {}; // before anything on the page hears of it
+    }
+    p.page.tap(/^See You Tomorrow$/, CARD);
+    check(`${other ? "another pilot" : "same day"}: card gone, same lobby`, !p.card && !!under && p.page.$(".daily-lobby") === under, p.text());
+  }
 });
 
 for (const press of [true, false]) {

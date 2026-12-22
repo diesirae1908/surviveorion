@@ -1118,8 +1118,10 @@ export class Ui {
     card.appendChild(actions);
 
     const leave = (): void => {
+      // midnight may have passed since the last sync: the lobby under the card is then the closed day's too
+      const rolled = closedHere || (!shown.closed && !!view.closed?.());
       dismiss();
-      if (closedHere) view.toLobby?.();
+      if (rolled) view.toLobby?.();
     };
     const share = this.button("Share best", true, () => {
       const best = shown.best;
