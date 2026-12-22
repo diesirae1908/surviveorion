@@ -156,10 +156,14 @@ export class PatrolFlight {
     return this.layer ? this.layer.focus.activations : null;
   }
 
-  /** The FOCUS label is over the pilot: the engine's floating graze points stay quiet (still paid). */
-  quietGraze(): boolean {
+  /**
+   * The FOCUS label is with the pilot of `world`: the engine's floating graze
+   * points stay quiet (still paid). Only for the flight's own world: a flight
+   * left in FOCUS must not hush the tutorial or any other run after it.
+   */
+  quietGraze(world: World): boolean {
     const l = this.layer;
-    return !!l && l.world.phase === "playing" && focusCue(l.focus, l.world.time) !== null;
+    return !!l && l.world === world && world.phase === "playing" && focusCue(l.focus, world.time) !== null;
   }
 
   /**

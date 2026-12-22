@@ -5142,7 +5142,7 @@ function drainEvents(w: World): void {
     // no-op with every switch off. droneKilled and graze live in feel.ts.
     overdriveFx.onEvent(e, ctx);
     // the Daily flight's FOCUS label sits on the pilot: a graze keeps its spark, sound and pay, not its "+N"
-    feel.onEvent(e, e.type === "graze" && patrolFlight.quietGraze() ? { ...ctx, popups: QUIET_POPUPS } : ctx);
+    feel.onEvent(e, e.type === "graze" && patrolFlight.quietGraze(w) ? { ...ctx, popups: QUIET_POPUPS } : ctx);
     deathFx.onEvent(e, ctx);
     orders.onEvent(e);
     switch (e.type) {

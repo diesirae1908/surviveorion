@@ -4,7 +4,8 @@
  * launches and the unranked practice of one day, flown with the same steering,
  * give the same flight while the page's own effects draw what they like; a
  * hidden tab pauses the sim, FOCUS and the music, and Resume puts them back;
- * and the reporting stamp names the course each run really flew.
+ * the reporting stamp names the course each run really flew; and a flight left in
+ * FOCUS does not hush the tutorial after it.
  *
  * Synthetic only: no network, no browser, no real data.
  *   node --import "$NODE_PATH/tsx/dist/loader.mjs" scripts/test-patrol-flight-page.ts
@@ -266,6 +267,44 @@ await test("hidden tab", async () => {
   hold();
   await page.run(1_500);
   check("FOCUS over: the music is back at full level", focus.phase !== "active" && hook.audio.musicDuckLevel === 1, [focus.phase, hook.audio.musicDuckLevel]);
+});
+
+// ---------------------------------------------------------------- a flight left in FOCUS, then How to play
+await test("tutorial after an abandoned flight", async () => {
+  const p = await Pilot.open({ flight: true });
+  await p.launch();
+  p.fly(20);
+  const { hook, page } = p;
+  const shown: string[] = [];
+  page.$("#game").getContext("2d").fillText = (t: string) => void shown.push(String(t));
+  /** One close pass of the world on screen, as the engine reports it, and the points that floated up. */
+  const pass = async (): Promise<string[]> => {
+    await page.run(400); // past the popup spacing of an earlier pass
+    shown.length = 0;
+    const w = hook.world;
+    w.ship.shieldIFrames = 1e9;
+    w.events.push({ type: "graze", x: w.ship.x, y: w.ship.y, points: 4321 });
+    await page.run(100);
+    return shown.filter((t) => t === "+4321");
+  };
+  const flight = hook.world;
+  const focus = hook.patrolFlight.current.focus;
+  Object.assign(focus, { phase: "active", elapsed: 0.1 });
+  const during = await pass();
+  check("flight: under the FOCUS label a close pass floats no points over the pilot", hook.state === "playing" && focus.phase === "active" && during.length === 0, [hook.state, focus.phase, during]);
+
+  page.$("#pause-btn").click();
+  await page.run(100);
+  check("tutorial: the flight was left paused in FOCUS", hook.state === "paused" && focus.phase === "active", [hook.state, focus.phase]);
+  page.tap(/^Main menu/i);
+  await page.run(600);
+  page.tap(/^How to play/i);
+  await page.run(200);
+  page.$(".tutorial-catcher").dispatchEvent(new page.window.Event("pointerdown"));
+  await page.run(200);
+  const after = await pass();
+  check("tutorial: its close passes show their points, whatever the old flight was doing", hook.state === "tutorial" && hook.world !== flight && focus.phase === "active" && after.length > 0, [hook.state, focus.phase, after.length]);
+  check("tutorial: no page errors", page.errors.length === 0, String(page.errors[0] ?? ""));
 });
 
 console.log(`\n${passes} passed, ${failures} failed`);
