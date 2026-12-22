@@ -304,8 +304,24 @@ check("shouldRecordLocalBest: real run records", shouldRecordLocalBest(BASE_RULE
 check("shouldRecordLocalBest: any preview does not", !shouldRecordLocalBest(BASE_RULES, true) && !shouldRecordLocalBest(pv, false) && !shouldRecordLocalBest(pvOff, false));
 
 // bundle generation stamp
+const stampRow = (over: object): RunRules => {
+  const { dailyFlight: _absent, ...row } = rulesFromDefaults({ overdrive: true }).overdrive!; // an old row has no such field
+  return { rulesetId: "overdrive@100#fff000aa", overdrive: { ...row, ...over }, preview: false };
+};
 check("ENGINE_GEN is the max capsSince generation (4, overdrive.dailyFlight) and never hand-written", ENGINE_GEN === 4 && ENGINE_GEN === Math.max(...Object.values((registryJson as unknown as { capsSince: Record<string, Record<string, number>> }).capsSince).flatMap((m) => Object.values(m))));
 check("rulesetStamp: base stays base, ruleset ids gain +g<ENGINE_GEN>", rulesetStamp(BASE_RULES) === "base" && rulesetStamp({ ...BASE_RULES, rulesetId: "overdrive@4#cafe0001" }) === "overdrive@4#cafe0001+g4");
+check("rulesetStamp: a Daily on the standard course is marked only on a row that carries the flight, generation kept", (() => {
+  const on = stampRow({ dailyFlight: true });
+  const off = stampRow({ dailyFlight: false });
+  const absent = stampRow({});
+  return (
+    rulesetStamp(on, true) === `overdrive@100#fff000aa:standard+g${ENGINE_GEN}` &&
+    rulesetStamp(on, false) === `overdrive@100#fff000aa+g${ENGINE_GEN}` &&
+    rulesetStamp(on) === rulesetStamp(on, false) &&
+    [off, absent].every((r) => rulesetStamp(r, true) === rulesetStamp(on, false)) &&
+    rulesetStamp(BASE_RULES, true) === "base"
+  );
+})());
 check("rulesetStamp: matches the server's accepted charset and length", /^[a-z0-9.@#:+]+$/.test(rulesetStamp({ ...BASE_RULES, rulesetId: "overdrive@4#cafe0001" })));
 
 // registry shape: defaults are no-op

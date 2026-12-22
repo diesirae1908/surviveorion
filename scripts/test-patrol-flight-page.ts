@@ -3,7 +3,8 @@
  * fake page (scripts/lib/fake-page.ts), from the Launch button on. Two ranked
  * launches and the unranked practice of one day, flown with the same steering,
  * give the same flight while the page's own effects draw what they like; a
- * hidden tab pauses the sim, FOCUS and the music, and Resume puts them back.
+ * hidden tab pauses the sim, FOCUS and the music, and Resume puts them back;
+ * and the reporting stamp names the course each run really flew.
  *
  * Synthetic only: no network, no browser, no real data.
  *   node --import "$NODE_PATH/tsx/dist/loader.mjs" scripts/test-patrol-flight-page.ts
@@ -162,11 +163,50 @@ await test("repeat on the real page", async () => {
   }
   const practice = p.sent("/api/runs").length;
   check("page: three ranked flights were filed, the fourth was the unranked practice", p.sent("/api/scores/conditional").length === 3 && practice >= 1, [p.sent("/api/scores/conditional").length, practice]);
+  const stamps = [...p.sent("/api/scores/conditional"), ...p.sent("/api/runs")].map((b) => b.ruleset);
+  check("page: ranked and practice flights carry the row's own stamp, unmarked", stamps.length >= 4 && stamps.every((s) => s === "overdrive@7#h7+g4"), stamps);
   check("page: the flight ran its 75 s", flights.every((f) => f.length === 75), flights.map((f) => f.length));
   check("page: ranked launch 2 repeats launch 1 on the same steering", flights[0].join() === flights[1].join(), firstDiff(flights[0], flights[1]));
   check("page: ranked launch 3 repeats launch 1", flights[0].join() === flights[2].join(), firstDiff(flights[0], flights[2]));
   check("page: the unranked practice repeats it too", flights[0].join() === flights[3].join(), firstDiff(flights[0], flights[3]));
   check("page: no page errors", p.page.errors.length === 0, String(p.page.errors[0] ?? ""));
+});
+
+// ---------------------------------------------------------------- the reporting stamp
+// The server's own functions, lifted from their source: the validator, and the
+// day report's counter over a stand-in for its one query.
+const bodyRuleset = new Function(`${/function bodyRuleset\([\s\S]*?\n}/.exec(readFileSync(join(ROOT, "server/index.mjs"), "utf8"))![0]}; return bodyRuleset;`)() as (b: object) => string | null;
+const { parseStamp } = (await import(join(ROOT, "server/rulesetStamp.mjs"))) as { parseStamp: (s: string | null) => { base: string; gen: number } | null };
+const healthSource = /function rulesetHealthForDay\([\s\S]*?\n}/.exec(readFileSync(join(ROOT, "server/db.mjs"), "utf8"))![0];
+const health = (stamp: string | null, expected: string): { mismatch: number; stale: number; legacy: number } =>
+  new Function("db", "parseStamp", `${healthSource}; return rulesetHealthForDay;`)({ prepare: () => ({ all: () => [{ ruleset: stamp, n: 1 }] }) }, parseStamp)(DAY, expected, 4);
+
+await test("reporting stamp", async () => {
+  const cases: [string, Setup, string][] = [
+    ["the website on a flight row", { flight: true }, "overdrive@7#h7+g4"],
+    ["the website on a row without it", { flight: false }, "overdrive@7#h7+g4"],
+    ["the website with no row", { flight: null }, "base"],
+    ["the app shell on a flight row", { flight: true, search: "?shell=1&appv=1.2&sessions=1", native: () => {} }, "overdrive@7#h7:standard+g4"],
+    ["the app's play page on a flight row", { flight: true, search: "?nativePlay=daily&nativeAuto=stick", native: () => {} }, "overdrive@7#h7:standard+g4"],
+    ["the app shell on a row without it", { flight: false, search: "?shell=1&appv=1.2&sessions=1", native: () => {} }, "overdrive@7#h7+g4"],
+  ];
+  for (const [name, setup, want] of cases) {
+    const p = await Pilot.open(setup);
+    await p.launch();
+    const flew = p.hook.patrolFlight.on;
+    p.fly(20);
+    await p.crash();
+    const got = p.sent("/api/scores/conditional").map((b) => b.ruleset);
+    check(`stamp: ${name} files ${want}`, got.length === 1 && got[0] === want && flew === (name === "the website on a flight row"), [got, flew]);
+    check(`stamp: ${name} is accepted by the server as sent`, bodyRuleset({ ruleset: got[0] }) === want, got[0]);
+  }
+  const row = "overdrive@7#h7";
+  const [flown, standard, old] = [`${row}+g4`, `${row}:standard+g4`, `${row}+g3`].map((s) => health(s, row));
+  check("day report: a flight counts clean", flown.mismatch === 0 && flown.stale === 0, flown);
+  check("day report: a standard run on a flight day counts as a mismatch, not as an old bundle", standard.mismatch === 1 && standard.stale === 0 && parseStamp(`${row}:standard+g4`)?.gen === 4, standard);
+  check("day report: an old bundle still counts as stale, not as a mismatch", old.mismatch === 0 && old.stale === 1, old);
+  const longest = `overdrive@${Number.MAX_SAFE_INTEGER}#ffffffff:standard+g999`;
+  check("stamp: the longest one fits the server's 120 characters", bodyRuleset({ ruleset: longest }) === longest, longest.length);
 });
 
 await test("hidden tab", async () => {

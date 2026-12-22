@@ -4479,7 +4479,8 @@ function submitRun(finished: FinishedRun): void {
     // always named, so a finish after midnight can never land on the next day's board
     dailyDate: runIsDaily ? runPatrolDate : undefined,
     liveLaunch: (runIsDaily && !runRefunded && !isArchiveRun()) || undefined,
-    ruleset: rulesetStamp(world.rules),
+    // the course this world really flew, pinned on it at launch (reporting only)
+    ruleset: rulesetStamp(world.rules, runIsDaily && !world.flightCourse),
     // Reporting only: which mutators this bundle flew (the admin day report
     // counts old-bundle runs on an overlay day). Never read for scoring.
     mutator: runIsDaily && getActiveMutators().length > 0 ? getActiveMutators().map((m) => m.id).join(",") : undefined,

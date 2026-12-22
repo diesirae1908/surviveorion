@@ -582,9 +582,17 @@ export function resolveRunRules(patrolDate: string, ctx: RunRulesContext = {}): 
  * other id with `+g<ENGINE_GEN>`. `rulesetId` itself stays unchanged (client and
  * server parity compare it); the suffix tells the server what this bundle can
  * play. Scores are accepted with any stamp.
+ *
+ * `standardDaily`: this run was a Daily that did NOT fly the patrol flight. On a
+ * row that carries the flight (the app, an archive day) its id then ends in
+ * `:standard`, so the day report counts it as a ruleset mismatch instead of a
+ * flight. The generation stays the bundle's real one (it is not an old bundle).
+ * Reporting only: nothing about the score, the board or a retry reads it.
  */
-export function rulesetStamp(rules: RunRules): string {
-  return rules.rulesetId === "base" ? "base" : `${rules.rulesetId}+g${ENGINE_GEN}`;
+export function rulesetStamp(rules: RunRules, standardDaily = false): string {
+  if (rules.rulesetId === "base") return "base";
+  const course = standardDaily && dailyFlightRules(rules) ? ":standard" : "";
+  return `${rules.rulesetId}${course}+g${ENGINE_GEN}`;
 }
 
 /**

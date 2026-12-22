@@ -1350,6 +1350,35 @@ await scenario("patrol flight: today and practice fly it, an archive day never d
   check("patrol flight: no flight row means no flight", off.env.flightLaunches.length === 1 && !flightApplies(off.env.flightLaunches[0]), off.env.flightLaunches);
 });
 
+// The reporting stamp reads the course pinned on the run's own world, so a switch
+// that changes mid-flight, a redraw or a Retry can never rename a finished run.
+await scenario("patrol flight: the stamp names the course flown, through retries and a switch change", async () => {
+  const { rulesetStamp } = await import("../src/flags");
+  const row = (dailyFlight: boolean, id: number) => ({ rulesetId: `overdrive@${id}#fff000aa`, preview: false, overdrive: { dailyFlight } });
+  for (const [kind, app, want] of [
+    ["daily", false, "overdrive@100#fff000aa+g4"],
+    ["daily", true, "overdrive@100#fff000aa:standard+g4"],
+    ["archive", false, "overdrive@100#fff000aa:standard+g4"],
+  ] as const) {
+    const name = `${kind}${app ? " in the app" : ""}`;
+    seed({ ...SEED, used: 0 });
+    const t = boot({ resolveRunRules: () => row(true, 100), rulesetStamp, isAppBinary: () => app });
+    // startRun gives the world its rules through createWorld; the launch pins the course on it
+    t.env.createWorld = (...a: any[]) => ({ score: 0, time: 0, maxMultiplier: 1, kills: 0, grazes: 0, phase: "playing", overdrive: { hotCount: 0, fires: 0 }, shipTrack: [], clipArena: { w: 1, h: 1 }, deathCause: null, rules: a[7] });
+    t.env.patrolFlight = { launch: (w: any, l: any) => (w.flightCourse = flightApplies(l) || undefined, !!w.flightCourse), focusCount: () => null };
+    launch(t, kind);
+    t.env.resolveRunRules = () => row(false, 101); // the row is replaced while the pilot flies
+    t.env.isAppBinary = () => !app;
+    die(t, 60, 800);
+    t.pending[0].fail();
+    await flush();
+    last(t, "showGameOverSubmitError")();
+    await flush();
+    const sent = t.pending.map((p) => p.run.ruleset);
+    check(`patrol flight stamp: ${name} files ${want}, and the Retry sends the same`, sent.length === 2 && sent.every((s) => s === want), sent);
+  }
+});
+
 if (failures > 0) {
   console.error(`\n${failures} check(s) failed.`);
   process.exit(1);
