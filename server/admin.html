@@ -725,6 +725,78 @@ function swArm() {
 }
 function swDisarm() { swPost("/api/admin/creator-preview", { disarm: true }, "sw-cp-err"); }
 
+// Feedback: player messages (anonymous ones included) apart from crash reports, which the client sends with a
+// "[crash]" prefix. Filtering is local text matching over the list already loaded: no request, no script.
+// feedback-filter:start
+function feedbackKind(f) {
+  return /^\s*\[crash\]/i.test(String(f && f.message != null ? f.message : "")) ? "crash" : "player";
+}
+function feedbackSubject(f) {
+  const first = String(f && f.message != null ? f.message : "").trim().split(/\r?\n/)[0] || "";
+  return first.replace(/\s+/g, " ").toLowerCase().slice(0, 80);
+}
+function feedbackView(list, kind, query) {
+  const counts = { all: list.length, player: 0, crash: 0 };
+  for (const f of list) counts[feedbackKind(f)] += 1;
+  const q = String(query == null ? "" : query).trim().toLowerCase();
+  const rows = list.filter((f) =>
+    (kind === "all" || feedbackKind(f) === kind) &&
+    (!q || [f.message, f.callsign, f.email, f.context].some((v) => String(v == null ? "" : v).toLowerCase().includes(q))));
+  const bySubject = new Map();
+  for (const f of rows) {
+    const k = feedbackSubject(f);
+    if (k) bySubject.set(k, (bySubject.get(k) || 0) + 1);
+  }
+  const repeated = Array.from(bySubject).filter((e) => e[1] > 1).sort((a, b) => b[1] - a[1]).slice(0, 8);
+  return { counts, rows, repeated };
+}
+// feedback-filter:end
+/** At most what GET /api/admin/feedback sends (store.listFeedback(200)). */
+const FB_SERVER_LIMIT = 200;
+let FB_LIST = [];
+let FB_KIND = "player";
+let FB_QUERY = "";
+let FB_REPEATED = [];
+function fbKind(k) { FB_KIND = k; renderFeedback(); }
+function fbRepeat(i) { const r = FB_REPEATED[i]; if (r) { FB_QUERY = r[0]; renderFeedback(); } }
+function renderFeedback() {
+  const box = document.getElementById("fb-box");
+  if (!box) return;
+  const v = feedbackView(FB_LIST, FB_KIND, FB_QUERY);
+  FB_REPEATED = v.repeated;
+  const tab = (k, label, n) =>
+    "<button class='btn" + (FB_KIND === k ? "" : " btn-secondary") + "' onclick='fbKind(\"" + k + "\")' aria-pressed='" + (FB_KIND === k) + "'>" +
+    label + " (" + fmt(n) + ")</button>";
+  const windowNote = FB_LIST.length >= FB_SERVER_LIMIT
+    ? "The newest " + fmt(FB_LIST.length) + " messages of any kind. Older ones are kept but not listed here."
+    : "Every message kept: " + fmt(FB_LIST.length) + ".";
+  box.innerHTML =
+    "<p class='muted'>" + windowNote + " Player messages are everything that is not a crash report, signed in or anonymous.</p>" +
+    "<div class='daynav'>" + tab("all", "All", v.counts.all) + tab("player", "Player messages", v.counts.player) + tab("crash", "Crash reports", v.counts.crash) +
+    "<input id='fb-q' type='search' placeholder='Filter this list' aria-label='Filter messages'></div>" +
+    (v.repeated.length
+      ? "<p class='muted'>Repeated: " + v.repeated.map((r, i) =>
+          "<button class='btn btn-secondary' onclick='fbRepeat(" + i + ")'>" + esc(r[0]) + " (" + r[1] + ")</button>").join(" ") + "</p>"
+      : "") +
+    "<table><tr><th>When</th><th>Pilot</th><th>Email</th><th>Message</th></tr>" +
+    (v.rows.length
+      ? v.rows.map((f) => "<tr><td class='muted'>" + new Date(f.createdAt).toLocaleString() + "</td><td>" +
+          esc(f.callsign == null ? "anonymous" : f.callsign) + "</td><td>" + esc(f.email == null ? "" : f.email) + "</td><td><pre>" +
+          esc(f.message) + "</pre><span class='muted'>" + esc(f.context) + "</span></td></tr>").join("")
+      : "<tr><td colspan='4' class='muted'>Nothing matches.</td></tr>") +
+    "</table>";
+  const q = document.getElementById("fb-q");
+  q.value = FB_QUERY;
+  q.addEventListener("input", (e) => {
+    FB_QUERY = e.target.value;
+    const at = e.target.selectionStart;
+    renderFeedback();
+    const again = document.getElementById("fb-q");
+    again.focus();
+    try { again.setSelectionRange(at, at); } catch (_) { /* search inputs in some browsers */ }
+  });
+}
+
 async function go() {
   const key = document.getElementById("key").value.trim();
   const auth = { headers: { Authorization: "Bearer " + key } };
@@ -843,11 +915,8 @@ async function go() {
     "</div>" +
     "<h3>Badge holders</h3>" +
       hbars(s.community.badgeCounts.map((b) => ({ label: esc(b.badge), value: b.holders, val: fmt(b.holders) + " pilots" })), "no badges earned yet") +
-    "<h3>Recent feedback</h3><table><tr><th>When</th><th>Pilot</th><th>Email</th><th>Message</th></tr>" +
-      fb.map((f) => "<tr><td class='muted'>" + new Date(f.createdAt).toLocaleString() + "</td><td>" +
-        esc(f.callsign ?? "anon") + "</td><td>" + esc(f.email ?? "") + "</td><td><pre>" +
-        esc(f.message) + "</pre><span class='muted'>" + esc(f.context) + "</span></td></tr>").join("") +
-    "</table></div></section>" +
+    "<h3>Messages</h3><div id='fb-box'></div>" +
+    "</div></section>" +
     '<section class="report" id="switches">' +
       '<div class="report-head"><div><h2>Switches</h2>' +
         "<p>Rules and features that can be turned on or off without a deploy. Gameplay switches start at a patrol-day boundary (PT), scheduled ahead. Rows are append-only: a change is a new row.</p>" +
@@ -855,6 +924,8 @@ async function go() {
       '<div class="report-body" id="sw-body"><span class="muted">Loading...</span></div>' +
     "</section>";
   document.getElementById("day-date").addEventListener("change", (e) => loadDay(e.target.value));
+  FB_LIST = Array.isArray(fb) ? fb : [];
+  renderFeedback();
   if (s.day) { renderDay(s.day); setDayControls(s.day.date); }
   startDayRefresh();
   loadSwitches();
