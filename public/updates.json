@@ -55,5 +55,29 @@
       ],
       "link": null
     }
+  ],
+  "upcoming": [
+    {
+      "id": "2026-12-22-breathing-room",
+      "date": "2026-12-22",
+      "title": "Room to breathe",
+      "body": [
+        "Sidestep a charging enemy and it can clear a path through the swarm.",
+        "Skim two different drones in quick succession to slow the swarm for four seconds. Your ship keeps full speed."
+      ],
+      "link": null,
+      "requires": ["dailyFlight"]
+    },
+    {
+      "id": "2026-12-22-last-word",
+      "date": "2026-12-22",
+      "title": "Your best flight gets the last word",
+      "body": [
+        "Finished your runs? Head back to the lobby to share your best score of the day.",
+        "Got a question or an idea? Tap Talk to the creator."
+      ],
+      "link": null,
+      "requires": ["dayReport", "creatorContact"]
+    }
   ]
 }

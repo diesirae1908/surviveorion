@@ -28,11 +28,15 @@ export interface MenuRowEnv {
   unreadUpdate: boolean;
   /** The "Get on iPhone" row is on (App Store listing live). */
   appStoreLive: boolean;
+  /** ui.lobby creatorContact: the feedback row is "Talk to the creator". */
+  creatorContact?: boolean;
+  /** ui.lobby updatesDot: the updates row is "What's new". */
+  updatesDot?: boolean;
 }
 
 /** Today's menu rows in today's order. */
 export function menuRowSpecs(info: { pendingFriends?: number }, env: MenuRowEnv): MenuRowSpec[] {
-  return [
+  const rows: MenuRowSpec[] = [
     { id: "training", label: "Training Ground", notif: false, visible: true },
     { id: "calendar", label: "Patrol Calendar", notif: false, visible: true },
     { id: "wingmates", label: "Wingmates", notif: (info.pendingFriends ?? 0) > 0, visible: true },
@@ -44,4 +48,10 @@ export function menuRowSpecs(info: { pendingFriends?: number }, env: MenuRowEnv)
     { id: "iphone", label: "Get on iPhone", notif: false, visible: env.appStoreLive },
     { id: "privacy", label: "Privacy", notif: false, visible: true },
   ];
+  // ui.lobby: the same rows and actions, in plainer words
+  const words: Partial<Record<MenuRowId, string>> = {
+    ...(env.updatesDot === true ? { updates: "What's new" } : {}),
+    ...(env.creatorContact === true ? { feedback: "Talk to the creator" } : {}),
+  };
+  return rows.map((r) => (words[r.id] ? { ...r, label: words[r.id]! } : r));
 }
