@@ -3252,7 +3252,6 @@ export class Renderer {
   private hudFrame(world: World, opts: RenderOpts): HudFrame {
     const { ctx } = this;
     const padTop = 18 + this.safe.top;
-    const pad = 18 + this.safe.left;
     const mutators = opts.daily ? getActiveMutators() : [];
     // Rising Gold HUD (ui.hud): same corners, new score block. null = today's HUD.
     const hud = opts.flags.hud;
@@ -3299,8 +3298,8 @@ export class Renderer {
     const powers = this.powerTimers(world);
     const powerRect = {
       x: 0,
-      y: this.cssH - pad - this.safe.bottom - powers.length * 24 - 8,
-      w: 230,
+      y: this.cssH - 18 - this.safe.bottom - powers.length * 24 - 8,
+      w: 230 + this.safe.left,
       h: powers.length * 24 + 16,
     };
     return { hud, mutators, scorePx, lay, timeText, warning, paceOn, boxes, powers, powerRect };

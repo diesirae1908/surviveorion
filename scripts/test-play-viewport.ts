@@ -162,9 +162,15 @@ const open = (w: number, h: number) => {
   const r = new Renderer(canvas as any) as any;
   onResize = () => r.resize();
   const hud = () => r.hudFrame(createWorld(r.viewW, r.viewH), { daily: true, bestScore: 0, pace: null, flags: { hud: null } }).boxes;
+  /** The bottom-left power list, with one power running. */
+  const timers = () => {
+    const world = createWorld(r.viewW, r.viewH);
+    world.powers.pulseTimer = 1;
+    return r.hudFrame(world, { daily: true, bestScore: 0, pace: null, flags: { hud: null } }).powerRect;
+  };
   /** Everything the flight is played on and steered by. */
   const board = () => structuredClone({ field: r.field, viewW: r.viewW, viewH: r.viewH, width: canvas.width, height: canvas.height, style: canvas.style });
-  return { r, hud, board };
+  return { r, hud, timers, board };
 };
 /** `syncViewport` in WebPlay.swift, with the numbers Swift would write into it. */
 const swift = read("ios/App/App/WebPlay.swift");
@@ -190,6 +196,9 @@ const fromNative = (w: number, h: number, safe: Insets): void => {
   fromNative(874, 402, ISLAND_SIDE);
   assert.deepEqual(page.r.safe, ISLAND_SIDE, "app rotation: nothing kept from portrait");
   assert.equal(page.board().style.width, "874px");
+  const list = page.timers();
+  assert.equal(list.y + list.h, 402 - ISLAND_SIDE.bottom - 10, "sideways: the power list sits on the bottom inset, the side inset does not lift it");
+  assert.ok(list.x + list.w >= ISLAND_SIDE.left + 18 + 122 + 80, "sideways: the list fades for a ship under any part of its bars");
   fromNative(402, 874, ISLAND);
   assert.deepEqual(page.r.safe, ISLAND, "and back");
 }
