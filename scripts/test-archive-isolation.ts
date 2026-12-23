@@ -1357,8 +1357,9 @@ await scenario("patrol flight: the stamp names the course flown, through retries
   const row = (dailyFlight: boolean, id: number) => ({ rulesetId: `overdrive@${id}#fff000aa`, preview: false, overdrive: { dailyFlight } });
   for (const [kind, app, want] of [
     ["daily", false, "overdrive@100#fff000aa+g4"],
-    ["daily", true, "overdrive@100#fff000aa:standard+g4"],
+    ["daily", true, "overdrive@100#fff000aa+g4"], // the app flies the website's course and says so
     ["archive", false, "overdrive@100#fff000aa:standard+g4"],
+    ["archive", true, "overdrive@100#fff000aa:standard+g4"],
   ] as const) {
     const name = `${kind}${app ? " in the app" : ""}`;
     seed({ ...SEED, used: 0 });

@@ -76,7 +76,6 @@ const launchOf = (over: Partial<FlightLaunch> = {}): FlightLaunch => ({
   archive: false,
   training: false,
   firstFlight: false,
-  appBuild: false,
   gameMode: "classic",
   ...over,
 });
@@ -84,14 +83,16 @@ const launchOf = (over: Partial<FlightLaunch> = {}): FlightLaunch => ({
 // ---------------------------------------------------------------- gate
 if (!SHARD) {
   check("gate: the bundled default carries no flight (default off)", !dailyFlightRules(rulesFromDefaults({ overdrive: true })) && !dailyFlightRules(rulesFromDefaults()));
-  check("gate: a row with dailyFlight on, live web Daily: on", flightApplies(launchOf()));
+  check("gate: a row with dailyFlight on, live Daily: on", flightApplies(launchOf()));
   check("gate: no flight param (Overdrive on, today's rows): off", !flightApplies(launchOf({ rules: plain() })));
   check("gate: dailyFlight false: off", !flightApplies(launchOf({ rules: { ...plain(), overdrive: { ...plain().overdrive!, dailyFlight: false } } })));
   check("gate: Overdrive off (base rules): off", !flightApplies(launchOf({ rules: rulesFromDefaults() })));
   check("gate: an archive day: off", !flightApplies(launchOf({ archive: true })));
   check("gate: Training: off", !flightApplies(launchOf({ training: true, daily: false })));
   check("gate: First Flight: off", !flightApplies(launchOf({ firstFlight: true })));
-  check("gate: the app builds (play page, web shell): off", !flightApplies(launchOf({ appBuild: true })));
+  // the host is no part of the question: a launch that still named the app would fly the same course
+  check("gate: the app builds (play page, web shell) fly it too", flightApplies({ ...launchOf(), appBuild: true } as FlightLaunch));
+  check("gate: the app builds with the switch off: off", !flightApplies({ ...launchOf({ rules: plain() }), appBuild: true } as FlightLaunch));
   check("gate: Classic (not a Daily): off", !flightApplies(launchOf({ daily: false })));
   check("gate: Iron Rain: off", !flightApplies(launchOf({ gameMode: "ironrain" })));
   // the unranked practice is a Daily launch of the same course (runIsDaily true):
@@ -613,7 +614,6 @@ check("pops: the clearance a shared pop keeps is wider than contact", SHARED_POP
     check(`lighthouse ${at}: full or one destroyed, the flight's next powers, interval and both streams are the same`, on[0].next === on[1].next && on.every((r) => r.flown), on);
     for (const [name, rules, over] of [
       ["switch off", plain(), {}],
-      ["the app on a flight row", withFlight(), { appBuild: true }],
       ["an archive day on a flight row", withFlight(), { archive: true }],
     ] as [string, RunRules, Partial<FlightLaunch>][]) {
       const off = [trial(rules, false, portrait, over), trial(rules, true, portrait, over)];

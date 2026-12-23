@@ -236,6 +236,27 @@ check("swift: a new session drops the count of the last one before Home recounts
 check("swift: Home checks the same session for the board, account and account refusal",
   ["let nextBoard = try await APIClient.shared.dailyBoard()", "let me = try await APIClient.shared.me()", "catch APIError.unauthorized {"]
     .every((start) => model.split(start)[1]?.trimStart().startsWith("guard KeychainStore.token == session else { return }")));
+// Midnight on Home: the button for the closed patrol locks at once and opens a moment later.
+check("swift: Home offers nothing while the patrol it shows is not today's",
+  /model\.online && patrolDay == PatrolDate\.dateString\(\) \? model\.dailyOffer : \.locked/.test(home) &&
+  /private func followPatrolDay\(\) \{[\s\S]*?model\.syncAttempts\(\)[\s\S]*?Task\.sleep[\s\S]*?patrolDay = PatrolDate\.dateString\(\)[\s\S]*?await model\.refresh\(\)/.test(home));
+check("swift: Home follows the patrol day from its clock and when it appears", home.split("followPatrolDay()").length === 4, home.split("followPatrolDay()").length);
+check("swift: a launch button is a new button for each patrol and offer", home.includes('.id("\\(patrolDay)-\\(offer.rawValue)")'));
+check("swift: practice from the PATROL COMPLETE card is for that same patrol, through the checked launch",
+  /private func flyPractice\(of date: String\) \{\s*patrolComplete = nil\s*guard date == PatrolDate\.dateString\(\) else \{ return \}\s*launchDaily\(\.practice\)/.test(home));
+check("swift: unranked is only ever launched on the practice offer", home.split("unranked: true").length === 2 && /case \.practice: startPlay\(\.daily, unranked: true\)/.test(home));
+check("swift: the card counts again first, waits for the flight, and another session closes it",
+  /guard !showGameOver, playLaunch == nil else \{ return \}[\s\S]*?model\.syncAttempts\(\)\s*guard PreferencesStore\.consumePatrolCompletePopup/.test(home) &&
+  /onChange\(of: model\.sessionEpoch\) \{ _, _ in patrolComplete = nil \}/.test(home));
+const calendar = read("ios/App/App/CalendarView.swift");
+check("swift: a calendar tile flies only the day and offer it was drawn with",
+  /guard day\.date == today, model\.dailyOffer == shown else \{[\s\S]{0,120}return\s*\}\s*switch shown \{/.test(calendar));
+check("swift: the board Home shows is today's or nothing", /var todaysBoard: DailyBoard\? \{ board\?\.date == PatrolDate\.dateString\(\) \? board : nil \}/.test(model));
+const sheet = read("ios/App/App/PatrolCompleteSheet.swift");
+check("swift: the card offers practice only while it is open", /if practiceOpen && !closed \{\s*Button\("Fly Unranked"/.test(sheet));
+check("swift: Talk to the creator opens the private form from Home, the card, the result and Settings",
+  /static let contactLabel = "Talk to the creator"/.test(read("ios/App/App/FeedbackView.swift")) &&
+  [home, sheet, read("ios/App/App/GameOverView.swift"), read("ios/App/App/SettingsView.swift")].every((s) => s.includes("FeedbackView.contactLabel")));
 check("swift: DailyFairness.swift is in the app target", (read("ios/App/App.xcodeproj/project.pbxproj").match(/DailyFairness\.swift/g) ?? []).length === 6);
 
 // --- Swift rules = main.ts rules ---

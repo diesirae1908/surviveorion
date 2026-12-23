@@ -36,6 +36,8 @@ struct CalendarWeek: Identifiable {
 struct CalendarRequest: Equatable {
     var year: Int
     var month: Int
+    /// The patrol day the rows were drawn for: a new one draws them again.
+    var day: String
     var session: Int
     var joinedAt: Date?
     var crew: Bool
@@ -50,6 +52,7 @@ struct CalendarView: View {
     @Environment(\.dismiss) private var dismiss
     @State private var year = Int(PatrolDate.dateString().prefix(4)) ?? 2026
     @State private var month = Int(PatrolDate.dateString().dropFirst(5).prefix(2)) ?? 9
+    @State private var drawnDay = PatrolDate.dateString()
     @State private var weeks: [CalendarWeek] = []
     /// `AppModel.sessionEpoch` that `weeks` and `detail` belong to.
     @State private var rowsSession: Int?
@@ -65,7 +68,7 @@ struct CalendarView: View {
 
     private var today: String { PatrolDate.dateString() }
     private var request: CalendarRequest {
-        CalendarRequest(year: year, month: month, session: model.sessionEpoch, joinedAt: model.joinedAt, crew: model.isAdmin)
+        CalendarRequest(year: year, month: month, day: drawnDay, session: model.sessionEpoch, joinedAt: model.joinedAt, crew: model.isAdmin)
     }
 
     var body: some View {
@@ -105,6 +108,9 @@ struct CalendarView: View {
         .navigationBarBackButtonHidden(true)
         .toolbar(.hidden, for: .navigationBar)
         .task(id: request) { await loadMonth() }
+        .onReceive(NotificationCenter.default.publisher(for: UIApplication.willEnterForegroundNotification)) { _ in
+            drawnDay = today
+        }
         .onDisappear {
             if let q = queued {
                 queued = nil
@@ -218,8 +224,9 @@ struct CalendarView: View {
     }
 
     private func dayTile(_ day: CalendarDay) -> some View {
-        Button {
-            tap(day)
+        let shown = model.dailyOffer
+        return Button {
+            tap(day, shown: shown)
         } label: {
             HStack(alignment: .center, spacing: 12) {
                 VStack(spacing: 0) {
@@ -381,9 +388,17 @@ struct CalendarView: View {
         month == 12 ? (year + 1, 1) : (year, month + 1)
     }
 
-    private func tap(_ day: CalendarDay) {
+    /// Today's tile flies exactly what it said (`shown`). Drawn before midnight Pacific or before the
+    /// count moved, it launches nothing: a practice tap never spends an attempt of the new patrol.
+    private func tap(_ day: CalendarDay, shown: DailyOffer) {
         if day.kind == .today {
-            switch model.dailyOffer {
+            model.syncAttempts()
+            guard day.date == today, model.dailyOffer == shown else {
+                drawnDay = today
+                Task { await model.refresh() }
+                return
+            }
+            switch shown {
             case .ranked: launch(PlayLaunch(mode: .daily))
             case .practice: launch(PlayLaunch(mode: .daily, unranked: true))
             case .locked: if !model.isPremium { premium = .calendar }

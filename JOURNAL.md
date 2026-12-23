@@ -4,6 +4,33 @@ Newest first. Every substantive change gets a dated entry here (what changed,
 why, commit hash, follow-ups), committed together with the work. See
 `AGENTS.md` -> "Recording your work".
 
+## 2026-12-23 PT | iPhone app catches up: the patrol flight, the end of the day, Talk to the creator
+
+Staging only, over 1946835, built as a patch for Sam to apply and commit (Lucas: bring the iPhone app up to speed). No switch value, score, sim rule, schema, account, billing, audio file or server code change. `overdrive.dailyFlight` stays off by default.
+
+**What changed, web code (bundled in the app)**
+- The app flies the patrol flight the website flies (`flightApplies` in `src/patrolFlight.ts`). The old gate kept both app pages, the play page and the web shell, on the standard course while the website flew the flight on the same board. The host is no longer asked. The same pinned rules, course, FOCUS, chargers, breathing, Ram and cues apply to the three ranked flights (Gold included) and to the unranked practice.
+- Off is still the original for everyone: no row, switch false, archive days, Training, First Flight, tutorial, Classic and Iron Rain.
+- An app run on a flight day now files the row's own stamp. `:standard` is left for archive days, and for app versions already installed.
+- `server/flags-registry.json`: the description of the switch only.
+
+**What changed, native app**
+- PATROL COMPLETE (`PatrolCompleteSheet.swift`) opens with the best of the day and the run that flew it. The rule is `DailyFairness.best`: this patrol date and this very pilot, by account creation time. It says when a score is only on this phone. Nothing proven, nothing shown. Capped Gold gets the card too, without the Gold offer.
+- Fly Unranked is on that card only while practice is open, and goes through the same checked launch as Home.
+- Home at midnight (`followPatrolDay` in `HomeView.swift`). The launch button locks when the Pacific day turns, counts again, and opens a second later as a new button. A press meant for the closed patrol's practice cannot start a ranked flight. A card left open past midnight says the patrol has closed.
+- Calendar: a "Fly unranked" tile left on screen past midnight launched a ranked flight of the new day. The tile now flies only the day and offer it was drawn with.
+- Home, the board and the rank show today's board or nothing, never the closed patrol's.
+- The private feedback form is "Talk to the creator" on Home, the PATROL COMPLETE card, the result and Settings. Settings matters most: it is the native way in while the web shell is the lobby. Same form, same route.
+**Tests.** The app exclusions are now parity checks. `test:patrol-flight-page` flies the real client on both app addresses: 75 s, second by second the website's flight, over three ranked flights and practice, Free and Gold, with seven off controls and the app's own pause in FOCUS. `test-daily-fairness.swift` covers the best of the day. `test:native-practice` pins the Swift wiring. The new checks fail on the old code.
+
+**Results.** Full `npm test` green (each script on its own, no outside network), plus sim-test, patrol-date-swift and daily-bots. Patrol flight at 90 s 449/0, patrol flight page 94/0. TypeScript and the Vite build clean.
+
+**Limitations and follow-ups**
+- No Xcode here: no app build, simulator or iPhone. The Swift was parsed and type checked against the Mac Catalyst SDK, without `SceneDelegate.swift` (it needs Capacitor). Look at the card and Home at 320 and 390 wide, on its side and with large type.
+- It reaches pilots with an app build only. Until they update, their Daily is still the standard course on the same board, stamped `:standard`.
+- iOS does not let a page set the level of a music element, so the FOCUS music duck may not be heard there. Check on a phone.
+- The website's day report, its contact card and What's new stay off in the web shell.
+
 ## 2026-12-23 PT | A lobby left open turns to the new patrol at midnight Pacific
 
 Built as a patch over 1946835, per Sam's brief from `reports/orion-daily-2026-12-22/dec23-checkpoint.md` (Lucas: the open lobby still offered Fly unranked after midnight). No switch, score, sim, data, server or native change. Commit: the one that carries this entry.

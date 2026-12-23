@@ -141,7 +141,7 @@ function screen(date: string, cssW: number, cssH: number, safe = FLAT): Screen {
   const particles = new Particles();
   const popups = new Popups();
   const pf = new PatrolFlight({ particles, popups, audio: { cueOutput: () => null, setMusicDuck: () => {} }, holdSim: () => {} });
-  if (!pf.launch(w, { rules, patrolDate: date, daily: true, archive: false, training: false, firstFlight: false, appBuild: false, gameMode: "classic" })) throw new Error("the flight is off");
+  if (!pf.launch(w, { rules, patrolDate: date, daily: true, archive: false, training: false, firstFlight: false, gameMode: "classic" })) throw new Error("the flight is off");
   pf.frame(0, true, false, false);
   const { scale, ox, oy } = fieldLayout(cssW, cssH, size.w, size.h);
   return {

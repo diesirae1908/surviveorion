@@ -5,7 +5,9 @@
  * give the same flight while the page's own effects draw what they like; a
  * hidden tab pauses the sim, FOCUS and the music, and Resume puts them back;
  * the reporting stamp names the course each run really flew; and a flight left in
- * FOCUS does not hush the tutorial after it.
+ * FOCUS does not hush the tutorial after it. The iPhone app's two pages (the play
+ * page and the web shell, on the addresses WebPlay.swift builds) fly the website's
+ * flight step for step, and none of it with the switch off.
  *
  * Synthetic only: no network, no browser, no real data.
  *   node --import "$NODE_PATH/tsx/dist/loader.mjs" scripts/test-patrol-flight-page.ts
@@ -36,7 +38,19 @@ interface Setup {
   flight: boolean | null;
   search?: string;
   native?: (m: any) => void;
+  /** Extra fields of /api/me (Gold). */
+  me?: object;
+  /** Today's scores filed before this page opened: the play page is a new page for each flight. */
+  filed?: number[];
+  /** The phone's storage, kept from one page to the next. */
+  storage?: FakeStorage;
 }
+
+const GOLD = { tier: "premium", premiumActive: true };
+/** The addresses WebPlay.swift opens (`-QAAutoStick` for the take-off without a touch). */
+const PLAY = "?nativePlay=daily&nativeAuto=stick";
+const SHELL = "?shell=1&appv=1.2&sessions=1";
+const app = (search: string, over: Partial<Setup> = {}): Setup => ({ flight: true, search, native: () => {}, ...over });
 
 /** One signed-in pilot on a fresh page, with a small in-memory server. */
 class Pilot {
@@ -44,7 +58,7 @@ class Pilot {
   page!: Page;
   static async open(s: Setup): Promise<Pilot> {
     const p = new Pilot();
-    const storage = new FakeStorage();
+    const storage = s.storage ?? new FakeStorage();
     for (const [k, v] of Object.entries({
       "orion.briefing.v1": DAY,
       "orion.firstFlightDone": "1",
@@ -52,8 +66,8 @@ class Pilot {
       "orion.controls": JSON.stringify({ mode: "stick", tiltNeutral: null, tiltPromptSeen: true }),
       "orion.lastSeenUpdateId": "2026-12-06-patrol-readiness",
       "orion.session": "tok-ace",
-    })) storage.setItem(k, v);
-    const filed: number[] = [];
+    })) if (storage.getItem(k) === null) storage.setItem(k, v);
+    const filed = s.filed ?? [];
     const daily = () => ({ date: DAY, used: filed.length, best: Math.max(0, ...filed), filed: filed.length });
     const answer = (path: string, body: any): unknown => {
       if (path === "/api/config") {
@@ -73,7 +87,7 @@ class Pilot {
           },
         };
       }
-      if (path === "/api/me") return { user: { callsign: "Ace", country: "CA" }, guest: false, hasPassword: true, joinedAt: Date.parse("2026-01-01T00:00:00Z"), dailyToday: daily() };
+      if (path === "/api/me") return { user: { callsign: "Ace", country: "CA" }, guest: false, hasPassword: true, joinedAt: Date.parse("2026-01-01T00:00:00Z"), dailyToday: daily(), ...s.me };
       if (path === "/api/me/daily-history") return { entries: [] };
       if (path === "/api/leaderboard/daily") return { date: DAY, entries: [], me: null };
       if (path === "/api/run-token") return { token: `run-${p.sent(path).length}` };
@@ -113,23 +127,29 @@ class Pilot {
   /**
    * Fly this flight to `seconds` on a steering that depends on the clock alone,
    * through the page's own step (engine events, effects and all), and return
-   * one digest of the sim per second.
+   * one digest of the sim per second. `ramAt`: a Starshell opens there, for a Ram.
    */
-  fly(seconds: number): string[] {
+  fly(seconds: number, ramAt = Infinity): string[] {
     const trace: string[] = [];
     const w = this.hook.world;
     for (let i = Math.round(w.time / DT); i < Math.round(seconds / DT) && w.phase === "playing"; i++) {
       w.ship.shieldIFrames = 1e9; // fly the whole span
       const t = i * DT;
+      if (Math.abs(t - ramAt) < DT / 2) w.powers.starshellTimer = 6;
       // the first second is idle: the page may have flown part of it already
       this.hook.step(DT, t < 1 ? { turn: 0, thrust: 0 } : { turn: Math.sin(t * 0.9), thrust: 0.4 + 0.4 * Math.sin(t * 0.31) });
       if (i % 60 !== 59) continue;
       let sum = 0;
       for (const d of w.drones) sum += d.x * 3 + d.y * 7 + d.jitterSeed;
       for (const p of w.pickups) sum += p.x * 11 + p.y * 13;
-      trace.push([w.time.toFixed(3), w.score, w.kills, w.grazes, w.ship.x, w.ship.y, w.drones.length, this.hook.patrolFlight.focusCount(), sum].join("|"));
+      trace.push([w.time.toFixed(3), w.score, w.kills, w.grazes, w.ship.x, w.ship.y, w.drones.length, this.hook.patrolFlight.focusCount(), sum, this.cues()].join("|"));
     }
     return trace;
+  }
+  /** The flight's own state: chargers, FOCUS, Ram. */
+  cues(): string {
+    const l = this.hook.patrolFlight.current;
+    return l ? JSON.stringify([l.chargers.map((c: any) => [c.phase, c.x, c.y]), l.focus.phase, l.focus.elapsed, l.ram, l.maxChain]) : "none";
   }
   async crash(): Promise<void> {
     this.hook.world.phase = "dead";
@@ -173,6 +193,90 @@ await test("repeat on the real page", async () => {
   check("page: no page errors", p.page.errors.length === 0, String(p.page.errors[0] ?? ""));
 });
 
+// ---------------------------------------------------------------- the iPhone app flies the website's patrol
+await test("the app flies the website's patrol", async () => {
+  const RAM_AT = 40;
+  const site = await Pilot.open({ flight: true });
+  await site.launch();
+  const want = site.fly(75, RAM_AT);
+  const seen = want.map((l) => l.split("|"));
+  const cues = seen.map((l) => JSON.parse(l.at(-1)!));
+  check("parity: the website's flight has chargers, FOCUS and a Ram to compare", want.length === 75 && cues.some((c) => c[0].length > 0) && Number(seen.at(-1)![7]) > 0 && cues.some((c) => c[3].hits > 0), [want.length, cues.at(-1)]);
+
+  // the play page: one page per flight, one phone, three ranked flights and then practice
+  const messages: any[] = [];
+  const phone = { filed: [] as number[], storage: new FakeStorage(), native: (m: any) => void messages.push(m) };
+  for (const [k, name] of ["ranked 1", "ranked 2", "ranked 3", "practice"].entries()) {
+    const practice = k === 3;
+    const p = await Pilot.open(app(practice ? `${PLAY.replace("&", "&unranked=1&")}` : PLAY, phone));
+    await p.launch();
+    check(`play page, ${name}: flies the patrol flight`, p.hook.patrolFlight.on && p.hook.world.flightCourse === true);
+    const got = p.fly(75, RAM_AT);
+    check(`play page, ${name}: step for step the website's flight, chargers, FOCUS and Ram included`, got.join() === want.join(), firstDiff(want, got));
+    await p.crash();
+    const ranked = p.sent("/api/scores/conditional").map((b) => b.ruleset);
+    const runs = p.sent("/api/runs").map((b) => b.ruleset);
+    check(`play page, ${name}: files ${practice ? "no score, its run says which course it flew" : "one score with the row's own stamp"}`,
+      ranked.length === (practice ? 0 : 1) && [...ranked, ...runs].length > 0 && [...ranked, ...runs].every((s) => s === "overdrive@7#h7+g4"), [ranked, runs]);
+    check(`play page, ${name}: no page errors`, p.page.errors.length === 0, String(p.page.errors[0] ?? ""));
+  }
+  check("play page: three scores filed, never a fourth", phone.filed.length === 3, phone.filed.length);
+  check("play page: Home hears four results, only the last one unranked", messages.filter((m) => m?.type === "gameOver").map((m) => m.unranked === true).join() === "false,false,false,true", messages.map((m) => [m?.type, m?.unranked]));
+
+  // the web shell: one page for the whole day, Gold on the same three
+  for (const [who, me] of [["Free", {}], ["Gold", GOLD]] as const) {
+    const p = await Pilot.open(app(SHELL, { me }));
+    for (let k = 0; k < 4; k++) {
+      await p.launch();
+      const got = p.fly(75, RAM_AT);
+      check(`web shell, ${who}, flight ${k + 1}: step for step the website's flight`, p.hook.patrolFlight.on && got.join() === want.join(), firstDiff(want, got));
+      await p.crash();
+    }
+    const stamps = [...p.sent("/api/scores/conditional"), ...p.sent("/api/runs")].map((b) => b.ruleset);
+    check(`web shell, ${who}: three ranked, then practice, all with the row's own stamp`, p.sent("/api/scores/conditional").length === 3 && p.sent("/api/runs").length >= 1 && stamps.every((s) => s === "overdrive@7#h7+g4"), [p.sent("/api/scores/conditional").length, stamps]);
+    check(`web shell, ${who}: no page errors`, p.page.errors.length === 0, String(p.page.errors[0] ?? ""));
+  }
+});
+
+await test("the app: off, and where the flight never goes", async () => {
+  const past = "2026-12-10";
+  const cases: [string, Setup][] = [
+    ["play page, switch off", app(PLAY, { flight: false })],
+    ["play page, no row", app(PLAY, { flight: null })],
+    ["play page, practice, switch off", app(`${PLAY}&unranked=1`, { flight: false, filed: [900, 800, 700] })],
+    ["web shell, switch off", app(SHELL, { flight: false })],
+    ["web shell, no row", app(SHELL, { flight: null })],
+    ["play page, a past patrol on a flight row", app(`${PLAY}&date=${past}`, { me: GOLD })],
+    ["play page, Training on a flight row", app("?nativePlay=training&nativeAuto=stick")],
+  ];
+  for (const [name, setup] of cases) {
+    const p = await Pilot.open(setup);
+    await p.launch();
+    p.fly(20);
+    const f = p.hook.patrolFlight;
+    check(`off: ${name} flies the original`, p.hook.state === "playing" && !f.on && f.current === null && f.focusCount() === null && !p.hook.world.flightCourse && p.hook.audio.musicDuckLevel === 1, [p.hook.state, f.on, f.focusCount(), p.hook.audio.musicDuckLevel]);
+    check(`off: ${name}, no page errors`, p.page.errors.length === 0, String(p.page.errors[0] ?? ""));
+  }
+});
+
+await test("the app goes to the background in FOCUS", async () => {
+  for (const [name, search] of [["play page", PLAY], ["web shell", SHELL]]) {
+    const p = await Pilot.open(app(search));
+    await p.launch();
+    p.fly(20);
+    const { hook, page } = p;
+    hook.world.ship.shieldIFrames = 1e9;
+    Object.assign(hook.patrolFlight.current.focus, { phase: "active", elapsed: 0.2 });
+    await page.run(100);
+    check(`${name}: FOCUS ducks the music`, hook.state === "playing" && hook.audio.musicDuckLevel === 0.6, [hook.state, hook.audio.musicDuckLevel]);
+    page.window.dispatchEvent(new page.window.Event("orion-native-pause")); // what WebPlay.swift sends
+    await page.run(100);
+    const at = JSON.stringify([hook.world.time, hook.world.score, p.cues()]);
+    await page.run(3_000);
+    check(`${name}: the app's pause freezes the flight and FOCUS, with the music level back`, hook.state === "paused" && at === JSON.stringify([hook.world.time, hook.world.score, p.cues()]) && hook.audio.musicDuckLevel === 1, [hook.state, hook.audio.musicDuckLevel]);
+  }
+});
+
 // ---------------------------------------------------------------- the reporting stamp
 // The server's own functions, lifted from their source: the validator, and the
 // day report's counter over a stand-in for its one query.
@@ -187,9 +291,12 @@ await test("reporting stamp", async () => {
     ["the website on a flight row", { flight: true }, "overdrive@7#h7+g4"],
     ["the website on a row without it", { flight: false }, "overdrive@7#h7+g4"],
     ["the website with no row", { flight: null }, "base"],
-    ["the app shell on a flight row", { flight: true, search: "?shell=1&appv=1.2&sessions=1", native: () => {} }, "overdrive@7#h7:standard+g4"],
-    ["the app's play page on a flight row", { flight: true, search: "?nativePlay=daily&nativeAuto=stick", native: () => {} }, "overdrive@7#h7:standard+g4"],
-    ["the app shell on a row without it", { flight: false, search: "?shell=1&appv=1.2&sessions=1", native: () => {} }, "overdrive@7#h7+g4"],
+    ["the app shell on a flight row", app(SHELL), "overdrive@7#h7+g4"],
+    ["the app's play page on a flight row", app(PLAY), "overdrive@7#h7+g4"],
+    ["the app shell on a row without it", app(SHELL, { flight: false }), "overdrive@7#h7+g4"],
+    ["the app's play page on a row without it", app(PLAY, { flight: false }), "overdrive@7#h7+g4"],
+    ["the app shell with no row", app(SHELL, { flight: null }), "base"],
+    ["the app's play page with no row", app(PLAY, { flight: null }), "base"],
   ];
   for (const [name, setup, want] of cases) {
     const p = await Pilot.open(setup);
@@ -198,7 +305,7 @@ await test("reporting stamp", async () => {
     p.fly(20);
     await p.crash();
     const got = p.sent("/api/scores/conditional").map((b) => b.ruleset);
-    check(`stamp: ${name} files ${want}`, got.length === 1 && got[0] === want && flew === (name === "the website on a flight row"), [got, flew]);
+    check(`stamp: ${name} files ${want}`, got.length === 1 && got[0] === want && flew === (setup.flight === true) && !!p.hook.world.flightCourse === flew, [got, flew]);
     check(`stamp: ${name} is accepted by the server as sent`, bodyRuleset({ ruleset: got[0] }) === want, got[0]);
   }
   const row = "overdrive@7#h7";

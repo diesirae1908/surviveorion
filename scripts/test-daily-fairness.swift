@@ -99,6 +99,41 @@ struct DailyFairnessTests {
         let old = try JSONDecoder().decode(PreferencesStore.DailyAttempts.self, from: Data(#"{"date":"2026-12-18","used":1}"#.utf8))
         check("a count saved by an older app still reads", old.used == 1 && old.owner == nil)
 
+        // The best the PATROL COMPLETE card celebrates: this day, this very pilot, or nothing.
+        func best(
+            _ local: Int?, _ since: Double?, _ filed: Int?, pilot: Double?, signedIn: Bool = true,
+            on date: String = day, filedOn: String = day, attempt: Int = 2, owner: String? = "ace"
+        ) -> DayBest? {
+            DailyFairness.best(
+                local: local.map {
+                    PreferencesStore.DailyAttempts(
+                        date: date, used: 3,
+                        best: .init(score: $0, time: 1, maxMultiplier: 1, rank: nil, attempt: attempt),
+                        owner: owner, ownerSince: since
+                    )
+                },
+                server: filed.map { ServerDailyAttempts(date: filedOn, used: 3, filed: 3, best: $0) },
+                signedIn: signedIn, accountSince: pilot, date: day
+            )
+        }
+        check("best: filed and flown here names the run", best(900, 5, 900, pilot: 5) == DayBest(score: 900, run: 2, scope: .board))
+        check("best: a higher filed score wins, and its run is not guessed", best(900, 5, 1200, pilot: 5) == DayBest(score: 1200, run: nil, scope: .board))
+        check("best: a higher one of this phone is shown as not confirmed", best(1500, 5, 1200, pilot: 5) == DayBest(score: 1500, run: 2, scope: .unconfirmed))
+        check("best: another pilot's record is never shown",
+              best(1500, 6, nil, pilot: 5) == nil && best(1500, 6, 800, pilot: 5) == DayBest(score: 800, run: nil, scope: .board))
+        check("best: a record or an account without a creation time proves nothing",
+              best(1500, nil, nil, pilot: nil) == nil && best(1500, nil, nil, pilot: 5) == nil && best(1500, 5, nil, pilot: nil) == nil)
+        check("best: yesterday's record and yesterday's answer are ignored",
+              best(1500, 5, nil, pilot: 5, on: "2026-12-17") == nil && best(nil, nil, 1200, pilot: 5, filedOn: "2026-12-17") == nil)
+        check("best: a guest sees their own record, on this device",
+              best(700, nil, nil, pilot: nil, signedIn: false, owner: nil) == DayBest(score: 700, run: 2, scope: .device))
+        check("best: signed out, a pilot's record stays theirs", best(700, 5, nil, pilot: nil, signedIn: false) == nil && best(700, nil, nil, pilot: nil, signedIn: false) == nil)
+        check("best: no score, no best", best(0, 5, 0, pilot: 5) == nil && best(nil, nil, nil, pilot: 5) == nil)
+        check("best: a run number nobody wrote is left out", best(900, 5, 900, pilot: 5, attempt: 0) == DayBest(score: 900, run: nil, scope: .board))
+        let me = try JSONDecoder().decode(ServerDailyAttempts.self, from: Data(#"{"date":"2026-12-18","used":3,"best":4210,"filed":3}"#.utf8))
+        let older = try JSONDecoder().decode(ServerDailyAttempts.self, from: Data(#"{"date":"2026-12-18","used":3}"#.utf8))
+        check("best: read from the account answer, absent from older servers", me.best == 4210 && older.best == nil && older.used == 3)
+
         exit(failures == 0 ? 0 : 1)
     }
 }

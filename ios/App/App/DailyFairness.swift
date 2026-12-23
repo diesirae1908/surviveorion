@@ -32,6 +32,25 @@ struct ServerDailyAttempts: Codable {
     var used: Int?
     /// Scores actually filed by this account. Absent from older servers.
     var filed: Int?
+    /// The account's best filed score of that day, 0 when none.
+    var best: Int? = nil
+}
+
+/// The pilot's best of one patrol day, and who vouches for it.
+struct DayBest: Equatable {
+    enum Scope {
+        /// The server has it filed for this account.
+        case board
+        /// A signed-in pilot's best that only this phone knows of so far.
+        case unconfirmed
+        /// A guest's, kept on this phone alone.
+        case device
+    }
+
+    var score: Int
+    /// 1-based run that flew it. Nil when this phone does not know.
+    var run: Int?
+    var scope: Scope
 }
 
 /// What Home may offer for today's patrol.
@@ -116,6 +135,30 @@ struct DailyFairness {
               let filed = server.filed, isCount(filed), filed <= counted
         else { return max(local, counted) }
         return max(local, counted, filed + quits)
+    }
+
+    /// The best to show for `date`: the account's filed one, or this phone's own when it is higher.
+    /// Only a record of that date and that very owner counts (`sameMeasureOwner` in src/dayReport.ts:
+    /// a callsign alone proves nothing). Nil when nothing is proven: nothing is made up for it.
+    static func best(
+        local: PreferencesStore.DailyAttempts?,
+        server: ServerDailyAttempts?,
+        signedIn: Bool,
+        accountSince: Double?,
+        date: String
+    ) -> DayBest? {
+        var mine: PreferencesStore.DailyAttempts.Best?
+        if let local, local.date == date, let best = local.best, best.score > 0 {
+            let owned = signedIn
+                ? local.ownerSince != nil && local.ownerSince == accountSince
+                : local.owner == nil && local.ownerSince == nil
+            if owned { mine = best }
+        }
+        let run = mine.flatMap { $0.attempt > 0 ? $0.attempt : nil }
+        guard signedIn else { return mine.map { DayBest(score: $0.score, run: run, scope: .device) } }
+        let filed = server?.date == date ? server?.best ?? 0 : 0
+        if let mine, mine.score > filed { return DayBest(score: mine.score, run: run, scope: .unconfirmed) }
+        return filed > 0 ? DayBest(score: filed, run: mine?.score == filed ? run : nil, scope: .board) : nil
     }
 
     /// Largest integer JavaScript holds exactly (`Number.isSafeInteger`). Two of them still add up

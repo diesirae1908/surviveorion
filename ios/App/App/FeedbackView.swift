@@ -1,6 +1,9 @@
 import SwiftUI
 
+/// "Talk to the creator": a private message to Lucas. Same words as the website's form.
 struct FeedbackView: View {
+    static let contactLabel = "Talk to the creator"
+
     var asSheet = false
     var onDone: (() -> Void)? = nil
 
@@ -16,36 +19,30 @@ struct FeedbackView: View {
         ScrollView {
             VStack(alignment: .leading, spacing: 18) {
                 if !asSheet {
-                    OrionScreenBar(title: "PILOT DEBRIEF") { goBack() }
+                    OrionScreenBar(title: "TALK TO THE CREATOR") { goBack() }
                 } else {
-                    Text("PILOT DEBRIEF")
+                    Text("TALK TO THE CREATOR")
                         .font(OrionFont.display(24))
                         .foregroundStyle(OrionColor.starlight)
                         .frame(maxWidth: .infinity)
                 }
                 if sent {
                     VStack(spacing: 14) {
-                        Text("TRANSMISSION RECEIVED")
+                        Text("MESSAGE SENT")
                             .font(OrionFont.display(24))
                             .foregroundStyle(OrionColor.goldGradient)
                             .multilineTextAlignment(.center)
                             .frame(maxWidth: .infinity)
-                        Text("Thank you, pilot. Your report is in the log.")
+                        Text("Thanks, pilot. Your message is in the inbox.")
                             .font(OrionFont.body(16))
                             .foregroundStyle(OrionColor.starlight)
                             .multilineTextAlignment(.center)
-                        if !email.trimmingCharacters(in: .whitespaces).isEmpty {
-                            Text("We'll reach out if it earns a reward.")
-                                .font(OrionFont.body(15))
-                                .foregroundStyle(OrionColor.bronze)
-                                .multilineTextAlignment(.center)
-                        }
                         Button(asSheet ? "Done" : "Back") { goBack() }
                             .buttonStyle(OrionButtonStyle(kind: .primary))
                     }
                     .padding(.top, 24)
                 } else {
-                    Text("Bugs, ideas, patrol gripes. Every report helps.")
+                    Text("Hey, I'm Lucas. I'm building Orion. What felt great, what felt off, or what would you like to ask?")
                         .font(OrionFont.body(15))
                         .foregroundStyle(OrionColor.starlight)
                         .frame(maxWidth: .infinity)
@@ -63,17 +60,18 @@ struct FeedbackView: View {
                         }
                         .overlay(alignment: .topLeading) {
                             if message.isEmpty {
-                                Text("What's on your mind, pilot?")
+                                Text("Your message")
                                     .font(OrionFont.body(16))
                                     .foregroundStyle(OrionColor.dust)
                                     .padding(14)
                                     .allowsHitTesting(false)
                             }
                         }
+                        .accessibilityLabel("Your message")
                         .onChange(of: message) { _, v in
                             if v.count > 2000 { message = String(v.prefix(2000)) }
                         }
-                    TextField("", text: $email, prompt: Text("Email (optional)").foregroundStyle(OrionColor.dust))
+                    TextField("", text: $email, prompt: Text("Email for a reply (optional)").foregroundStyle(OrionColor.dust))
                         .font(OrionFont.body(16))
                         .foregroundStyle(OrionColor.starlight)
                         .keyboardType(.emailAddress)
@@ -87,7 +85,7 @@ struct FeedbackView: View {
                             ChamferedRectangle(chamfer: 8)
                                 .strokeBorder(OrionColor.hullLine, lineWidth: 1)
                         }
-                    Text("Leave an email if you'd like a reply, or a reward for a great report.")
+                    Text("Private. Sent with your callsign if signed in. Never shown on the board.")
                         .font(OrionFont.body(13, weight: .regular))
                         .foregroundStyle(OrionColor.dust)
                     if let error {
@@ -95,7 +93,7 @@ struct FeedbackView: View {
                             .font(OrionFont.body(14))
                             .foregroundStyle(OrionColor.alarm)
                     }
-                    Button(busy ? "Transmitting…" : "Transmit") {
+                    Button(busy ? "Sending…" : "Send message") {
                         Task { await send() }
                     }
                     .buttonStyle(OrionButtonStyle(kind: .primary, enabled: !busy))

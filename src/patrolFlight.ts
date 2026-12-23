@@ -1,11 +1,12 @@
 // The Daily Patrol flight (Flight Lab 04c in the real game). One instance per
 // page, owned by main.ts. When the run's pinned rules carry
-// `overdrive.dailyFlight` (generation 4) and the run is the live web Daily
-// Patrol or its unranked practice, every fixed step goes through the shared
+// `overdrive.dailyFlight` (generation 4) and the run is the live Daily Patrol
+// or its unranked practice, on the website or in the iPhone app (play page and
+// web shell alike), every fixed step goes through the shared
 // flight layer (src/flightLab/flightLayer.ts): the engine World ticks exactly
 // once, with the red chargers, two-pass FOCUS and the staged rhythm around it.
 // Every other run (switch off, archive days, Training, First Flight, Classic,
-// Iron Rain, the app builds) ticks the engine alone, as before.
+// Iron Rain) ticks the engine alone, as before.
 //
 // Determinism: the layer never draws from the engine's seeded streams and
 // never changes what the spawner spends for one pilot and not another (see
@@ -49,16 +50,15 @@ export interface FlightLaunch {
   archive: boolean;
   training: boolean;
   firstFlight: boolean;
-  /** `isAppBinary()`: the App Store play page or web shell. */
-  appBuild: boolean;
   gameMode: string;
 }
 
 /**
  * Whether a launch flies the patrol flight: the pinned rules carry
- * `overdrive.dailyFlight`, and it is a live Daily Patrol on the website
- * (ranked, or the unranked practice of the same course). Archive days,
- * Training, First Flight, Classic, Iron Rain and the app builds never do.
+ * `overdrive.dailyFlight`, and it is a live Daily Patrol (ranked, or the
+ * unranked practice of the same course). The host is not asked: the website and
+ * the iPhone app share one board, so they fly one course. Archive days,
+ * Training, First Flight, Classic and Iron Rain never do.
  */
 export function flightApplies(l: FlightLaunch): boolean {
   return (
@@ -67,7 +67,6 @@ export function flightApplies(l: FlightLaunch): boolean {
     !l.archive &&
     !l.training &&
     !l.firstFlight &&
-    !l.appBuild &&
     l.gameMode === "classic"
   );
 }

@@ -269,7 +269,7 @@ struct GameOverView: View {
             Button("Done") { onDone() }
                 .buttonStyle(OrionButtonStyle(kind: .primary))
             HStack(spacing: 16) {
-                Button("Feedback") {
+                Button(FeedbackView.contactLabel) {
                     if let onFeedback { onFeedback() } else { showFeedback = true }
                 }
                 if isPremium {

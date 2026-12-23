@@ -51,6 +51,7 @@ struct SettingsView: View {
                     crewSection
                         .id("crewTools")
                 }
+                contactRow
                 privacySection
                 if model.isSignedIn {
                     deleteAccountFooter
@@ -450,6 +451,34 @@ struct SettingsView: View {
         .buttonStyle(.plain)
         .frame(maxWidth: .infinity)
         .padding(.top, 32)
+    }
+
+    /// The only native way to write in while the web shell is the lobby, so it lives here too.
+    private var contactRow: some View {
+        NavigationLink {
+            FeedbackView()
+        } label: {
+            HStack {
+                Text("TALK TO THE CREATOR")
+                    .font(OrionFont.body(13, weight: .bold))
+                    .foregroundStyle(OrionColor.hullGold)
+                    .tracking(2)
+                Spacer()
+                Image(systemName: "chevron.right")
+                    .font(.system(size: 13, weight: .semibold))
+                    .foregroundStyle(OrionColor.bronze)
+            }
+            .frame(minHeight: OrionLayout.minTap)
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .padding(.horizontal, 16)
+        .background(OrionColor.deepSpace, in: ChamferedRectangle(chamfer: 12))
+        .overlay {
+            ChamferedRectangle(chamfer: 12)
+                .strokeBorder(OrionColor.hullLine, lineWidth: 1.5)
+        }
+        .accessibilityLabel(FeedbackView.contactLabel)
     }
 
     private var privacySection: some View {

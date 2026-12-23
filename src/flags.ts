@@ -63,7 +63,7 @@ export interface OverdriveParams {
   /** Generation 3: smoothly drain charge at hotMaxSeconds instead of hard-wiping to 0. Absent in older rows: false. */
   smoothHotDecay?: boolean;
   /**
-   * Generation 4: the live web Daily Patrol (ranked and its unranked practice) flies the
+   * Generation 4: the live Daily Patrol (ranked and its unranked practice, web and app) flies the
    * patrol flight (src/patrolFlight.ts). Absent in older rows: false. Read through
    * `dailyFlightRules` only.
    */
@@ -584,7 +584,7 @@ export function resolveRunRules(patrolDate: string, ctx: RunRulesContext = {}): 
  * play. Scores are accepted with any stamp.
  *
  * `standardDaily`: this run was a Daily that did NOT fly the patrol flight. On a
- * row that carries the flight (the app, an archive day) its id then ends in
+ * row that carries the flight (an archive day) its id then ends in
  * `:standard`, so the day report counts it as a ruleset mismatch instead of a
  * flight. The generation stays the bundle's real one (it is not an old bundle).
  * Reporting only: nothing about the score, the board or a retry reads it.
@@ -598,7 +598,7 @@ export function rulesetStamp(rules: RunRules, standardDaily = false): string {
 /**
  * Whether the run's pinned rules carry the patrol flight (`overdrive.dailyFlight`,
  * generation 4). Only the rules resolved at launch decide, so a row written
- * mid-flight never changes the flight in progress. Where it applies (live web
+ * mid-flight never changes the flight in progress. Where it applies (the live
  * Daily only) is `flightApplies` in patrolFlight.ts.
  */
 export function dailyFlightRules(rules: RunRules): boolean {

@@ -116,9 +116,19 @@ final class AppModel: ObservableObject {
     }
 
     var mutators: [MutatorLine] { MutatorCatalog.today() }
-    var topEntry: DailyBoardEntry? { board?.entries.first }
-    var myBest: Int? { board?.me?.best }
-    var myRank: Int? { board?.me?.rank }
+    /// The board only while it is today's: after midnight Pacific the last one fetched is the closed patrol's.
+    var todaysBoard: DailyBoard? { board?.date == PatrolDate.dateString() ? board : nil }
+    var topEntry: DailyBoardEntry? { todaysBoard?.entries.first }
+    var myBest: Int? { todaysBoard?.me?.best }
+    var myRank: Int? { todaysBoard?.me?.rank }
+    /// Today's best of the pilot on this phone, nil when none is proven theirs.
+    var dayBest: DayBest? {
+        let today = PatrolDate.dateString()
+        return DailyFairness.best(
+            local: PreferencesStore.storedAttempts(today: today), server: serverDaily,
+            signedIn: isSignedIn, accountSince: serverDailySince, date: today
+        )
+    }
 
     var isRealCrew: Bool { serverTier == .admin || clipInbox || qaCrew }
 

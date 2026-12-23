@@ -3029,8 +3029,8 @@ function startRun(): void {
   );
   world.clipView = { w: canvas.clientWidth, h: canvas.clientHeight };
   // The Daily Patrol flight, decided here once from the pinned rules: the live
-  // web Daily and its unranked practice only, never an archive day, Training,
-  // First Flight, another mode or the app builds.
+  // Daily and its unranked practice only (website and app alike), never an
+  // archive day, Training, First Flight or another mode.
   patrolFlight.launch(world, {
     rules,
     patrolDate: runPatrolDate,
@@ -3038,7 +3038,6 @@ function startRun(): void {
     archive: isArchiveRun(),
     training: runIsTraining,
     firstFlight: runIsFirstFlight,
-    appBuild: isAppBinary(),
     gameMode: runGameMode,
   });
   orders.onRunStart({

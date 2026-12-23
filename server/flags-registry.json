@@ -23,7 +23,7 @@
     "overdrive": {
       "kind": "gameplay",
       "area": "gameplay",
-      "description": "Grazes charge the hull. Full charge = HOT (held until no drone is in the graze band, max 3 s, when armWhenClear is on): the next orb fires its Overdrive form. Loose drones near a HOT ship speed up. dailyFlight (gen 4): the live web Daily Patrol and its unranked practice fly red chargers, two-pass FOCUS and the staged rhythm.",
+      "description": "Grazes charge the hull. Full charge = HOT (held until no drone is in the graze band, max 3 s, when armWhenClear is on): the next orb fires its Overdrive form. Loose drones near a HOT ship speed up. dailyFlight (gen 4): the live Daily Patrol and its unranked practice (website and iPhone app) fly red chargers, two-pass FOCUS and the staged rhythm.",
       "default": {
         "enabled": false,
         "params": {

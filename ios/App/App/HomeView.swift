@@ -17,11 +17,19 @@ struct HomeView: View {
     @State private var launchPulse = false
     @State private var appeared = false
     @State private var recPulse = false
-    @State private var showPatrolComplete = false
+    @State private var patrolComplete: PatrolCompleteDay?
+    /// The patrol Home is showing. It follows the Pacific day a moment late (`followPatrolDay`).
+    @State private var patrolDay = PatrolDate.dateString()
+    @State private var turningDay = false
+    /// The first refresh is over: the count on this phone has been checked against the pilot's account.
+    @State private var dayChecked = false
     @State private var recordingMode = PreferencesStore.recordingMode
 
     private var midnight: Date { PatrolDate.nextMidnight(after: now) }
-    private var dailyOffer: DailyOffer { model.online ? model.dailyOffer : .locked }
+    /// Nothing may launch between midnight Pacific and Home showing the new patrol.
+    private var dailyOffer: DailyOffer {
+        model.online && patrolDay == PatrolDate.dateString() ? model.dailyOffer : .locked
+    }
     private var canLaunchDaily: Bool { dailyOffer != .locked }
     private var twoColumn: Bool { hSize == .regular || vSize == .compact }
 
@@ -78,10 +86,12 @@ struct HomeView: View {
         .opacity(appeared ? 1 : 0)
         .task {
             await model.refresh()
+            dayChecked = true
             considerPatrolComplete()
         }
         .onAppear {
             recordingMode = PreferencesStore.recordingMode
+            followPatrolDay()
             withAnimation(OrionMotion.screen) { appeared = true }
             syncLaunchPulse()
             if playLaunch == nil { LobbyMusic.shared.play() }
@@ -194,7 +204,14 @@ struct HomeView: View {
                 model.pendingGameOverArchive = false
             }
         }
-        .onReceive(Timer.publish(every: 1, on: .main, in: .common).autoconnect()) { now = $0 }
+        .onReceive(Timer.publish(every: 1, on: .main, in: .common).autoconnect()) {
+            now = $0
+            followPatrolDay()
+        }
+        // Gold's cap is only known once the switch rows are in, which can be after that refresh
+        .onChange(of: model.rankedAllowance) { _, _ in if dayChecked { considerPatrolComplete() } }
+        // another pilot's best never stays on screen
+        .onChange(of: model.sessionEpoch) { _, _ in patrolComplete = nil }
         .fullScreenCover(item: $playLaunch, onDismiss: {
             LobbyMusic.shared.play()
             Task {
@@ -237,14 +254,23 @@ struct HomeView: View {
             }
         }
         .overlay {
-            if showPatrolComplete {
+            if let shown = patrolComplete {
+                let open = shown.date == PatrolDate.dateString()
                 PatrolCompleteSheet(
+                    best: open ? model.dayBest ?? shown.best : shown.best,
+                    closed: !open,
+                    isGold: model.isPremium,
                     unlimitedDaily: model.goldRankedUnlimited,
-                    practiceOpen: model.practiceOpen,
-                    onDismiss: { showPatrolComplete = false },
+                    practiceOpen: dailyOffer == .practice,
+                    onDismiss: { patrolComplete = nil },
+                    onPractice: { flyPractice(of: shown.date) },
                     onGoldPatrol: {
-                        showPatrolComplete = false
+                        patrolComplete = nil
                         premium = .calendar
+                    },
+                    onContact: {
+                        patrolComplete = nil
+                        showFeedback = true
                     }
                 )
             }
@@ -280,10 +306,41 @@ struct HomeView: View {
     }
 
     private func considerPatrolComplete() {
-        guard !showGameOver else { return }
-        guard !model.isPremium else { return }
+        guard !showGameOver, playLaunch == nil else { return }
+        // Gold flies the same capped day when the switch says so. Unlimited or not known yet: no card.
+        guard case .capped = model.rankedAllowance else { return }
+        // Counted again now: yesterday's zero must not use up today's card.
+        model.syncAttempts()
         guard PreferencesStore.consumePatrolCompletePopup(attemptsLeft: model.attemptsLeft) else { return }
-        showPatrolComplete = true
+        patrolComplete = PatrolCompleteDay(date: PatrolDate.dateString(), best: model.dayBest)
+    }
+
+    /// Midnight Pacific passed with Home on screen, or while the app was away. The launch button is
+    /// locked at once (`dailyOffer`) and opens again a second later, so a tap meant for the closed
+    /// patrol's practice never lands on a ranked launch that slid under the finger.
+    private func followPatrolDay() {
+        guard patrolDay != PatrolDate.dateString(), !turningDay else { return }
+        turningDay = true
+        model.syncAttempts()
+        Task {
+            try? await Task.sleep(nanoseconds: 1_000_000_000)
+            patrolDay = PatrolDate.dateString()
+            turningDay = false
+            // a run on screen refreshes Home itself when it ends
+            guard playLaunch == nil else { return }
+            await model.refresh()
+            // a phone clock slightly ahead of the server's still gets the closed board: ask once more
+            guard model.online, model.todaysBoard == nil else { return }
+            try? await Task.sleep(nanoseconds: 20_000_000_000)
+            if playLaunch == nil { await model.refresh() }
+        }
+    }
+
+    /// Practice from the card of `date`: only that same patrol, and only while it is still open.
+    private func flyPractice(of date: String) {
+        patrolComplete = nil
+        guard date == PatrolDate.dateString() else { return }
+        launchDaily(.practice)
     }
 
     private func qaGameResult() -> GameResult {
@@ -495,6 +552,8 @@ struct HomeView: View {
             Button(offer == .practice ? "Fly Unranked" : "Launch Patrol") { launchDaily(offer) }
                 .buttonStyle(OrionButtonStyle(kind: .primary, enabled: canLaunchDaily))
                 .disabled(!canLaunchDaily)
+                // a new button per offer: a finger already down on the old one launches nothing
+                .id("\(patrolDay)-\(offer.rawValue)")
                 .background {
                     if canLaunchDaily {
                         ChamferedRectangle(chamfer: 12)
@@ -528,9 +587,9 @@ struct HomeView: View {
                 }
                 .buttonStyle(OrionButtonStyle(kind: .secondary))
                 .accessibilityLabel("Wingmates")
-                Button("Feedback") { showFeedback = true }
-                    .buttonStyle(OrionButtonStyle(kind: .secondary))
             }
+            Button(FeedbackView.contactLabel) { showFeedback = true }
+                .buttonStyle(OrionButtonStyle(kind: .secondary))
         }
     }
 
@@ -550,7 +609,7 @@ struct HomeView: View {
                     .foregroundStyle(OrionColor.hullGold)
                     .frame(minHeight: OrionLayout.minTap)
                 }
-                if let entries = model.board?.entries, !entries.isEmpty {
+                if let entries = model.todaysBoard?.entries, !entries.isEmpty {
                     ForEach(Array(entries.prefix(5).enumerated()), id: \.element.id) { idx, row in
                         boardRow(rank: idx + 1, row: row)
                     }

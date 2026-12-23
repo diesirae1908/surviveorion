@@ -5,7 +5,7 @@ struct BoardView: View {
 
     var body: some View {
         List {
-            if let entries = model.board?.entries, !entries.isEmpty {
+            if let entries = model.todaysBoard?.entries, !entries.isEmpty {
                 ForEach(Array(entries.enumerated()), id: \.element.id) { idx, row in
                     HStack(spacing: 12) {
                         Text("\(idx + 1)")
