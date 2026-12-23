@@ -4,6 +4,25 @@ Newest first. Every substantive change gets a dated entry here (what changed,
 why, commit hash, follow-ups), committed together with the work. See
 `AGENTS.md` -> "Recording your work".
 
+## 2026-12-23 PT | The turned lobby never shows the closed day's board, and gets its own once the network is back
+
+Built as a patch over 0ef0935, per Sam's brief (review of the entry below). `src/main.ts` only. No switch, score, sim, data, server or native change. Commit: the one that carries this entry.
+
+**Why.** A device clock more than two seconds ahead of the server's still got the closed day's board, and showed it under the new patrol. And a device that woke without its network kept its board card hidden until the next lobby paint.
+
+**What changed**
+- `fillDailyBoard` drops a board whose own date is not the patrol it was asked for. Rows already up for that patrol stay. With none, the card is hidden, as for a lost read.
+- `syncTurnedBoard`: when the browser says the network is back (`online`) and a lobby that turned by itself still has no board, one board read goes out. It waits until that lobby is in front, with no card, page or flight over it, and until any board read already out is answered. Any other lobby read in between takes its place. If it is lost too, nothing more goes out until the next `online` event or lobby paint. No timer.
+- Only the board is painted. The lobby, its buttons and the focus stay, and nothing launches. The half second without presses is unchanged.
+
+**Tests.** Seven new cases in `test:day-report-page`: a fast device clock and a network that comes back, both signed in and signed out, plus the network back under a card, beside a read still out, and in a flight. All but the last fail on the old code; the last guards against a read during a flight.
+
+**Limitations and follow-ups**
+- On a clock that runs fast, the board card stays hidden until the next lobby paint: no network event comes to ask again.
+- A lobby that was already offline before midnight is not read again by this. It keeps its own way back.
+- The one read is the board. The week strip waits for the next lobby paint, as before.
+- Not looked at in a browser.
+
 ## 2026-12-23 PT | iPhone app catches up: the patrol flight, the end of the day, Talk to the creator
 
 Staging only, over 1946835, built as a patch for Sam to apply and commit (Lucas: bring the iPhone app up to speed). No switch value, score, sim rule, schema, account, billing, audio file or server code change. `overdrive.dailyFlight` stays off by default.

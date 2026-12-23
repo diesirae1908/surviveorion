@@ -75,6 +75,8 @@ interface Setup {
   yesterday?: object;
   /** The day's board, best first (empty when not set). */
   board?: (day: string) => Array<[callsign: string, best: number]>;
+  /** The server's clock against the device's, in ms (negative: the device runs fast). */
+  skew?: number;
   /** A save or profile read waits here before its answer. */
   wait?: (call: Call) => Promise<unknown> | undefined;
 }
@@ -86,7 +88,7 @@ class Server {
   filed: Array<{ pilot: string; day: string; score: number }> = [];
   constructor(readonly s: Setup, readonly clock: () => number) {}
   get today(): string {
-    return new Date(this.clock() - 8 * 3600_000).toISOString().slice(0, 10); // Pacific standard time in December
+    return new Date(this.clock() + (this.s.skew ?? 0) - 8 * 3600_000).toISOString().slice(0, 10); // Pacific standard time in December
   }
   scores(pilot: string, day: string): number[] {
     return this.filed.filter((f) => f.pilot === pilot && f.day === day).map((f) => f.score);
@@ -637,6 +639,133 @@ await test("a device that wakes without its network: still the new patrol, and n
   down = false;
   await p.launch();
   check("and it launches once the network is back", p.hook.state === "playing");
+});
+
+/** The network returns, as the browser tells the page. */
+const online = (p: Pilot): void => void p.page.window.dispatchEvent(new p.page.window.Event("online"));
+const boardShown = (p: Pilot): boolean => {
+  const card = p.page.$("#daily-lobby-board-wrap");
+  return !!card && card.style.display !== "none";
+};
+
+for (const signedIn of [true, false]) {
+  await test(`a device clock running fast, ${signedIn ? "signed in" : "signed out"}: the closed day's board is never shown under the new patrol`, async () => {
+    const p = await lateLobby({ signedIn, skew: -10_000 });
+    const calls = p.server.calls.length;
+    await p.page.run(MIDNIGHT + 5_000 - p.page.now);
+    const t = p.text(".daily-lobby");
+    check("the new patrol, none of the old rows", /WED DEC 23/i.test(t) && /3 attempts left/.test(t) && !t.includes("Oldlead"), t);
+    check("no empty board either", !boardShown(p));
+    const reads = (): number => p.server.calls.slice(calls).filter((c) => c.path === BOARD).length;
+    await p.page.run(60_000);
+    check("asked once, no polling", reads() === 1, reads());
+    p.page.tap(/^CALENDAR/, ".daily-lobby");
+    p.escape();
+    await p.page.run(1_000);
+    turned(p, "the next lobby paint");
+    check("its board card is back", boardShown(p) && reads() === 2, reads());
+    p.server.s.skew = -10 * 60_000; // the day before's board again, over the rows already up
+    p.page.tap(/^PATROL$/, ".daily-lobby");
+    await p.page.run(1_000);
+    check("asked again", reads() === 3, reads());
+    turned(p, "after an older board's answer");
+    check("the newer board stays up", boardShown(p));
+  });
+}
+
+for (const signedIn of [true, false]) {
+  await test(`the network back after a wake without it, ${signedIn ? "signed in" : "signed out"}: one read brings the board`, async () => {
+    let down = false;
+    const p = await Pilot.open({ ui: true, v2: true, signedIn, board: boardOf, wait: () => (down ? Promise.reject(new Error("no network")) : undefined) }, new FakeStorage(), LATE);
+    check("the old day's lobby", p.text(".daily-lobby").includes("Oldlead"), p.text());
+    online(p);
+    const frames = hide(p, null);
+    p.page.now = MIDNIGHT + 9 * 3600_000;
+    down = true;
+    const calls = p.server.calls.length;
+    const flights = p.flights;
+    const reads = (): number => p.server.calls.slice(calls).filter((c) => c.path === BOARD).length;
+    hide(p, frames);
+    await p.page.run(1_000);
+    check("turned, no board", /WED DEC 23/i.test(p.text(".daily-lobby")) && !boardShown(p) && reads() === 1, reads());
+    await p.page.run(60_000);
+    check("no polling while it is away", reads() === 1, reads());
+    online(p); // said too soon: the read is lost too
+    await p.page.run(5_000);
+    check("one read for it, lost quietly", reads() === 2 && !boardShown(p) && !/patrol command/.test(p.text(".daily-lobby")), reads());
+    down = false;
+    const lobby = p.page.$(".daily-lobby");
+    const launch = p.page.$(".launch")!;
+    launch.focus();
+    const sent = p.server.calls.length;
+    online(p);
+    online(p);
+    await p.page.run(1_000);
+    turned(p, "back online");
+    check("one board read and nothing else", p.server.calls.slice(sent).map((c) => c.path).join() === BOARD, p.server.calls.slice(sent).map((c) => c.path));
+    check("the board card is up", boardShown(p));
+    check("same lobby, same button, focus where it was", p.page.$(".daily-lobby") === lobby && p.page.$(".launch") === launch && p.focused === launch, p.at);
+    online(p);
+    await p.page.run(5_000);
+    check("a later drop asks for nothing: the board is there", reads() === 3, reads());
+    check("nothing launched", p.hook.state === "menu" && p.flights === flights && !p.card);
+  });
+}
+
+await test("the network back under a card: the read waits for the lobby", async () => {
+  let down = false;
+  const p = await lateLobby({ wait: () => (down ? Promise.reject(new Error("no network")) : undefined) });
+  down = true;
+  await p.page.run(MIDNIGHT + 5_000 - p.page.now);
+  check("turned, no board", /WED DEC 23/i.test(p.text(".daily-lobby")) && !boardShown(p));
+  down = false;
+  p.page.tap(/^What's new/, ".lobby-talk-row");
+  await settle();
+  const card = p.page.$(NEWS);
+  const focused = p.focused;
+  const calls = p.server.calls.length;
+  online(p);
+  await p.page.run(5_000);
+  check("same card, same focus, nothing asked for", !!card && p.page.$(NEWS) === card && p.focused === focused && p.server.calls.length === calls, p.at);
+  p.escape();
+  await p.page.run(1_000);
+  turned(p, "after the card");
+  check("the board read once", boardShown(p) && p.server.calls.slice(calls).filter((c) => c.path === BOARD).length === 1);
+});
+
+await test("the network back while the turned lobby's read is still out: no second one beside it", async () => {
+  for (const lost of [true, false]) {
+    const slow = gate();
+    let hold = false;
+    const p = await lateLobby({
+      wait: (c) => (hold && c.path === BOARD ? slow.held.then(() => { if (lost) throw new Error("no network"); }) : undefined),
+    });
+    hold = true;
+    const calls = p.server.calls.length;
+    const reads = (): number => p.server.calls.slice(calls).filter((c) => c.path === BOARD).length;
+    await p.page.run(MIDNIGHT + 5_000 - p.page.now);
+    online(p);
+    await p.page.run(5_000);
+    check("one read out", reads() === 1, reads());
+    hold = false;
+    slow.release();
+    await p.page.run(1_000);
+    turned(p, lost ? "that read lost" : "that read answered");
+    check(lost ? "then one more" : "and it was enough", reads() === (lost ? 2 : 1) && boardShown(p), reads());
+  }
+});
+
+await test("the network back after a launch or in a flight: nothing is read there", async () => {
+  let down = false;
+  const p = await lateLobby({ wait: () => (down ? Promise.reject(new Error("no network")) : undefined) });
+  down = true;
+  await p.page.run(MIDNIGHT + 5_000 - p.page.now);
+  down = false;
+  await p.launch();
+  const reads = p.server.to(BOARD).length;
+  online(p);
+  await p.page.run(1_000);
+  check("still flying, no board read", p.hook.state === "playing" && p.server.to(BOARD).length === reads, p.hook.state);
 });
 
 await test("a card over the lobby at midnight stays as it is; the lobby turns once it is closed", async () => {

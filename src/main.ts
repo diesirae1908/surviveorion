@@ -1978,6 +1978,12 @@ function syncLobbyPilot(paint = menuFront && !briefingOpen && state === "menu"):
 const LOBBY_TURN_GRACE_MS = 2000;
 /** When the lobby in front is next held against the patrol date. */
 let lobbyDayCheck = 0;
+/** The patrol a lobby turned to by itself, until its board is read. */
+let turnedBoardDue: string | null = null;
+/** The network came back while that board was due, and no board read has gone out since. */
+let networkBack = false;
+/** Lobby board reads not answered yet. */
+let boardReadsOut = 0;
 
 /**
  * Every frame, and one comparison until the Pacific day turns: a lobby left open is then painted again for the
@@ -1991,8 +1997,21 @@ function syncLobbyDay(): void {
   if (painted === null) return;
   lobbyDayCheck = nextPatrolMidnight(new Date(now)).getTime() + LOBBY_TURN_GRACE_MS;
   if (painted === patrolDateStr(new Date(now))) return;
+  turnedBoardDue = patrolDateStr(new Date(now));
   syncLobbyFlags(); // rows that start with this patrol
   ui.turnLobbyDay(() => openMenu(true)); // in the background: a read lost as a device wakes is not "offline"
+}
+
+/**
+ * Every frame, and one comparison until the network returns to a lobby that turned without its board: then one
+ * read, once that lobby is in front and no other board read is out. Only the board is painted.
+ */
+function syncTurnedBoard(): void {
+  if (!networkBack || boardReadsOut > 0 || document.hidden || state !== "menu" || briefingOpen) return;
+  const painted = ui.lobbyPatrolDate();
+  if (painted === null) return;
+  networkBack = false;
+  if (painted === turnedBoardDue && painted === patrolDateStr()) fillDailyBoard(true);
 }
 
 /** The lobby's own reads. `extra`: in the background, for a sign-in no menu was painted for or a tab. */
@@ -2140,15 +2159,20 @@ function fillDailyHint(): void {
  * device. The UI shows the top 10 by default; the full board is kept client-
  * side for search. The viewer's row is pinned below when their rank is outside
  * the top 10 (no pin if anonymous or no daily run today). `extra`: a background read, whose loss
- * keeps the rows and the online state (see Api.request).
+ * keeps the rows and the online state (see Api.request). A board of another day than the one asked on (one of
+ * the two clocks is past midnight, the other not) is never shown, and rows already there stay.
  */
 function fillDailyBoard(extra = false): void {
   if (!api.online) return;
   const viewer = api.signIn;
   const date = patrolDateStr();
+  networkBack = false; // this read is the one it was waiting for
+  boardReadsOut++;
   void readCombinedDaily(extra)
     .then((d) => {
       if (viewer !== api.signIn || date !== patrolDateStr()) return; // the new day's lobby asks for its own
+      if (d.date !== date) return ui.setDailyBoard(null, true);
+      if (turnedBoardDue === date) turnedBoardDue = null;
       const myCallsign = api.user?.callsign;
       const entries = d.entries.map((e, i) => ({
         rank: i + 1,
@@ -2177,7 +2201,8 @@ function fillDailyBoard(extra = false): void {
     })
     .catch(() => {
       if (viewer === api.signIn && date === patrolDateStr()) ui.setDailyBoard(null, extra);
-    });
+    })
+    .finally(() => boardReadsOut--);
 }
 
 function fillLobbyWeek(extra = false): void {
@@ -5098,6 +5123,11 @@ document.addEventListener("visibilitychange", () => {
   }
 });
 
+// Only noted here: the frame loop reads the board once its lobby is in front (syncTurnedBoard).
+window.addEventListener("online", () => {
+  networkBack = turnedBoardDue !== null;
+});
+
 // Another tab changed the day record. If it was rebuilt for this pilot, put back what this page knows now,
 // before a refund there can look like the loss, or a refresh here forgets it.
 window.addEventListener("storage", (e) => {
@@ -5354,6 +5384,7 @@ function frame(now: number): void {
   syncPatrolCalendar();
   syncReportPilot();
   syncLobbyDay();
+  syncTurnedBoard();
 
   // cinematic transition timeline
   if (state === "intro" && fx?.kind === "intro") {
