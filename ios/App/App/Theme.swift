@@ -68,6 +68,12 @@ enum OrionFont {
     }
 }
 
+extension View {
+    /// Big titles keep growing up to the largest standard text size, where the longest word
+    /// (WHEELHOUSE) still fits a 320 pt screen held upright. Past it iOS broke them in the middle of a word.
+    func wholeWordTitle() -> some View { dynamicTypeSize(...DynamicTypeSize.xxxLarge) }
+}
+
 enum OrionLayout {
     static let minTap: CGFloat = 44
 }

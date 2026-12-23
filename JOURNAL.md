@@ -4,6 +4,26 @@ Newest first. Every substantive change gets a dated entry here (what changed,
 why, commit hash, follow-ups), committed together with the work. See
 `AGENTS.md` -> "Recording your work".
 
+## 2026-12-23 PT | The kill cap check takes seven runs near the cap, and big titles stay whole
+
+Staging only, over 7f8afb9, on `fix/wheelhouse-bounds`. No game, score, server, limit, switch or registry change. Commit: the one that carries this entry.
+
+**Kill cap check (`scripts/test-overdrive.ts`, upper-bounds gate)**
+- It has failed on GitHub since November on one set: WHEELHOUSE, 12,062 kills against 12,000. The same run gives 11,568 on Apple Silicon. The bot is revived thousands of times, so changing a revived ship's speed by one part in 1e12 moves the total by hundreds. Last-bit differences in Math functions between Node builds are the likely cause, not proven by a swap.
+- Measured at the maximum settings, 114 varied runs on both processors: typical run about 11,600, spread about 200, 2 runs over 12,000.
+- Tried first and dropped: lowering the registry maximums. On 36 fresh runs per setting it moved the average by 0 to 54 kills. It would have gone green by luck.
+- New rule: a set at 90% of the cap or more gets 7 fixed runs, whether the first one passed or failed. At most one may be over. Every other one must keep 10% score headroom. Sets below 90% keep one run and no allowance.
+- It is stricter on a real rise. Resampled from those runs, chance to catch it, one run against the new rule: 2% rise 19% and 41%, 3% rise 43% and 88%, 5% rise 81% and 100%. False alarm today 1.7% and 0.6%. With the cap cut by 3% it fails on both processors.
+- **Decision, replaces the December 20 note in Sam's `wheelhouse.md` that the original run stays binding.** The original run is still run 1 of 7, with the same 38 sets, seeds, duration, limit and server validator, but alone it no longer fails the check. An independent review found the median of seven, tried before this, too soft on small rises, so the rule became one of seven.
+
+**CI time limit** goes from 15 to 25 minutes. The old limit left about a minute once the 29 scripts after this one run too. They had not run on GitHub since November.
+
+**iPhone titles.** The patrol names on Home and PATROL COMPLETE stop growing at the largest standard text size (`wholeWordTitle` in `Theme.swift`), where WHEELHOUSE still fits a 320pt screen held upright. Past it they broke inside a word. Other text keeps the pilot's size. `test:native-practice` pins it.
+
+**Follow-ups**
+- The 1.11x growth check still uses one run. On WHEELHOUSE 4 of 32 varied pairs crossed it on each processor, so an unrelated change can turn it red.
+- On a 568pt wide phone held sideways with display zoom, a long name can still break.
+
 ## 2026-12-23 PT | iPhone app: the clock clears the Dynamic Island, and four Home and result fixes
 
 Staging only, over 5b8fe67, on `fix/ios-sim-qa-dec23`. Five findings of Sam's iOS 26.5 Simulator pass on that revision. No switch, score, sim, field size, account, server or billing change. Commit: the one that carries this entry.

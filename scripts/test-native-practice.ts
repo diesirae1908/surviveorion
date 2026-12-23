@@ -282,6 +282,10 @@ check("swift: Home's top bar never breaks a word: every label is one line that s
   /func topBarLabel\(\) -> some View \{\s*lineLimit\(1\)\s*\.minimumScaleFactor\(0\.5\)\s*\.dynamicTypeSize\(\.\.\.DynamicTypeSize\.large\)/.test(home) &&
   /Text\("ORION"\)[^}]*?\.topBarLabel\(\)/.test(bar) && /ActivatePremiumChip[\s\S]*?TierBadge\(tier: model\.tier\)[\s}]*\.topBarLabel\(\)/.test(bar) &&
   /Text\("SETTINGS"\)[^}]*?\.topBarLabel\(\)/.test(bar) && bar.split("Text(").length === 3, bar.split("Text(").length);
+check("swift: the patrol names and PATROL COMPLETE never break inside a word at the largest text sizes",
+  /func wholeWordTitle\(\) -> some View \{ dynamicTypeSize\(\.\.\.DynamicTypeSize\.xxxLarge\) \}/.test(read("ios/App/App/Theme.swift")) &&
+  [home, sheet].every((s) => (s.match(/\.font\(OrionFont\.display\(32\)\)/g) ?? []).length === (s.match(/display\(32\)\)\s*\.wholeWordTitle\(\)/g) ?? []).length) &&
+  home.split(".wholeWordTitle()").length === 3 && sheet.split(".wholeWordTitle()").length === 2);
 check("swift: Talk to the creator opens the private form from Home, the card, the result and Settings",
   /static let contactLabel = "Talk to the creator"/.test(read("ios/App/App/FeedbackView.swift")) &&
   [home, sheet, read("ios/App/App/GameOverView.swift"), read("ios/App/App/SettingsView.swift")].every((s) => s.includes("FeedbackView.contactLabel")));

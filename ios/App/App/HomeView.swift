@@ -488,11 +488,13 @@ struct HomeView: View {
                     if model.mutators.isEmpty {
                         Text("CLASSIC DAILY")
                             .font(OrionFont.display(32))
+                            .wholeWordTitle()
                             .foregroundStyle(OrionColor.goldGradient)
                     } else {
                         ForEach(model.mutators) { m in
                             Text(m.name)
                                 .font(OrionFont.display(32))
+                                .wholeWordTitle()
                                 .foregroundStyle(OrionColor.goldGradient)
                             Text(m.subline)
                                 .font(OrionFont.body(16))

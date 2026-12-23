@@ -44,6 +44,7 @@ struct PatrolCompleteSheet: View {
         VStack(spacing: 16) {
             Text("PATROL COMPLETE")
                 .font(OrionFont.display(32))
+                .wholeWordTitle()
                 .foregroundStyle(OrionColor.goldGradient)
                 .multilineTextAlignment(.center)
             if let best { bestBlock(best) }
