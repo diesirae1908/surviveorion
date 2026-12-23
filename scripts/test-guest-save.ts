@@ -2383,7 +2383,9 @@ const cases: Record<string, Case> = {
     const past = "2026-12-18";
     for (const [date, score, time] of [[past, 100, 51], [past, 6_000_000, 51], [past, 100, 5], [DAY, 100, 51]] as const) {
       const posted: any[] = [];
-      const p = await open(first.page.storage, NOON, { search: `?nativePlay=daily&nativeAuto=stick&goldPatrol=1&date=${date}`, native: (m) => posted.push(m) });
+      // As WebPlay.swift: the app names a past patrol's date, and launches today's with none.
+      const dated = date === DAY ? "" : `&date=${date}`;
+      const p = await open(first.page.storage, NOON, { search: `?nativePlay=daily&nativeAuto=stick&goldPatrol=1${dated}`, native: (m) => posted.push(m) });
       await p.airborne();
       if (date === past) s.on(DAILY, (c) => pastReply(c));
       await p.crash(score, time);
@@ -2400,6 +2402,27 @@ const cases: Record<string, Case> = {
       const text: string = over?.shareText ?? "";
       check(`${label}: its patrol`, text.startsWith(`ORION Patrol #${number(date)}\n`) && /GOLD/.test(text) === gold, text);
       check(`${label}: an attempt only for today`, /attempt 2\/3/.test(text) === (date === DAY) && !/#\d+ today/.test(text), text);
+    }
+    // Today's date spelled out is a rehearsal tapped before midnight: the page goes back to Home, crew or not.
+    const me = s.me.bind(s);
+    for (const crew of [true, false]) {
+      s.me = (pilot) => ({ ...me(pilot), clipInbox: crew });
+      const label = `stale rehearsal${crew ? ", crew" : ""}`;
+      const before = read(first.page.storage, "dailyAttempts");
+      const filed = JSON.stringify(s.filed);
+      s.calls = [];
+      const posted: any[] = [];
+      const p = await open(first.page.storage, NOON, { search: `?nativePlay=daily&nativeAuto=stick&goldPatrol=1&date=${DAY}`, native: (m) => posted.push(m) });
+      const states = new Set<string>([p.hook.state]);
+      for (let i = 0; i < 60; i++) {
+        await p.page.run(100);
+        states.add(p.hook.state);
+      }
+      check(`${label}: one leave, no result`, posted.filter((m) => m.type === "leave").length === 1 && !posted.some((m) => m.type === "gameOver"), posted.map((m) => m.type));
+      check(`${label}: no takeoff`, !states.has("launching") && !states.has("playing"), [...states]);
+      check(`${label}: no attempt spent`, p.day.used === 2 && read(p.page.storage, "dailyAttempts") === before, p.day);
+      check(`${label}: no run token`, p.flights === 0, p.flights);
+      check(`${label}: nothing filed`, !s.to(DAILY).length && !s.to("/api/scores").length && JSON.stringify(s.filed) === filed, s.calls.map((c) => c.path));
     }
   },
 
