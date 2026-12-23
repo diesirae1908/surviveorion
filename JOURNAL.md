@@ -19,8 +19,9 @@ Staging only, over 5b8fe67, on `fix/ios-sim-qa-dec23`. Five findings of Sam's iO
 **Tests.** `test:play-viewport` runs the real renderer with the very script `WebPlay.swift` sends: app launch, rotation both ways, website, unchanged field, sideways power list. `test:result-view` works out which rule wins for both buttons. `test:native-practice` pins the Swift wiring. Each fails on the old code. The app compiles for the iOS Simulator (Xcode 26.6, unsigned).
 
 **Limitations and follow-ups**
-- Not looked at in the Simulator yet: all five. The VoiceOver cause is the likely one, not proven.
-- The top bar was drawn off screen from the real Swift source on the Mac, at 320, 375, 393 and 402pt and the default text size. The old bar broke the words there and the new one does not. The larger text sizes cannot be drawn that way.
+- Checked by Sam in the iOS 26.5 Simulator at 35a3932 (staging-only build, iPhone SE, 17 and 17 Pro): the clock is clear of the Dynamic Island from launch and after turning both ways, FLY UNRANKED has two lines after a third ranked run, the top bar holds at the largest text size, and the whole PATROL COMPLETE card is in the accessibility tree with Home hidden behind it. The sideways power list is covered by the test only. No real iPhone and no real VoiceOver yet.
+- At the largest accessibility text size other big titles still break inside a word (STARFALL on Home, PATROL COMPLETE on the card). Not changed here.
+- The top bar was drawn off screen from the real Swift source on the Mac, at 320, 375, 393 and 402pt and the default text size. The old bar broke the words there and the new one does not. The larger text sizes cannot be drawn that way, so they were checked in the Simulator.
 - A 320pt wide phone (display zoom) with the crew record button still cuts SETTINGS short.
 - It reaches pilots with an app build only, except the result button, which the website gets too.
 
