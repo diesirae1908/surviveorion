@@ -251,6 +251,7 @@ function boot(over: Env = {}, v2 = false, gates = false): { env: Env; call: Call
     PREVIEW_ACTIVE: false, PREVIEW_REHEARSAL_DATE: null, PREVIEW_FLAGS: {},
     state: "gameover", gameOverUiShown: false, finishedRun: null, guestClaim: null, MIN_FILED_SECONDS: 3, latestDailyResult: null, lastRunShare: null,
     cachedCombinedDaily: null, boardReadSeq: 0, cachedBoardSeq: 0,
+    turnedBoardDue: null, networkBack: false, boardReadsOut: 0, // no lobby here turned at midnight (scripts/test-day-report-page.ts covers it)
     DAILY_HISTORY_MAX_SPAN_DAYS: 30, DAILY_EPOCH_DATE: "2026-08-01",
     calendarMonth: { year: 2026, month: 11 }, calendarFocusDate: null, calendarFetchToken: 0,
     calendarViewer: null, calendarServerCache: new Map(), calendarFetchedMonths: new Set(),
