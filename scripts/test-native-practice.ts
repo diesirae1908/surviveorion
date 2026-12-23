@@ -201,6 +201,26 @@ p = page({ NATIVE_ARCHIVE: true, NATIVE_PATROL_DATE: "2026-12-01", gold: true })
 open(p, `${PRACTICE}&date=2026-12-01`);
 check("practice never opens a past patrol", !p.env.launched && p.left() === 1);
 
+// --- a date named by the app: a past patrol or a crew rehearsal, never today's ranked patrol ---
+const gate = mainSrc.match(/^  if \(IS_NATIVE_PLAY\) \{\n    const training[\s\S]*?^  \}/m)?.[0];
+const archiveRule = mainSrc.match(/^const NATIVE_ARCHIVE = (.*);$/m)?.[1];
+if (!gate || !archiveRule) throw new Error("main.ts no longer has the native launch gate");
+/** `opened`: the patrol day when the page was read. `day`: when its start-up is over. */
+function dated(date: string | null, opened: string, day = opened, crew = false): string {
+  let did = "nothing";
+  new Function("NATIVE_PATROL_DATE", "opened", "day", "api", "postNativeLeave", "beginLaunch",
+    `const IS_NATIVE_PLAY = true, NATIVE_PLAY = "daily", location = { search: "" }, parseNativeUnranked = () => false;
+     let patrolDateStr = () => opened; const NATIVE_ARCHIVE = ${archiveRule}; patrolDateStr = () => day;
+     (() => { ${gate} })();`)(date, opened, day, { clipInbox: crew }, () => (did = "home"), () => (did = "launch"));
+  return did;
+}
+const NEXT = "2026-12-19";
+check("a rehearsal that became today before its page opened goes back to Home", dated(NEXT, NEXT, NEXT, true) === "home" && dated(NEXT, NEXT) === "home");
+check("a rehearsal, a past patrol and today's own launch still open",
+  dated(NEXT, TODAY, TODAY, true) === "launch" && dated(NEXT, TODAY, NEXT, true) === "launch" && dated("2026-12-01", TODAY) === "launch" &&
+  dated("2026-12-01", TODAY, NEXT) === "launch" && dated(null, TODAY) === "launch");
+check("a future patrol stays crew only", dated(NEXT, TODAY) === "home");
+
 // --- native result ---
 setup([row(1, "2026-12-01", true, ON)], 3);
 const share = { dayNumber: 1, score: 5000, time: 90, maxMultiplier: 2, rank: 1, attempt: 3 };
@@ -250,7 +270,7 @@ check("swift: the card counts again first, waits for the flight, and another ses
   /onChange\(of: model\.sessionEpoch\) \{ _, _ in patrolComplete = nil \}/.test(home));
 const calendar = read("ios/App/App/CalendarView.swift");
 check("swift: a calendar tile flies only the day and offer it was drawn with",
-  /guard day\.date == today, model\.dailyOffer == shown else \{[\s\S]{0,120}return\s*\}\s*switch shown \{/.test(calendar));
+  /guard day\.stands\(on: today\) else \{ return redraw\(\) \}[\s\S]*?guard model\.dailyOffer == shown else \{ return redraw\(\) \}\s*guard openTile == TodayTile\(date: day\.date, offer: shown\) else \{ return \}\s*switch shown \{/.test(calendar));
 check("swift: the board Home shows is today's or nothing", /var todaysBoard: DailyBoard\? \{ board\?\.date == PatrolDate\.dateString\(\) \? board : nil \}/.test(model));
 const sheet = read("ios/App/App/PatrolCompleteSheet.swift");
 check("swift: the card offers practice only while it is open", /if practiceOpen && !closed \{\s*Button\("Fly Unranked"/.test(sheet));

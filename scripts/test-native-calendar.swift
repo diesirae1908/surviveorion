@@ -114,6 +114,7 @@ enum AccountTier: String { case free, premium, admin }
     #endif
     let appVersion = "1.2"
     var isPremium = false
+    var dailyOffer = DailyOffer.ranked
     func syncAttempts() {}
     func refreshOverlayLabels() {}
     // LIFT session
@@ -281,10 +282,14 @@ protocol PlayWebControllerDelegate: AnyObject {}
 
 @MainActor struct CalendarView {
     let model: AppModel
-    let today = "2026-12-19"
+    @State var today = "2026-12-19"
+    @State var dismissals = 0
+    @State var flown: [PlayLaunch] = []
+    var onPlay: ((PlayLaunch) -> Void)? { { flown.append($0) } }
+    func dismiss() { dismissals += 1 }
     // LIFT calendar-state
-    @State var queuedAfterSheet: PlayLaunch?
     // LIFT calendar-request
+    // LIFT calendar-launch
     // LIFT calendar-month
     // LIFT calendar-load
 }
@@ -324,6 +329,29 @@ protocol PlayWebControllerDelegate: AnyObject {}
         await s.settle()
         return s
     }
+    /// Does what SwiftUI does for `.task(id: todayTile)` each time the screen is drawn.
+    private(set) var tile = Task<Void, Never> {}
+    private var tileShown: TodayTile?
+    func draw() {
+        guard view.todayTile != tileShown else { return }
+        tileShown = view.todayTile
+        tile.cancel()
+        tile = Task { await view.settleTile() }
+    }
+    func drawAndWait() async {
+        draw()
+        await tile.value
+    }
+    /// A tap on a day as it is on screen now.
+    func tap(_ date: String) { view.tap(day(date)!, shown: view.model.dailyOffer) }
+    /// The day sheet's launch button, then the end of its closing animation.
+    func launchFromSheet(_ day: CalendarDay, midnightDuringClose: Bool = false) {
+        view.pickFromSheet(day)
+        view.detail = nil
+        if midnightDuringClose { view.today = "2026-12-20" }
+        view.sheetClosed()
+    }
+
     var days: [CalendarDay] { view.weeks.flatMap(\.days) }
     var best: Int? { days.compactMap(\.score).first }
     func day(_ date: String) -> CalendarDay? { days.first { $0.date == date } }
@@ -339,6 +367,133 @@ protocol PlayWebControllerDelegate: AnyObject {}
 }
 
 @main struct Tests {
+    /// What a tap may launch, and what midnight Pacific does to it.
+    @MainActor static func launches(_ check: (String, Bool) -> Void) async {
+        let ranked = PlayLaunch(mode: .daily), practice = PlayLaunch(mode: .daily, unranked: true)
+
+        // The first tile is ready at once, and flies when the screen is gone
+        for (offer, flight) in [(DailyOffer.ranked, ranked), (.practice, practice)] {
+            let s = await Screen.open()
+            s.model.dailyOffer = offer
+            await s.drawAndWait()
+            s.tap("2026-12-19")
+            check("today's \(offer) tile waits for the screen to close", s.view.dismissals == 1 && s.view.flown.isEmpty)
+            s.view.screenClosed()
+            s.view.screenClosed()
+            check("today's \(offer) tile flies once, as it said", s.view.flown == [flight])
+        }
+
+        // Practice on screen past midnight, tapped again and again
+        var s = await Screen.open()
+        s.model.dailyOffer = .practice
+        await s.drawAndWait()
+        let closed = s.day("2026-12-19")!
+        s.view.today = "2026-12-20"
+        s.model.dailyOffer = .ranked
+        s.view.tap(closed, shown: .practice)
+        check("the first tap on a closed practice tile is refused and draws the new day", s.view.dismissals == 0 && s.view.drawnDay == "2026-12-20")
+        s.draw()
+        s.view.tap(closed, shown: .ranked)
+        await s.settle()
+        s.tap("2026-12-20")
+        check("a repeat tap before the new tile is drawn is refused", s.day("2026-12-20")?.kind == .today && s.view.dismissals == 0)
+        let start = Date()
+        s.draw()
+        await Task.yield()
+        s.tap("2026-12-20")
+        try? await Task.sleep(nanoseconds: 300_000_000)
+        s.tap("2026-12-20")
+        check("a repeat tap on the new ranked tile is refused", s.view.queued == nil && s.view.dismissals == 0 && Date().timeIntervalSince(start) < 0.95)
+        await s.tile.value
+        check("the new tile opens after a second", Date().timeIntervalSince(start) >= 0.95)
+        s.tap("2026-12-20")
+        s.view.screenClosed()
+        check("then it launches the new patrol", s.view.flown == [ranked])
+
+        // The offer changes under the finger, on the same day
+        s = await Screen.open()
+        s.model.dailyOffer = .practice
+        await s.drawAndWait()
+        s.model.dailyOffer = .ranked
+        s.tap("2026-12-19")
+        s.draw()
+        await Task.yield()
+        s.tap("2026-12-19")
+        s.model.dailyOffer = .practice
+        s.draw()
+        await Task.yield()
+        s.tap("2026-12-19")
+        check("a changed offer is closed at first, also when it changes back", s.view.dismissals == 0)
+        await s.tile.value
+        s.view.shift(-1)
+        await s.settle()
+        await s.drawAndWait()
+        s.view.shift(1)
+        await s.settle()
+        s.draw()
+        s.tap("2026-12-19")
+        s.view.screenClosed()
+        check("another month and back leaves today's tile open", s.view.flown == [practice])
+
+        // Midnight while the calendar closes
+        s = await Screen.open()
+        await s.drawAndWait()
+        s.tap("2026-12-19")
+        s.view.today = "2026-12-20"
+        s.view.screenClosed()
+        check("a tap for a patrol that closed on the way out launches nothing", s.view.dismissals == 1 && s.view.flown.isEmpty)
+
+        // Crew rehearsal of tomorrow
+        func crew() async -> Screen {
+            let s = await Screen.open()
+            s.model.serverTier = .admin
+            s.model.isPremium = true
+            await s.settle()
+            await s.drawAndWait()
+            return s
+        }
+        s = await crew()
+        s.tap("2026-12-20")
+        let rehearsal = s.view.detail
+        check("a rehearsal day opens its sheet", rehearsal?.date == "2026-12-20" && rehearsal?.kind == .future && s.view.dismissals == 0)
+        s.launchFromSheet(rehearsal!)
+        s.view.screenClosed()
+        check("a rehearsal flies its own date", s.view.flown == [PlayLaunch(mode: .daily, date: "2026-12-20")])
+
+        s = await crew()
+        s.view.today = "2026-12-20"
+        s.launchFromSheet(rehearsal!)
+        s.view.screenClosed()
+        check("a rehearsal sheet left open until its day launches nothing", s.view.dismissals == 0 && s.view.flown.isEmpty && s.view.drawnDay == "2026-12-20")
+        s = await crew()
+        s.launchFromSheet(rehearsal!, midnightDuringClose: true)
+        s.view.screenClosed()
+        check("nor does one whose day starts while the sheet closes", s.view.dismissals == 0 && s.view.flown.isEmpty)
+        s = await crew()
+        s.launchFromSheet(rehearsal!)
+        s.view.today = "2026-12-20"
+        s.view.screenClosed()
+        check("nor while the calendar closes", s.view.dismissals == 1 && s.view.flown.isEmpty)
+        s = await crew()
+        s.view.today = "2026-12-20"
+        s.tap("2026-12-20")
+        check("a rehearsal tile whose day has come opens no sheet", s.view.detail == nil && s.view.drawnDay == "2026-12-20")
+
+        // Past patrols: as before, also over midnight
+        s = await crew()
+        for date in ["2026-12-01", "2026-12-10"] {
+            s.tap(date)
+            let day = s.view.detail!
+            s.launchFromSheet(day, midnightDuringClose: true)
+            s.view.screenClosed()
+            check("a \(day.kind) patrol still flies as an archive over midnight", s.view.flown.last == PlayLaunch(mode: .daily, date: date))
+            s.view.today = "2026-12-19"
+        }
+        s = await Screen.open()
+        s.tap("2026-12-10")
+        check("a free pilot still gets the Gold sheet for a past patrol", s.view.premium == .calendar && s.view.detail == nil)
+    }
+
     @MainActor static func main() async {
         let api = APIClient.shared
         var failures = 0
@@ -469,6 +624,8 @@ protocol PlayWebControllerDelegate: AnyObject {}
         await until("the new profile") { s.model.joinedAt != nil }
         await s.settle()
         check("the join date belongs to the new pilot", before == .missed && s.day("2026-12-05")?.kind == .untracked && s.day("2026-12-11")?.kind == .missed)
+
+        await launches(check)
 
         // QA deep link to a day
         s = await Screen.open()

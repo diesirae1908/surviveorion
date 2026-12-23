@@ -4,6 +4,27 @@ Newest first. Every substantive change gets a dated entry here (what changed,
 why, commit hash, follow-ups), committed together with the work. See
 `AGENTS.md` -> "Recording your work".
 
+## 2026-12-23 PT | iPhone calendar: a repeated tap or an old rehearsal never becomes a ranked launch
+
+Staging only, over 128924c, built as a patch for Sam to apply and commit. Two findings of the independent review of the entry below. No switch, score, account, server, endpoint or billing change. Commit: the one that carries this entry.
+
+**Why**
+- The first tap on a practice tile left open past midnight was refused, but the calendar then drew the new day in the same place, and a second tap launched a ranked flight.
+- A crew rehearsal sheet left open until its own day launched today's ranked patrol. The same could happen if midnight passed while the sheet or the calendar was closing.
+
+**What changed**
+- `CalendarView.swift`, today's tile: when its day or offer changes, the new tile opens one second after it is drawn, like Home's launch button. The first tile of the screen opens at once. It is also a new button, so a finger already down launches nothing.
+- `CalendarView.swift`, every launch: the picked day is checked at the tap, when the sheet has closed and when the calendar has closed. A rehearsal must still be in the future, a past patrol in the past, today's tile today. Otherwise nothing launches. The day sheet always sends its date.
+- `src/main.ts`, the app's play page only: a page opened with a date that is now today's goes back to Home. The app names a date only for a past patrol or a rehearsal, so this closes the last moment, while the page loads.
+- Past patrols fly as before, also over midnight. A rehearsal already in the air stays a rehearsal.
+
+**Tests.** `test:native-calendar` now runs the real tap, settle and closing code in Swift, and pins its SwiftUI wiring. `test:native-practice` runs the page's own date gate. Each new guard was taken out in turn, and the checks failed each time.
+
+**Limitations and follow-ups**
+- No Xcode here: no app build, simulator or iPhone. The app was type checked against the Mac Catalyst SDK without `SceneDelegate.swift`. Try it on a phone across midnight, or with the clock moved.
+- The tile looks the same during its closed second. A tap then does nothing.
+- The date gate reaches pilots with an app build only, like the rest of the bundle.
+
 ## 2026-12-23 PT | The turned lobby never shows the closed day's board, and gets its own once the network is back
 
 Built as a patch over 0ef0935, per Sam's brief (review of the entry below). `src/main.ts` only. No switch, score, sim, data, server or native change. Commit: the one that carries this entry.

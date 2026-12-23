@@ -1,5 +1,6 @@
 /**
  * The iPhone patrol calendar: only the newest request fills it, and a session change clears it.
+ * Today's tile launches only what it says, a second after it changed, and a crew rehearsal never becomes today's ranked patrol.
  * An expired session signs out the calendar and the web shell, once and only when confirmed.
  * When iOS ends the shell's page, the new page keeps its newer state and hears what it missed.
  *
@@ -37,6 +38,13 @@ function lift(src: string, start: string, end: string): string {
 // --- wiring that needs the iOS SDK to run ---
 check("the calendar load belongs to its request", calendar.includes(".task(id: request) { await loadMonth() }"));
 check("nothing else starts a calendar load", calendar.split("loadMonth()").length === 3);
+check("today's tile settles whenever its day or offer changes", calendar.includes(".task(id: todayTile) { await settleTile() }"));
+check("the tile is a new button per day and offer", calendar.includes('.id(day.kind == .today ? "\\(day.date)-\\(shown.rawValue)" : day.date)'));
+check("a tile is tapped with the offer it was drawn with", /let shown = model\.dailyOffer\s*return Button \{\s*tap\(day, shown: shown\)/.test(calendar));
+check("the day sheet launches through the checks on its way out",
+  /\.sheet\(item: \$detail, onDismiss: \{ sheetClosed\(\) \}\)/.test(calendar) && calendar.includes("if launch { pickFromSheet(day) }"));
+check("only the closed screen starts a flight, after a last check",
+  calendar.includes(".onDisappear { screenClosed() }") && calendar.split("onPlay?(").length === 2 && calendar.split("queued = pick").length === 2);
 check("views hear about a session change", model.includes("@Published private(set) var sessionEpoch = 0"));
 check("the calendar never reads the token", !calendar.includes("KeychainStore"));
 check("the shell hears about an expired session", root.includes(".onReceive(model.sessionExpired) { channel.expireSession($0) }"));
@@ -61,11 +69,12 @@ if (spawnSync("swiftc", ["--version"]).status !== 0) {
 } else {
   const parts: Record<string, string> = {
     api: ["enum APIError:", "struct UserInfo:"].map((s, i) => lift(read(app("APIClient")), s, i ? "actor APIClient {" : "struct UserInfo:")).join(""),
-    launch: lift(model, "struct PlayLaunch:", "@MainActor") + lift(model, "enum PlayMode:", "\n}\n") + "\n}",
+    launch: lift(model, "enum PremiumContext:", "@MainActor") + lift(model, "enum PlayMode:", "\n}\n") + "\n}",
     "calendar-models": lift(calendar, "enum CalendarDayKind", "/// Weekly list of past patrols"),
-    "calendar-state": lift(calendar, "@State private var year", "@State private var premium"),
+    "calendar-state": lift(calendar, "@State private var year", "var onPlay:"),
     "calendar-request": lift(calendar, "private var request:", "var body: some View"),
-    "calendar-month": lift(calendar, "private func shift(", "private func tap("),
+    "calendar-launch": lift(calendar, "/// Pop this screen", "private var monthNav"),
+    "calendar-month": lift(calendar, "private func shift(", "private func loadMonth()"),
     "calendar-load": lift(calendar, "private func loadMonth()", "\n}\n\nstruct DayDetailSheet"),
     bridge: lift(web, "func pushTier(", "private func requestLandscape()"),
     "controller-options": lift(web, "static let shellProtocol", "private var webView:"),

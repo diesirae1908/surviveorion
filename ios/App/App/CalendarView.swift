@@ -8,7 +8,7 @@ enum CalendarDayKind {
     case future
 }
 
-struct CalendarDay: Identifiable {
+struct CalendarDay: Identifiable, Equatable {
     var date: String
     var day: Int
     var kind: CalendarDayKind
@@ -21,6 +21,29 @@ struct CalendarDay: Identifiable {
     var medal: String?
 
     var id: String { date }
+
+    /// False once midnight Pacific made this day something else than what was drawn: today's tile
+    /// of a closed patrol, or a crew rehearsal that is now the live patrol.
+    func stands(on today: String) -> Bool {
+        switch kind {
+        case .today: return date == today
+        case .future: return date > today
+        case .played, .missed, .untracked: return date < today
+        }
+    }
+}
+
+/// A launch on its way out of the calendar, with the day it was picked from. Checked again after
+/// each closing animation: midnight Pacific can pass during any of them.
+struct CalendarPick: Equatable {
+    var day: CalendarDay
+    var launch: PlayLaunch
+}
+
+/// What today's tile says. A new value is a new launch, even in the same place on screen.
+struct TodayTile: Equatable {
+    var date: String
+    var offer: DailyOffer
 }
 
 /// One Sunday-to-Saturday strip of the month, newest day first.
@@ -62,13 +85,19 @@ struct CalendarView: View {
     /// Play request parked until this screen has fully left the stack. Presenting the
     /// play cover while the pop (and the day sheet) were still animating left the WebView
     /// sized to a fraction of the screen on device (TestFlight 9 "rehearsal" report).
-    @State private var queued: PlayLaunch?
-    @State private var queuedAfterSheet: PlayLaunch?
+    @State private var queued: CalendarPick?
+    @State private var queuedAfterSheet: CalendarPick?
+    /// The today tile a tap may launch (`settleTile`).
+    @State private var openTile: TodayTile?
+    @State private var tileSeen = false
     var onPlay: ((PlayLaunch) -> Void)?
 
     private var today: String { PatrolDate.dateString() }
     private var request: CalendarRequest {
         CalendarRequest(year: year, month: month, day: drawnDay, session: model.sessionEpoch, joinedAt: model.joinedAt, crew: model.isAdmin)
+    }
+    private var todayTile: TodayTile? {
+        weeks.flatMap(\.days).first { $0.kind == .today }.map { TodayTile(date: $0.date, offer: model.dailyOffer) }
     }
 
     var body: some View {
@@ -108,25 +137,14 @@ struct CalendarView: View {
         .navigationBarBackButtonHidden(true)
         .toolbar(.hidden, for: .navigationBar)
         .task(id: request) { await loadMonth() }
+        .task(id: todayTile) { await settleTile() }
         .onReceive(NotificationCenter.default.publisher(for: UIApplication.willEnterForegroundNotification)) { _ in
             drawnDay = today
         }
-        .onDisappear {
-            if let q = queued {
-                queued = nil
-                onPlay?(q)
-            }
-        }
-        .sheet(item: $detail, onDismiss: {
-            if let q = queuedAfterSheet {
-                queuedAfterSheet = nil
-                launch(q)
-            }
-        }) { day in
+        .onDisappear { screenClosed() }
+        .sheet(item: $detail, onDismiss: { sheetClosed() }) { day in
             DayDetailSheet(day: day, isAdmin: model.isAdmin) { launch in
-                if launch {
-                    queuedAfterSheet = PlayLaunch(mode: .daily, date: day.date == today ? nil : day.date)
-                }
+                if launch { pickFromSheet(day) }
                 detail = nil
             }
         }
@@ -137,9 +155,47 @@ struct CalendarView: View {
     }
 
     /// Pop this screen; `onDisappear` fires the play request once the stack is idle.
-    private func launch(_ l: PlayLaunch) {
-        queued = l
+    private func launch(_ pick: CalendarPick) {
+        guard pick.day.stands(on: today) else { return redraw() }
+        queued = pick
         dismiss()
+    }
+
+    /// The sheet always launches its own date. Without one, the game page flies today's ranked patrol.
+    private func pickFromSheet(_ day: CalendarDay) {
+        queuedAfterSheet = CalendarPick(day: day, launch: PlayLaunch(mode: .daily, date: day.date))
+    }
+
+    private func sheetClosed() {
+        guard let pick = queuedAfterSheet else { return }
+        queuedAfterSheet = nil
+        launch(pick)
+    }
+
+    private func screenClosed() {
+        guard let pick = queued else { return }
+        queued = nil
+        if pick.day.stands(on: today) { onPlay?(pick.launch) }
+    }
+
+    /// What was tapped is over: nothing launches, and the rows and the count are read again.
+    private func redraw() {
+        drawnDay = today
+        model.syncAttempts()
+        Task { await model.refresh() }
+    }
+
+    /// Like Home's launch button: when the day or the offer changes, the new tile opens a second
+    /// after it is drawn, so a repeated tap meant for the old one never lands on a ranked launch.
+    /// The first tile of the screen replaces nothing and opens at once.
+    private func settleTile() async {
+        guard let tile = todayTile, tile != openTile else { return }
+        openTile = nil
+        if tileSeen {
+            do { try await Task.sleep(nanoseconds: 1_000_000_000) } catch { return }
+        }
+        tileSeen = true
+        openTile = tile
     }
 
     private var monthNav: some View {
@@ -266,6 +322,8 @@ struct CalendarView: View {
             .opacity(day.kind == .missed || day.kind == .untracked ? 0.92 : 1)
         }
         .buttonStyle(.plain)
+        // a new button per offer: a finger already down on the old one launches nothing
+        .id(day.kind == .today ? "\(day.date)-\(shown.rawValue)" : day.date)
         .accessibilityLabel(accessibility(day))
     }
 
@@ -388,19 +446,18 @@ struct CalendarView: View {
         month == 12 ? (year + 1, 1) : (year, month + 1)
     }
 
-    /// Today's tile flies exactly what it said (`shown`). Drawn before midnight Pacific or before the
-    /// count moved, it launches nothing: a practice tap never spends an attempt of the new patrol.
+    /// Today's tile flies exactly what it said (`shown`), and only once it is open (`settleTile`).
+    /// Drawn before midnight Pacific or before the count moved, it launches nothing: a practice tap
+    /// never spends an attempt of the new patrol.
     private func tap(_ day: CalendarDay, shown: DailyOffer) {
+        guard day.stands(on: today) else { return redraw() }
         if day.kind == .today {
             model.syncAttempts()
-            guard day.date == today, model.dailyOffer == shown else {
-                drawnDay = today
-                Task { await model.refresh() }
-                return
-            }
+            guard model.dailyOffer == shown else { return redraw() }
+            guard openTile == TodayTile(date: day.date, offer: shown) else { return }
             switch shown {
-            case .ranked: launch(PlayLaunch(mode: .daily))
-            case .practice: launch(PlayLaunch(mode: .daily, unranked: true))
+            case .ranked: launch(CalendarPick(day: day, launch: PlayLaunch(mode: .daily)))
+            case .practice: launch(CalendarPick(day: day, launch: PlayLaunch(mode: .daily, unranked: true)))
             case .locked: if !model.isPremium { premium = .calendar }
             }
             return
@@ -515,7 +572,7 @@ struct CalendarView: View {
                 if model.pendingQaDayLaunch {
                     model.pendingQaDayLaunch = false
                     DispatchQueue.main.asyncAfter(deadline: .now() + 1.2) {
-                        queuedAfterSheet = PlayLaunch(mode: .daily, date: first.date)
+                        pickFromSheet(first)
                         detail = nil
                     }
                 }

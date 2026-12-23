@@ -5830,7 +5830,9 @@ void apiInit.then(async () => {
   }
   if (IS_NATIVE_PLAY) {
     const training = NATIVE_PLAY === "training";
-    if (NATIVE_PATROL_DATE && NATIVE_PATROL_DATE > patrolDateStr() && !api.clipInbox) {
+    // The app names a date only for a past patrol or a crew rehearsal. One that is today's was a
+    // rehearsal when it was tapped, and midnight passed as this page opened: never a ranked launch.
+    if (NATIVE_PATROL_DATE && (!NATIVE_ARCHIVE || (NATIVE_PATROL_DATE > patrolDateStr() && !api.clipInbox))) {
       postNativeLeave();
       return;
     }
