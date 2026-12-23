@@ -73,6 +73,8 @@ interface Setup {
   meDown?: boolean;
   /** Yesterday's row in the account's history. */
   yesterday?: object;
+  /** The day's board, best first (empty when not set). */
+  board?: (day: string) => Array<[callsign: string, best: number]>;
   /** A save or profile read waits here before its answer. */
   wait?: (call: Call) => Promise<unknown> | undefined;
 }
@@ -149,7 +151,13 @@ class Server {
         if (!call.pilot) return { status: 401, body: { error: "not signed in" } };
         return { body: { entries: [{ date: YESTERDAY, best: 9_703, bestTime: 120, runs: 3, rank: 20, ...s.yesterday }] } };
       case "/api/leaderboard/daily":
-        return { body: { date: this.today, entries: [], me: null } };
+        return {
+          body: {
+            date: this.today,
+            entries: (s.board?.(this.today) ?? []).map(([callsign, best]) => ({ userId: callsign.length, callsign, country: "", best, runs: 1, bestTime: 60, mode: "desktop" })),
+            me: null,
+          },
+        };
       case "/api/run-token":
         return { body: { token: `run-${this.to("/api/run-token").length}` } };
       case "/api/feedback":
@@ -514,6 +522,181 @@ await test("the same day, or another pilot after midnight: the way out repaints 
     p.page.tap(/^See You Tomorrow$/, CARD);
     check(`${other ? "another pilot" : "same day"}: card gone, same lobby`, !p.card && !!under && p.page.$(".daily-lobby") === under, p.text());
   }
+});
+
+// ---------------------------------------------------------------- the lobby itself, left open over midnight
+
+const BOARD = "/api/leaderboard/daily";
+const WEEK = "/api/me/daily-history";
+const MIDNIGHT = Date.parse(`${NEXT}T08:00:00Z`);
+/** Another pilot leads each day, so the rows say whose day they are. */
+const boardOf = (day: string): Array<[string, number]> => (day === DAY ? [["Oldlead", 50_000]] : [["Newlead", 1_200]]);
+
+/** The day flown, its card dismissed, one practice flight, back in the lobby at two minutes to midnight. */
+async function lateLobby(over: Partial<Setup> = {}): Promise<Pilot> {
+  const p = await Pilot.open({ ui: true, v2: true, board: boardOf, ...over });
+  await flyDay(p, false);
+  await p.base();
+  p.page.tap(/^See You Tomorrow$/, CARD);
+  p.page.now = LATE - 60_000;
+  await p.launch();
+  await p.crash(20_000, 180);
+  await p.base();
+  await p.page.run(LATE - p.page.now);
+  const lobby = p.text(".daily-lobby");
+  if (p.card || !/TUE DEC 22/i.test(lobby) || !/FLY UNRANKED/.test(lobby) || !lobby.includes("Oldlead")) throw new Error(`not the closed day's lobby: ${p.text()}`);
+  return p;
+}
+/** The new patrol, its three attempts and its own board, with nothing of the old day. */
+function turned(p: Pilot, label: string): void {
+  const t = p.text(".daily-lobby");
+  check(`${label}: the new patrol`, /WED DEC 23/i.test(t) && !/DEC 22/i.test(t) && !p.page.$(".lobby-result"), t);
+  check(`${label}: ranked, three attempts`, /LAUNCH PATROL/.test(p.text(".launch")) && /3 attempts left/.test(p.text(".launch")) && !/FLY UNRANKED/.test(t), t);
+  check(`${label}: its own board`, t.includes("Newlead") && !t.includes("Oldlead"), t);
+}
+/** The tab goes away (no frames there) or comes back. */
+function hide(p: Pilot, frames: any[] | null): any[] {
+  const page = p.page as any;
+  const doc = page.document;
+  doc.hidden = frames === null;
+  doc.visibilityState = doc.hidden ? "hidden" : "visible";
+  doc.dispatchEvent(new p.page.window.Event("visibilitychange"));
+  if (frames === null) return page.frames.splice(0);
+  page.frames.push(...frames);
+  return [];
+}
+
+for (const gold of [false, true]) {
+  await test(`the lobby left open after practice turns at midnight, ${gold ? "Gold" : "Free"}`, async () => {
+    const p = await lateLobby(gold ? { me: { tier: "premium", premiumActive: true } } : {});
+    const old = p.page.$(".daily-lobby");
+    const flights = p.flights;
+    const day = p.page.storage.getItem(DAY_KEY);
+    await p.page.run(MIDNIGHT - 1_000 - p.page.now);
+    check("a second before: untouched", p.page.$(".daily-lobby") === old && /FLY UNRANKED/.test(p.text(".daily-lobby")));
+    const calls = p.server.calls.length;
+    await p.page.run(4_000);
+    turned(p, "seconds after midnight, no press");
+    const lobby = p.page.$(".daily-lobby");
+    const sent = p.server.calls.slice(calls).map((c) => c.path);
+    check("one read of the board and one of the week", sent.filter((s) => s === BOARD).length === 1 && sent.filter((s) => s === WEEK).length === 1 && !sent.includes("/api/me") && !sent.includes("/api/config"), sent);
+    const after = p.server.calls.length;
+    await p.page.run(10 * 60_000);
+    check("then nothing more: same lobby, no request", p.page.$(".daily-lobby") === lobby && p.server.calls.length === after, p.server.calls.slice(after).map((c) => c.path));
+    check("no flight, no card, no marker, the record as it was", p.flights === flights && p.hook.state === "menu" && !p.card && p.page.storage.getItem(DAY_KEY) === day && p.page.storage.getItem(`patrolCompleteShown:${NEXT}`) === null);
+    check("focus that was nowhere stays nowhere", p.focused === p.page.document.body || !p.focused.isConnected, p.at);
+    await p.launch();
+    await p.crash(3_200, 91);
+    check("the next flight is the new patrol's first", p.server.scores("Ace", NEXT).join() === "3200" && p.server.scores("Ace", DAY).length === 3 && p.server.to(DAILY).at(-1)!.body.filedBefore === 0, p.server.filed);
+  });
+}
+
+await test("a press or a held key meant for Fly unranked launches nothing as the lobby turns", async () => {
+  const p = await lateLobby();
+  const flights = p.flights;
+  p.page.button(/^FLY UNRANKED$/, ".daily-lobby")!.focus();
+  const old = p.page.$(".daily-lobby");
+  while (p.page.$(".daily-lobby") === old && p.page.now < MIDNIGHT + 10_000) await p.page.run(50);
+  const lobby = p.page.$(".daily-lobby");
+  check("focus parked on the new lobby, on no button", lobby !== old && p.focused === lobby, p.at);
+  for (let i = 0; i < 5; i++) p.page.keydown("Enter", true);
+  p.page.$(".launch")!.click();
+  await p.page.run(300);
+  p.page.$(".launch")!.click();
+  await p.page.run(1_000);
+  check("nothing launched", p.hook.state === "menu" && p.flights === flights && p.page.$(".daily-lobby") === lobby, p.hook.state);
+  await p.launch();
+  check("a press after that launches", p.hook.state === "playing");
+});
+
+await test("a tab asleep over midnight turns when it is looked at again", async () => {
+  const p = await lateLobby();
+  const frames = hide(p, null);
+  const calls = p.server.calls.length;
+  await p.page.run(MIDNIGHT + 60_000 - p.page.now);
+  check("hidden: nothing asked for", p.server.calls.length === calls, p.server.calls.slice(calls).map((c) => c.path));
+  p.page.now = MIDNIGHT + 9 * 3600_000;
+  hide(p, frames);
+  check("turned at once, before a frame runs", /WED DEC 23/i.test(p.text(".daily-lobby")), p.text(".daily-lobby"));
+  await p.page.run(1_000);
+  turned(p, "back on the tab");
+  check("the board read once", p.server.calls.slice(calls).filter((c) => c.path === BOARD).length === 1);
+  check("nothing launched", p.hook.state === "menu" && !p.card);
+});
+
+await test("a device that wakes without its network: still the new patrol, and not offline", async () => {
+  let down = false;
+  const p = await lateLobby({ wait: () => (down ? Promise.reject(new Error("no network")) : undefined) });
+  const frames = hide(p, null);
+  p.page.now = MIDNIGHT + 9 * 3600_000;
+  down = true;
+  hide(p, frames);
+  await p.page.run(1_000);
+  const t = p.text(".daily-lobby");
+  check("three attempts, none of the old rows", /WED DEC 23/i.test(t) && /3 attempts left/.test(t) && !t.includes("Oldlead") && !/patrol command/.test(t), t);
+  down = false;
+  await p.launch();
+  check("and it launches once the network is back", p.hook.state === "playing");
+});
+
+await test("a card over the lobby at midnight stays as it is; the lobby turns once it is closed", async () => {
+  const p = await lateLobby();
+  p.page.tap(/^What's new/, ".lobby-talk-row");
+  await settle();
+  const card = p.page.$(NEWS);
+  const focused = p.focused;
+  const calls = p.server.calls.length;
+  await p.page.run(MIDNIGHT + 30_000 - p.page.now);
+  check("same card, same focus, nothing asked for", !!card && p.page.$(NEWS) === card && p.focused === focused && p.server.calls.length === calls, p.at);
+  p.escape();
+  await p.page.run(1_000);
+  check("card gone", !p.page.$(NEWS) && p.inert === 0);
+  turned(p, "after the card");
+});
+
+await test("a page opened from the lobby before midnight goes back to the new patrol", async () => {
+  const p = await lateLobby();
+  p.page.tap(/^FULL BOARD/, ".daily-lobby");
+  const page = p.page.$(".full-board");
+  await p.page.run(MIDNIGHT + 30_000 - p.page.now);
+  check("the page stays", !!page && p.page.$(".full-board") === page);
+  p.escape();
+  await p.page.run(1_000);
+  turned(p, "back from the board");
+});
+
+await test("the old day's board, answered after the lobby turned, is dropped", async () => {
+  const late = gate();
+  let hold = false;
+  let answering = false;
+  const p = await lateLobby({ board: (day) => boardOf(answering ? DAY : day), wait: (c) => (hold && c.path === BOARD ? late.held : undefined) });
+  p.page.now = MIDNIGHT - 5_000;
+  hold = true;
+  const reads = p.server.to(BOARD).length;
+  p.page.tap(/^CALENDAR/, ".daily-lobby");
+  p.escape();
+  await p.page.run(100);
+  hold = false;
+  check("a read is out", p.server.to(BOARD).length === reads + 1 && !!p.page.$(".daily-lobby"), p.text());
+  await p.page.run(10_000);
+  turned(p, "before the late answer");
+  answering = true;
+  late.release();
+  await settle();
+  await p.page.run(200);
+  turned(p, "after the late answer");
+});
+
+await test("a result left after midnight paints the new lobby once", async () => {
+  const p = await Pilot.open({ ui: true, v2: true, board: boardOf }, new FakeStorage(), LATE);
+  await p.launch();
+  await p.crash(4_000, 60);
+  p.page.now = MIDNIGHT + 30_000;
+  const calls = p.server.calls.length;
+  await p.base();
+  await p.page.run(5_000);
+  turned(p, "from the result");
+  check("one read of the board", p.server.calls.slice(calls).filter((c) => c.path === BOARD).length === 1);
 });
 
 for (const press of [true, false]) {

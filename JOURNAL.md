@@ -4,6 +4,28 @@ Newest first. Every substantive change gets a dated entry here (what changed,
 why, commit hash, follow-ups), committed together with the work. See
 `AGENTS.md` -> "Recording your work".
 
+## 2026-12-23 PT | A lobby left open turns to the new patrol at midnight Pacific
+
+Built as a patch over 1946835, per Sam's brief from `reports/orion-daily-2026-12-22/dec23-checkpoint.md` (Lucas: the open lobby still offered Fly unranked after midnight). No switch, score, sim, data, server or native change. Commit: the one that carries this entry.
+
+**Why.** The lobby's countdown only repainted its own clock. After the day report was dismissed, nothing looked at the date again until a press.
+
+**What changed**
+- `syncLobbyDay` in `src/main.ts`. Each frame makes one number comparison. Two seconds after midnight Pacific, a lobby in front that was painted for an earlier patrol is painted again through the usual menu path: new date, mutator, attempts and board. The two seconds are for a device clock a little ahead of the server's, which would be answered with the closed day's board.
+- It also runs when a tab is looked at again. A hidden tab asks for nothing.
+- Under a card, or behind a page opened from the lobby, it waits for the way back. The open day report keeps its own closed state and its own way out.
+- Focus held on a button that is gone is parked on the lobby, never on Launch Patrol. For half a second the new lobby drops presses, because Launch Patrol stands where Fly unranked was.
+- The reads (one board, one week) are background ones, so a device that wakes without its network is not marked offline.
+- `src/ui.ts`: a lobby remembers which patrol it was read for (`patrolDate`). The old day's rows never show under the new date, and a board answer asked for before midnight is dropped after it.
+
+**Tests.** Nine new cases in `test:day-report-page`: Free and Gold after practice, focus and presses, sleeping tab, wake without network, card over the lobby, page opened before midnight, late board answer, result left after midnight. They fail on the old code, except the last, which guards against a double read.
+
+**Limitations and follow-ups**
+- Not looked at in a browser. The page tests have no layout.
+- The lobby goes back to its top when it turns, as with any repaint.
+- Attempts used on another device since midnight are not known until the page is loaded again, as before. The server still decides.
+- If the board cannot be read as a device wakes, the board card stays hidden until the next lobby paint.
+
 ## 2026-12-22 PT | First Flight says TUTORIAL; the result loses its flight drawing
 
 Local only, on `sam/orion-flight-lab-dec21` over fdfe265, per Sam's brief `reports/orion-daily-2026-12-22/first-ui-release.md` (Lucas: "we dont know we start a tutorial here", and the gold line on the result is a scribble). Commit 6f1bf9d. No switch, score, sim, control, data, server or native change.

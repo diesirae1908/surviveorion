@@ -75,7 +75,7 @@ import * as pace from "./pace";
 import * as briefing from "./lobby/briefing";
 import { Input, isTypingTarget } from "./input";
 import { sanitizeCallsignForDisplay, sanitizePinnedRow } from "./nickname";
-import { patrolDateStr } from "./patrolDate";
+import { nextPatrolMidnight, patrolDateStr } from "./patrolDate";
 import { clamp01, hashString, setRunSeed } from "./math";
 import { medalForScore, medalThresholdsFor, nextMedalHint } from "./medals";
 import { BOARD_MAX_ROWS, goalLine, goalRivals, goalUsesBoard, guestRankLine, type DatedGoalBoard, type GoalBoardEntry } from "./gameOverGoal";
@@ -1926,6 +1926,7 @@ function dailyLobbyInfo(): DailyLobbyInfo {
   const gold = isGoldPatrol();
   return {
     dayNumber: dailyNumber(PREVIEW_REHEARSAL_DATE ? previewDailyDate() : undefined),
+    patrolDate: patrolDateStr(),
     attemptsLeft: rankedAttemptsLeft(),
     maxAttempts: cap,
     best: pilotDay()?.best ?? null,
@@ -1971,6 +1972,27 @@ function syncLobbyPilot(paint = menuFront && !briefingOpen && state === "menu"):
   lobbyPilot = api.signIn;
   if (DAILY_ONLY) ui.refreshLobbyPilot(dailyLobbyInfo(), switched, paint);
   else ui.refreshMenu(menuCommunity(), paint);
+}
+
+/** A device clock a little ahead of the server's would be answered with the closed day's board. */
+const LOBBY_TURN_GRACE_MS = 2000;
+/** When the lobby in front is next held against the patrol date. */
+let lobbyDayCheck = 0;
+
+/**
+ * Every frame, and one comparison until the Pacific day turns: a lobby left open is then painted again for the
+ * new patrol, with its board and attempts. Only while it is in front. Under a card, or behind a screen opened
+ * from it, it waits for the way back. Nothing is launched, and a hidden tab turns once it is looked at again.
+ */
+function syncLobbyDay(): void {
+  const now = Date.now();
+  if (now < lobbyDayCheck || state !== "menu" || briefingOpen) return;
+  const painted = ui.lobbyPatrolDate();
+  if (painted === null) return;
+  lobbyDayCheck = nextPatrolMidnight(new Date(now)).getTime() + LOBBY_TURN_GRACE_MS;
+  if (painted === patrolDateStr(new Date(now))) return;
+  syncLobbyFlags(); // rows that start with this patrol
+  ui.turnLobbyDay(() => openMenu(true)); // in the background: a read lost as a device wakes is not "offline"
 }
 
 /** The lobby's own reads. `extra`: in the background, for a sign-in no menu was painted for or a tab. */
@@ -2123,9 +2145,10 @@ function fillDailyHint(): void {
 function fillDailyBoard(extra = false): void {
   if (!api.online) return;
   const viewer = api.signIn;
+  const date = patrolDateStr();
   void readCombinedDaily(extra)
     .then((d) => {
-      if (viewer !== api.signIn) return;
+      if (viewer !== api.signIn || date !== patrolDateStr()) return; // the new day's lobby asks for its own
       const myCallsign = api.user?.callsign;
       const entries = d.entries.map((e, i) => ({
         rank: i + 1,
@@ -2153,7 +2176,7 @@ function fillDailyBoard(extra = false): void {
       ui.setDailyBoard({ entries, pinned });
     })
     .catch(() => {
-      if (viewer === api.signIn) ui.setDailyBoard(null, extra);
+      if (viewer === api.signIn && date === patrolDateStr()) ui.setDailyBoard(null, extra);
     });
 }
 
@@ -5069,6 +5092,7 @@ document.addEventListener("visibilitychange", () => {
   } else {
     audio.resume();
     ui.syncPatrolReport(); // the day, or the sign-in in another tab, may have changed while this one was away
+    syncLobbyDay();
     if (state === "menu" || state === "gameover" || state === "paused" || briefingOpen) {
       if (!IS_NATIVE_PLAY) audio.resumeMusic();
     }
@@ -5330,6 +5354,7 @@ function frame(now: number): void {
   uiTime += dt;
   syncPatrolCalendar();
   syncReportPilot();
+  syncLobbyDay();
 
   // cinematic transition timeline
   if (state === "intro" && fx?.kind === "intro") {

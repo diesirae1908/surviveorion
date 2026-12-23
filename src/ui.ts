@@ -451,9 +451,14 @@ export interface GuestSaveForm {
   setProvisional(text: string): void;
 }
 
+/** How long a lobby that turned to a new patrol by itself drops presses meant for the old one. */
+const LOBBY_TURN_HOLD_MS = 500;
+
 /** Everything the daily-only lobby needs to paint itself. */
 export interface DailyLobbyInfo {
   dayNumber: number;
+  /** The live patrol date this was read on: a lobby painted from it is that day's, even if it is painted later. */
+  patrolDate?: string;
   /** Null when this pilot's count is unknown (another pilot signed in on another tab). */
   attemptsLeft: number | null;
   maxAttempts: number;
@@ -976,6 +981,11 @@ export class Ui {
   /** The daily lobby is in front, with no menu, popup or other screen over it. */
   lobbyInFront(): boolean {
     return this.frontScreen()?.classList.contains("daily-lobby") === true;
+  }
+
+  /** The patrol date of the lobby in front, null while anything else is in front. */
+  lobbyPatrolDate(): string | null {
+    return this.lobbyInFront() ? (this.lobbyInfo?.patrolDate ?? null) : null;
   }
 
   /** Fade out whatever screen is showing (used by the launch transition). */
@@ -2174,6 +2184,11 @@ export class Ui {
       this.dailyBoardPinned = null;
       this.dailyBoardSearchQuery = "";
     }
+    // nor does a new patrol start with the rows of the one before
+    if (info.patrolDate !== this.lobbyInfo?.patrolDate) {
+      this.dailyBoardFull = null;
+      this.dailyBoardPinned = null;
+    }
     if (this.lobbyParams && this.lobbyAllowed()) return this.showDailyLobbyV3(info);
     this.showDailyLobbyCurrent(info);
   }
@@ -2190,6 +2205,7 @@ export class Ui {
     const was = { ...info };
     const phase = lobbyPhase(info, loadRunCount());
     Object.assign(info, next);
+    if (was.patrolDate) info.patrolDate = was.patrolDate; // mended in place, it is still that day's lobby (see syncLobbyDay)
     const screen = this.root.querySelector<HTMLElement>(".daily-lobby");
     if (!screen || !paint) return;
     // the layout changed under it, as when a crew preview ends: its parts cannot be mended one by one
@@ -2255,6 +2271,22 @@ export class Ui {
     const same = fresh && key !== null ? Array.from(fresh.querySelectorAll<HTMLElement>("button")).find((b) => this.lobbyControlKey(b) === key) : undefined;
     if (same) same.focus({ preventScroll: true });
     else if (fresh) this.parkFocus(fresh);
+  }
+
+  /**
+   * The patrol day turned under the lobby in front: `paint` brings the new one, by itself. For a moment it
+   * takes no press, because Launch Patrol now stands where the old day's Fly unranked was.
+   */
+  turnLobbyDay(paint: () => void): void {
+    this.repaintLobbyKeepingFocus(paint);
+    const fresh = this.root.querySelector<HTMLElement>(".daily-lobby");
+    if (!fresh) return;
+    const drop = (e: Event): void => {
+      e.preventDefault();
+      e.stopPropagation();
+    };
+    fresh.addEventListener("click", drop, true);
+    window.setTimeout(() => fresh.removeEventListener("click", drop, true), LOBBY_TURN_HOLD_MS);
   }
 
   /** Put `fresh` where `old` is. Focus held there stays at that spot. */
