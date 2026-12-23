@@ -231,4 +231,57 @@ const box = { x: 10, y: 20, w: 100, h: 200 };
   assert.match(main, /trace: appendDeathPoint\(traceToPath\(world\.shipTrack, world\.clipArena, SHARE_TRACE_BOX\), world\.deathCause\)/);
 }
 
+// --- the next flight's two-line button: the app's sheets, in the order main.ts loads them ---
+{
+  const read = (f: string): string => readFileSync(new URL(`../${f}`, import.meta.url), "utf8");
+  const sheets = [...read("src/main.ts").matchAll(/^import "\.\/(.+\.css)"/gm)].map((m) => read(`src/${m[1]}`));
+  assert.ok(sheets.length > 1, "main.ts still loads the sheets");
+  /** Plain rules only: no media query, no state, tags and classes with descendants. */
+  const rules = sheets.join("\n").replace(/\/\*[\s\S]*?\*\//g, "").replace(/@[\w-]+[^{};]*\{(?:[^{}]|\{[^{}]*\})*\}/g, "")
+    .matchAll(/([^{}]+)\{([^{}]*)\}/g);
+  const plain = [...rules].flatMap(([, selectors, body]) =>
+    selectors.split(",").map((sel) => sel.trim()).filter((sel) => /^[\w.\s-]+$/.test(sel)).map((sel) => ({ sel, body })));
+  const names = (part: string): string[] => part.match(/\.?[\w-]+/g) ?? [];
+  /** What the winning rule says for the last of `chain`, each written `tag.class.class`. */
+  const styled = (chain: string[], prop: string): string | undefined => {
+    const has = chain.map((c) => new Set(names(c)));
+    let best = { weight: -1, value: undefined as string | undefined };
+    for (const { sel, body } of plain) {
+      const value = new RegExp(`(?:^|[;\\s])${prop}:\\s*([^;]+)`).exec(body)?.[1].trim();
+      if (!value) continue;
+      const parts = sel.split(/\s+/);
+      const fits = (part: string, el: Set<string>): boolean => names(part).every((n) => el.has(n));
+      if (!fits(parts.pop()!, has.at(-1)!)) continue;
+      let at = has.length - 2;
+      const inside = parts.reverse().every((part) => {
+        while (at >= 0 && !fits(part, has[at])) at--;
+        return at-- >= 0;
+      });
+      const all = names(sel);
+      const weight = all.filter((n) => n[0] === ".").length * 100 + all.filter((n) => n[0] !== ".").length;
+      if (inside && weight >= best.weight) best = { weight, value };
+    }
+    return best.value;
+  };
+  const ui = read("src/ui.ts");
+  assert.match(ui, /this\.button\(v2 \? "" : "FLY UNRANKED", primary,[^\n]+\n\s*btn\.classList\.add\("gameover-primary"\);\n\s*if \(!primary\) btn\.classList\.add\("chamfer"\);/);
+  assert.ok(ui.includes(`<span>FLY UNRANKED</span><span class="rv-primary-sub">PRACTICE · NOT RANKED</span>`));
+  const at = ["div.screen.gameover-screen.result-v2", "div.gameover-actions"];
+  const gold = [...at, "button.primary.gameover-primary"];
+  const quiet = [...at, "button.gameover-primary.chamfer"];
+  for (const [name, button] of [["FLY AGAIN", gold], ["FLY UNRANKED after the last ranked run", quiet]] as const) {
+    assert.equal(styled(button, "display"), "flex", `${name}: laid out as lines`);
+    assert.equal(styled(button, "flex-direction"), "column", `${name}: the small line is under the label, not run into it`);
+    assert.equal(styled(button, "align-items"), "center", name);
+    assert.equal(styled([...button, "span.rv-primary-sub"], "font-size"), "11px", `${name}: small line`);
+  }
+  assert.equal(styled(gold, "font-size"), "22px", "FLY AGAIN keeps its size");
+  assert.equal(styled(gold, "background"), "var(--orion-gradient-gold)");
+  const base = [...at, "div.gameover-row", "button"];
+  for (const prop of ["background", "color", "font-size", "padding", "letter-spacing"]) {
+    assert.ok(styled(quiet, prop), prop);
+    assert.equal(styled(quiet, prop), styled(base, prop), `FLY UNRANKED stays a secondary button: ${prop}`);
+  }
+}
+
 console.log("PASS test-result-view");

@@ -4,6 +4,25 @@ Newest first. Every substantive change gets a dated entry here (what changed,
 why, commit hash, follow-ups), committed together with the work. See
 `AGENTS.md` -> "Recording your work".
 
+## 2026-12-23 PT | iPhone app: the clock clears the Dynamic Island, and four Home and result fixes
+
+Staging only, over 5b8fe67, on `fix/ios-sim-qa-dec23`. Five findings of Sam's iOS 26.5 Simulator pass on that revision. No switch, score, sim, field size, account, server or billing change. Commit: the one that carries this entry.
+
+**What changed**
+- **HUD under the Dynamic Island, whole flight.** The canvas HUD measured `env(safe-area-inset-*)` alone, which still reads 0 while the app's play page loads. The native side already sends the real insets as `--safe-*`, and only the page's CSS read them. `measureSafeArea` in `src/render.ts` now reads `--safe-*`, with `env()` as its fallback. On the website `--safe-*` is `env()`, so nothing moves there. `WebPlay.swift` also resends when the insets change without a layout.
+- **What moves in the app:** the HUD only (clock, score, multiplier, pause corner, power timers, and the flight's words that keep clear of them). Field, playable size and steering are the same. On a tall phone held upright, the HUD now starts at the top edge of the field instead of in the black bar above it.
+- **FLY UNRANKED after the third ranked run** ran into its small line. Only the gold button had the two-line layout. `result.css` gives it to both, and the quiet one keeps its own colours and size.
+- **Home's top bar** broke words: ACTIVATE on a 375pt phone at the default text size, SETTINGS there too with the crew record button, and all of them at the largest sizes. Every label is now one line, shrinks where it must, and stops growing at the default text size (`topBarLabel` in `HomeView.swift`). The cap is there because the bar is already full at 375pt. It is on each label, so Settings keeps the pilot's text size.
+- **PATROL COMPLETE and VoiceOver:** only the last button was read. The modal trait was on a plain stack. The card is now one modal group, and Home is hidden from VoiceOver while it is open.
+
+**Tests.** `test:play-viewport` runs the real renderer with the very script `WebPlay.swift` sends: app launch, rotation both ways, website, unchanged field. `test:result-view` works out which rule wins for both buttons. `test:native-practice` pins the Swift wiring. Each fails on the old code. The app compiles for the iOS Simulator (Xcode 26.6, unsigned).
+
+**Limitations and follow-ups**
+- Not looked at in the Simulator yet: all five. The VoiceOver cause is the likely one, not proven.
+- The top bar was drawn off screen from the real Swift source on the Mac, at 320, 375, 393 and 402pt and the default text size. The old bar broke the words there and the new one does not. The larger text sizes cannot be drawn that way.
+- A 320pt wide phone (display zoom) with the crew record button still cuts SETTINGS short.
+- It reaches pilots with an app build only, except the result button, which the website gets too.
+
 ## 2026-12-23 PT | iPhone calendar: a repeated tap or an old rehearsal never becomes a ranked launch
 
 Staging only, over 128924c, built as a patch for Sam to apply and commit. Two findings of the independent review of the entry below. No switch, score, account, server, endpoint or billing change. Commit: the one that carries this entry.

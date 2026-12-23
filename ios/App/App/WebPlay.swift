@@ -201,6 +201,12 @@ final class PlayWebController: UIViewController, WKScriptMessageHandler, WKNavig
         syncViewport()
     }
 
+    /// The canvas HUD reads what `syncViewport` sends, so insets that settle after the last layout are sent too.
+    override func viewSafeAreaInsetsDidChange() {
+        super.viewSafeAreaInsetsDidChange()
+        syncViewport()
+    }
+
     override func viewWillTransition(to size: CGSize, with coordinator: UIViewControllerTransitionCoordinator) {
         super.viewWillTransition(to: size, with: coordinator)
         coordinator.animate(alongsideTransition: { _ in

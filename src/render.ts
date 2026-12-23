@@ -307,7 +307,10 @@ export class Renderer {
     this.resize();
   }
 
-  /** env(safe-area-inset-*) is CSS-only, so measure it off a probe element. */
+  /**
+   * Insets are CSS-only, so measure them off a probe element. --safe-* first: the app sets it from the
+   * phone's real insets, while env() still reads 0 as its page loads. On the website --safe-* is env().
+   */
   private measureSafeArea(): void {
     // Test-only hook (Chromium cannot emulate env(safe-area-inset-*)): QA sets
     // window.__orionSafeInsets before load. Production never sets it.
@@ -321,7 +324,9 @@ export class Renderer {
     const probe = document.createElement("div");
     probe.style.cssText =
       "position:fixed;inset:0;visibility:hidden;pointer-events:none;" +
-      "padding:env(safe-area-inset-top) env(safe-area-inset-right) env(safe-area-inset-bottom) env(safe-area-inset-left);";
+      "padding:" +
+      ["top", "right", "bottom", "left"].map((s) => `var(--safe-${s}, env(safe-area-inset-${s}, 0px))`).join(" ") +
+      ";";
     document.body.appendChild(probe);
     const cs = getComputedStyle(probe);
     this.safe = {

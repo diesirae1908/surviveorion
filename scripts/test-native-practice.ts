@@ -274,6 +274,14 @@ check("swift: a calendar tile flies only the day and offer it was drawn with",
 check("swift: the board Home shows is today's or nothing", /var todaysBoard: DailyBoard\? \{ board\?\.date == PatrolDate\.dateString\(\) \? board : nil \}/.test(model));
 const sheet = read("ios/App/App/PatrolCompleteSheet.swift");
 check("swift: the card offers practice only while it is open", /if practiceOpen && !closed \{\s*Button\("Fly Unranked"/.test(sheet));
+check("swift: VoiceOver gets the whole card as one modal group, and nothing of Home behind it",
+  /\.accessibilityElement\(children: \.contain\)\s*\.accessibilityAddTraits\(\.isModal\)/.test(sheet) && sheet.split(".isModal").length === 2 &&
+  /\.accessibilityHidden\(patrolComplete != nil\)[\s\S]*?\.overlay \{\s*if let shown = patrolComplete/.test(home));
+const bar = home.slice(home.indexOf("private var topBar"), home.indexOf("private var pitch"));
+check("swift: Home's top bar never breaks a word: every label is one line that shrinks, at the default type size at most",
+  /func topBarLabel\(\) -> some View \{\s*lineLimit\(1\)\s*\.minimumScaleFactor\(0\.5\)\s*\.dynamicTypeSize\(\.\.\.DynamicTypeSize\.large\)/.test(home) &&
+  /Text\("ORION"\)[^}]*?\.topBarLabel\(\)/.test(bar) && /ActivatePremiumChip[\s\S]*?TierBadge\(tier: model\.tier\)[\s}]*\.topBarLabel\(\)/.test(bar) &&
+  /Text\("SETTINGS"\)[^}]*?\.topBarLabel\(\)/.test(bar) && bar.split("Text(").length === 3, bar.split("Text(").length);
 check("swift: Talk to the creator opens the private form from Home, the card, the result and Settings",
   /static let contactLabel = "Talk to the creator"/.test(read("ios/App/App/FeedbackView.swift")) &&
   [home, sheet, read("ios/App/App/GameOverView.swift"), read("ios/App/App/SettingsView.swift")].every((s) => s.includes("FeedbackView.contactLabel")));

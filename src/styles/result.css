@@ -253,12 +253,15 @@
   font-weight: var(--orion-weight-display, 700);
 }
 
-/* FLY AGAIN, two-line label */
-.result-v2 .gameover-actions button.primary.gameover-primary {
+/* the next flight, two-line label: FLY AGAIN in gold, FLY UNRANKED as a quiet button once the day is done */
+.result-v2 .gameover-actions button.gameover-primary {
   display: flex;
   flex-direction: column;
   align-items: center;
   gap: 2px;
+}
+
+.result-v2 .gameover-actions button.primary.gameover-primary {
   padding: 12px 24px;
   font-size: 22px;
   letter-spacing: var(--orion-tracking-strapline, 0.25em);

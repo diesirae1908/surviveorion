@@ -83,6 +83,7 @@ struct HomeView: View {
         }
         .navigationBarTitleDisplayMode(.inline)
         .toolbar(.hidden, for: .navigationBar)
+        .accessibilityHidden(patrolComplete != nil) // the card is an overlay: Home stays drawn behind it
         .opacity(appeared ? 1 : 0)
         .task {
             await model.refresh()
@@ -404,12 +405,16 @@ struct HomeView: View {
                 .font(OrionFont.display(28))
                 .foregroundStyle(OrionColor.goldGradient)
                 .tracking(1)
+                .topBarLabel()
             Spacer(minLength: 8)
-            if model.tier == .free {
-                ActivatePremiumChip { premium = .generic }
-            } else {
-                TierBadge(tier: model.tier)
+            Group {
+                if model.tier == .free {
+                    ActivatePremiumChip { premium = .generic }
+                } else {
+                    TierBadge(tier: model.tier)
+                }
             }
+            .topBarLabel()
             if model.isAdmin {
                 Button {
                     PreferencesStore.recordingMode.toggle()
@@ -434,6 +439,7 @@ struct HomeView: View {
                     .font(OrionFont.body(12, weight: .bold))
                     .foregroundStyle(OrionColor.hullGold)
                     .tracking(2)
+                    .topBarLabel()
                     .padding(.horizontal, 12)
                     .frame(minWidth: OrionLayout.minTap, minHeight: OrionLayout.minTap)
                     .background(OrionColor.deepSpace, in: ChamferedRectangle(chamfer: 8))
@@ -670,4 +676,15 @@ struct HomeView: View {
 
 extension PlayMode: Identifiable {
     var id: String { rawValue }
+}
+
+private extension View {
+    /// Home's top bar stays on one line at any width or text size. It is already full at 375pt, so its
+    /// type stops growing at the default size, and shrinks a little where it still does not fit.
+    /// On each label, not on the bar: Settings opens from inside it and must keep the pilot's text size.
+    func topBarLabel() -> some View {
+        lineLimit(1)
+            .minimumScaleFactor(0.5)
+            .dynamicTypeSize(...DynamicTypeSize.large)
+    }
 }

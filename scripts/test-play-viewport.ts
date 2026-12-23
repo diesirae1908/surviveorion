@@ -3,6 +3,7 @@
  * Run: npx tsx scripts/test-play-viewport.ts
  */
 import assert from "node:assert/strict";
+import fs from "node:fs";
 import {
   FIELD_ASPECT_MAX,
   FIELD_ASPECT_MIN,
@@ -113,4 +114,96 @@ assert.equal(ipad.oy, 0);
 
 assert.equal(SHIP.wallInset, 0.42);
 
+// --- the HUD's safe area: the real renderer, and the script the app's play page is really sent ---
+// Only layout is stood in for: the probe's padding resolves var() and env() as a browser would.
+const read = (f: string): string => fs.readFileSync(new URL(`../${f}`, import.meta.url), "utf8");
+const SIDES = ["top", "right", "bottom", "left"] as const;
+type Insets = Record<(typeof SIDES)[number], number>;
+const NONE: Insets = { top: 0, right: 0, bottom: 0, left: 0 };
+const ISLAND: Insets = { top: 62, right: 0, bottom: 34, left: 0 };
+const ISLAND_SIDE: Insets = { top: 0, right: 62, bottom: 20, left: 62 };
+
+const sheet = new Map([...read("src/style.css").matchAll(/^\s*(--safe-\w+):\s*(.+);$/gm)].map((m) => [m[1], m[2]]));
+assert.equal(sheet.size, 4, "style.css sets --safe-* once per side");
+let env = NONE;
+const inline = new Map<string, string>();
+const resolve = (value: string): string => {
+  const call = /^(var|env)\(([\w-]+)(?:,\s*(.+))?\)$/.exec(value.trim());
+  if (!call) return value.trim();
+  const [, fn, name, fallback = "0px"] = call;
+  if (fn === "env") {
+    const side = SIDES.find((s) => name === `safe-area-inset-${s}`);
+    return side ? `${env[side]}px` : resolve(fallback);
+  }
+  return resolve(inline.get(name) ?? sheet.get(name) ?? fallback);
+};
+/** Splits a padding on the spaces between its values, not on those inside them. */
+const values = (padding: string): string[] => padding.match(/(?:[^\s()]|\((?:[^()]|\([^()]*\))*\))+/g) ?? [];
+
+const g = globalThis as any;
+g.document = {
+  createElement: () => ({ style: { cssText: "" }, remove() {} }),
+  body: { appendChild() {} },
+  documentElement: { style: { setProperty: (k: string, v: string) => void inline.set(k, v) } },
+};
+g.getComputedStyle = (el: { style: { cssText: string } }) => {
+  const [t, r, b, l] = values(/padding:([^;]+);/.exec(el.style.cssText)![1]).map(resolve);
+  return { paddingTop: t, paddingRight: r, paddingBottom: b, paddingLeft: l };
+};
+let onResize = (): void => {};
+g.window = { devicePixelRatio: 3, dispatchEvent: (e: Event) => (e.type === "resize" && onResize(), true) };
+
+const { Renderer } = await import("../src/render.ts");
+const { createWorld } = await import("../src/gameState.ts");
+const open = (w: number, h: number) => {
+  Object.assign(g.window, { innerWidth: w, innerHeight: h, __orionViewport: undefined });
+  inline.clear();
+  const canvas = { style: {} as Record<string, string>, width: 0, height: 0, getContext: () => ({ font: "", measureText: (t: string) => ({ width: t.length * 8 }) }) };
+  const r = new Renderer(canvas as any) as any;
+  onResize = () => r.resize();
+  const hud = () => r.hudFrame(createWorld(r.viewW, r.viewH), { daily: true, bestScore: 0, pace: null, flags: { hud: null } }).boxes;
+  /** Everything the flight is played on and steered by. */
+  const board = () => structuredClone({ field: r.field, viewW: r.viewW, viewH: r.viewH, width: canvas.width, height: canvas.height, style: canvas.style });
+  return { r, hud, board };
+};
+/** `syncViewport` in WebPlay.swift, with the numbers Swift would write into it. */
+const swift = read("ios/App/App/WebPlay.swift");
+const script = /private func syncViewport\(\) \{[\s\S]*?let js = """\n([\s\S]*?)"""/.exec(swift)![1];
+const fromNative = (w: number, h: number, safe: Insets): void => {
+  const sent: Record<string, number> = { w, h, ...safe };
+  new Function(script.replace(/\\\((\w+)\)/g, (_, k: string) => String(sent[k])))();
+};
+
+{
+  env = NONE; // what WebKit answers while the app's page loads
+  const page = open(402, 874);
+  const bare = page.board();
+  fromNative(402, 874, ISLAND);
+  assert.deepEqual(page.r.safe, ISLAND, "app launch: the HUD gets the phone's insets while env() still reads 0");
+  assert.ok(page.hud().time.y >= ISLAND.top, "app launch: the clock is under the Dynamic Island, not behind it");
+  assert.equal(page.hud().pause.y, ISLAND.top, "app launch: the kept-clear pause corner is where the pause button is");
+  assert.deepEqual(page.board(), bare, "app launch: same field, size, position and steering box as without insets");
+  env = ISLAND;
+  onResize();
+  assert.deepEqual(page.r.safe, ISLAND, "env() catching up is not added on top");
+  env = ISLAND_SIDE;
+  fromNative(874, 402, ISLAND_SIDE);
+  assert.deepEqual(page.r.safe, ISLAND_SIDE, "app rotation: nothing kept from portrait");
+  assert.equal(page.board().style.width, "874px");
+  fromNative(402, 874, ISLAND);
+  assert.deepEqual(page.r.safe, ISLAND, "and back");
+}
+for (const [w, h, insets] of [[1440, 900, NONE], [390, 844, NONE], [844, 390, ISLAND_SIDE], [402, 874, ISLAND]] as const) {
+  env = insets;
+  const page = open(w, h);
+  assert.deepEqual(page.r.safe, insets, `website ${w}x${h}: the browser's own insets, as before`);
+  env = NONE;
+  onResize();
+  assert.deepEqual(page.r.safe, NONE, `website ${w}x${h}: and it follows them`);
+}
+assert.match(swift, /override func viewSafeAreaInsetsDidChange\(\) \{\s*super\.viewSafeAreaInsetsDidChange\(\)\s*syncViewport\(\)/, "native sends insets that change without a layout");
+assert.match(swift, /viewDidLayoutSubviews\(\) \{\s*super\.viewDidLayoutSubviews\(\)\s*syncViewport\(\)/);
+assert.match(swift, /didFinish navigation: WKNavigation!\) \{\s*syncViewport\(\)/, "and once the page is there to hear them");
+
+console.log("PASS  HUD safe area: app launch, rotation and website insets, on an unchanged field");
 console.log("PASS  field aspect [16:10, 16:9], black-bar contain, 1440x900 fills");

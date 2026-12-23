@@ -34,6 +34,9 @@ struct PatrolCompleteSheet: View {
             }
             .padding(.vertical, 12)
         }
+        // One modal group. On a bare ZStack the trait goes to each text and button inside it,
+        // and only one of several modals can be read.
+        .accessibilityElement(children: .contain)
         .accessibilityAddTraits(.isModal)
     }
 
