@@ -602,12 +602,12 @@ check("pops: the clearance a shared pop keeps is wider than contact", SHARED_POP
         if (o.empty > Math.max(EMPTY_MAX, FIRST_BY[kind])) empty.push(`${label} ${at}, ${pilot}: ${o.empty.toFixed(1)} s`);
       }
       if (kind !== "formationsOnly") continue;
-      // the day's own pace: as many formations as with the switch off, less what the reliefs hold back
+      // the first formation at the day's own time, then near its own pace (RHYTHM.ownFormationCurve: at most 3 fewer before the first relief)
       const on = open(date, portrait, "in a corner");
       const off = open(date, portrait, "in a corner", false);
       if (on.first > FIRST_BY[kind]) late.push(`${label} ${at}, in a corner: ${on.first.toFixed(1)} s`);
       const before = (o: Opening): number => o.formations.filter((t) => t < RHYTHM.lullFrom).length;
-      if (Math.abs(on.formations[0] - off.formations[0]) > 1e-6 || before(on) < before(off) - 2) slow.push(`${label} ${at}: first ${on.formations[0]?.toFixed(1)} / ${off.formations[0].toFixed(1)} s, ${before(on)} / ${before(off)} by ${RHYTHM.lullFrom} s`);
+      if (Math.abs(on.formations[0] - off.formations[0]) > 1e-6 || before(on) < before(off) - 3) slow.push(`${label} ${at}: first ${on.formations[0]?.toFixed(1)} / ${off.formations[0].toFixed(1)} s, ${before(on)} / ${before(off)} by ${RHYTHM.lullFrom} s`);
     }
     worst[kind].days++;
   }
@@ -615,7 +615,7 @@ check("pops: the clearance a shared pop keeps is wider than contact", SHARED_POP
   const some = (l: string[]): string => `${l.length}: ${l.slice(0, 4).join("; ")}`;
   check(`opening: a drone is in view by ${FIRST_BY.formationsOnly} s on a formation-only day, ${FIRST_BY.flood} s on a Flood day, ${FIRST_BY.other} s on any other (${flown.length} days from the schedule and the pool, both fields)`, late.length === 0, some(late));
   check(`opening: the first minute never has ${EMPTY_MAX} s in a row with no enemy in view (Flood: ${FIRST_BY.flood} s)`, empty.length === 0, some(empty));
-  check("opening: a formation-only day keeps its own formation clock from the first formation on", slow.length === 0 && worst.formationsOnly.days >= 5, some(slow));
+  check("opening: a formation-only day gets its first formation at its own time, then at most 3 fewer than with the switch off before the first relief", slow.length === 0 && worst.formationsOnly.days >= 5, some(slow));
   for (const [k, w] of Object.entries(worst)) note(`opening, ${k}: ${w.days} days, first drone by ${w.first.toFixed(1)} s, longest empty stretch ${w.empty.toFixed(1)} s`);
 
   // the rule names days by what they fly, never by id or date

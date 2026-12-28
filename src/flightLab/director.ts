@@ -51,9 +51,10 @@ import { CHARGER, RHYTHM } from "./tuning";
  *     director drones and no extra ambient, and the extra ambient scales
  *     with the day's ambient rate;
  *   - a formation-only day (`mutatorFormationsOnly`: GREAT WALL, YEAR OF THE
- *     SERPENT) keeps its own formation clock from the start, since formations
- *     are its only drones, and its first serpent train flies straight in. The
- *     reliefs still hold that clock;
+ *     SERPENT) gets its first formation at that day's own time, then nearly its
+ *     own pace (`RHYTHM.ownFormationCurve`), since formations are its only
+ *     drones, and its first serpent train flies straight in. The reliefs
+ *     still hold that clock;
  *   - power placements (the opening orb, the 22.6 s drop, relief drops) only
  *     happen on a day whose drop table is the standard one, and their power
  *     and spot come from the date (`courseDrop`), never from what the pilot
@@ -210,6 +211,11 @@ export function formationScale(t: number): number {
   return curveAt(RHYTHM.formationCurve, t);
 }
 
+/** The same share on a formation-only day, where formations are the only drones. */
+export function ownFormationScale(t: number): number {
+  return t < RHYTHM.learnFrom ? 1 : curveAt(RHYTHM.ownFormationCurve, t);
+}
+
 /** Extra ambient spawns per second the director adds (negative = thinned). */
 export function extraSpawnRate(t: number): number {
   const phase = rhythmPhaseAt(t);
@@ -350,7 +356,7 @@ export class Director {
     // minute (the clock alone: the course stays the same whatever the pilot does)
     const fk = formationScale(t);
     if (fk < 1) {
-      if (!ownClock) w.formationTimer -= (1 - fk) * dt;
+      w.formationTimer -= (1 - (ownClock ? ownFormationScale(t) : fk)) * dt;
       w.assemblyTimer += (1 - fk) * dt;
     }
     if (this.recovering) {

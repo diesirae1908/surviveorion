@@ -144,6 +144,15 @@ export const RHYTHM = {
     [60, 0.7],
     [85, 1],
   ] as readonly (readonly [number, number])[],
+  /**
+   * The same share on a formation-only day (GREAT WALL, YEAR OF THE SERPENT),
+   * from learnFrom: its own pace before that, so the field never opens empty,
+   * then a little room while the chargers are learned.
+   */
+  ownFormationCurve: [
+    [30, 0.75],
+    [60, 1],
+  ] as readonly (readonly [number, number])[],
   /** After a charger dash lands: this long with no new arrivals and a wide standoff. */
   recoverAfterDash: 2.0,
   recoverStandoff: 3.2,
