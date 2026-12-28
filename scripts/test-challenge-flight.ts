@@ -260,7 +260,7 @@ function boot(over: Env = {}, v2 = false): Tab {
     guessCountry: () => "CA", badgeInfo: () => null, community: { showAuth: (done: () => void) => (env.authDone = done) }, authDone: null,
     dailyLobbyInfo: () => ({}), fillDailyBoard: noop, fillLobbyWeek: noop, maybeShowPatrolComplete: noop, maybeAskForReview: noop,
     // ui.lobby day report off here (scripts/test-day-report*.ts cover it on)
-    dayFeatures: () => ({ dayReport: false, creatorContact: false, updatesDot: false }), reportFlight: null, dropDayMeasures: () => {},
+    dayFeatures: () => ({ dayReport: false, creatorContact: false, updatesDot: false, creatorNote: false }), reportFlight: null, dropDayMeasures: () => {},
     applyCreatorAccess: noop, firstFlightHint: () => "", skipFirstFlight: noop, launchDailyAfterFirstFlight: noop, exportNativeSession: noop,
     shared: [] as any[], sharePatrol: async (s: any) => (env.shared.push(s), "copied"),
     ...over,

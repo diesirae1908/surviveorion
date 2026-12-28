@@ -147,7 +147,7 @@ function boot(over: Env = {}): { env: Env; pending: Pending[]; ui: Record<string
     isAppBinary: () => false, flightLaunches: [] as any[],
     patrolFlight: { launch: (_w: unknown, l: any) => (env.flightLaunches.push(l), flightApplies(l)), focusCount: () => null },
     // ui.lobby day report off here: no measurements are kept (scripts/test-day-report*.ts cover it on)
-    dayFeatures: () => ({ dayReport: false, creatorContact: false, updatesDot: false }), reportFlight: null,
+    dayFeatures: () => ({ dayReport: false, creatorContact: false, updatesDot: false, creatorNote: false }), reportFlight: null,
     createWorld: newWorld, mutatorViewScale: () => 1, clamp01: (n: number) => n,
     // drawing, sound, recording
     renderer: { viewW: 1, viewH: 1, resize: noop }, canvas: { clientWidth: 1, clientHeight: 1 },

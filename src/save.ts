@@ -754,6 +754,25 @@ export function consumePatrolCompletePopup(
   return true;
 }
 
+// The note from Lucas (ui.lobby creatorNote): once per account on this device, whatever its callsign.
+
+const creatorNoteShownKey = (joinedAt: number): string => `creatorNoteShown:${joinedAt}`;
+
+/**
+ * True if the note may open now, marked as shown before it does. A device that cannot remember it
+ * never shows it: it must not come back on a reload.
+ */
+export function consumeCreatorNote(joinedAt: number): boolean {
+  const key = creatorNoteShownKey(joinedAt);
+  try {
+    if (localStorage.getItem(key) !== null) return false;
+    localStorage.setItem(key, "1");
+    return localStorage.getItem(key) === "1";
+  } catch {
+    return false;
+  }
+}
+
 type DailyResult = Omit<DailyBestResult, "attempt"> & { attempt?: number };
 
 /** A day after a finished run: its best is replaced if the run beats (or first sets) it. */

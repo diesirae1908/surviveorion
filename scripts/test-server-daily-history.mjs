@@ -6,7 +6,7 @@
  */
 process.env.ORION_DB = ":memory:";
 
-const { db, createUser, dailyHistoryForUser } = await import("../server/db.mjs");
+const { db, countPatrolDaysFlown, createUser, dailyHistoryForUser } = await import("../server/db.mjs");
 const { isValidUtcDateStr } = await import("../server/dateUtils.mjs");
 
 let failures = 0;
@@ -80,6 +80,35 @@ check(
 // row with a real score as "completed" - conflating them would misreport.
 rows = dailyHistoryForUser(alice.id, { from: "2026-08-12", to: "2026-08-12" });
 check("a day with no completed run for this user returns no row at all", rows.length === 0, `rows=${rows.length}`);
+
+// --- countPatrolDaysFlown: different patrol days really flown (ui.lobby creatorNote) ---
+
+{
+  const cleo = createUser({ callsign: "Cleo" });
+  const flew = (dailyDate, at, score = 100) =>
+    insertRawScore({ userId: cleo.id, score, timeSurvived: 30, dailyDate, createdAt: Date.parse(at) });
+  const days = () => countPatrolDaysFlown(cleo.id);
+  check("nobody's days are zero", days() === 0);
+  for (const at of ["15:00", "18:00", "23:00"]) flew("2026-12-01", `2026-12-01T${at}:00Z`);
+  check("three runs on one patrol are one day", days() === 1, `days=${days()}`);
+  flew("2026-12-02", "2026-12-02T08:05:00Z");
+  flew("2026-12-02", "2026-12-03T07:59:00Z");
+  check("just after midnight PT and just before the next one are the same day", days() === 2, `days=${days()}`);
+  flew("2026-12-03", "2026-12-04T08:15:00Z");
+  check("a late finish still counts for the patrol it was flown on", days() === 3, `days=${days()}`);
+  flew("2026-07-10", "2026-07-11T07:20:00Z");
+  check("also in summer time", days() === 4, `days=${days()}`);
+  for (const d of ["2026-11-01", "2026-11-02", "2026-11-03", "2026-11-04"]) flew(d, "2026-12-04T20:00:00Z");
+  check("an evening of archive replays adds no day", days() === 4, `days=${days()}`);
+  flew("2026-12-20", "2026-12-04T20:00:00Z");
+  check("nor does a rehearsal", days() === 4, `days=${days()}`);
+  flew(null, "2026-12-05T20:00:00Z");
+  check("nor does a run that is no Daily", days() === 4, `days=${days()}`);
+  flew("2026-08-10", "2026-08-10T00:30:00Z");
+  check("a patrol from when the day turned at UTC midnight counts", days() === 5, `days=${days()}`);
+  insertRawScore({ userId: bob.id, score: 1, timeSurvived: 30, dailyDate: "2026-12-06", createdAt: Date.parse("2026-12-06T20:00:00Z") });
+  check("another pilot's days are theirs", days() === 5, `days=${days()}`);
+}
 
 // --- isValidUtcDateStr: strict UTC calendar-date validation ---
 

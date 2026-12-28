@@ -124,6 +124,8 @@ export interface SubmitResult {
    * a least for the budget and never a stored count. Absent, or unreadable (dropped whole by submitScore), from others.
    */
   daily?: DailyTodayInfo;
+  /** ui.lobby creatorNote: this pilot has flown enough patrol days for the note from Lucas. */
+  creatorNote?: boolean;
   /** Daily Orders result, present only while the `orders` switch is on for the date. */
   orders?: { done: string[]; new: string[]; ladder: LadderInfo & { tierUp: boolean } };
 }

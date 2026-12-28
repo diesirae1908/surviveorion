@@ -115,6 +115,14 @@ export const CREATOR_CONTACT_INTRO =
   "Hey, I’m Lucas. I’m building Orion. What felt great, what felt off, or what would you like to ask?";
 export const CREATOR_CONTACT_SENT = "Thanks, pilot. Your message is in the inbox.";
 
+/** ui.lobby creatorNote: Lucas's words (December 27, 2026 PT brief). `{email}` is the mail link. */
+const CREATOR_NOTE_EMAIL = "praetorslab@gmail.com";
+const creatorNoteLines = (contact: boolean): string[] => [
+  "Hey pilot, Lucas here. I make Orion, and I noticed you keep coming back. Thank you!",
+  `What would make it better? Write to me at {email}${contact ? `, or tap ${CREATOR_CONTACT_LABEL}` : ""}.`,
+  "And if you know someone who'd like it, send them a challenge link.",
+];
+
 /** What PATROL COMPLETE shows and offers with the day report (ui.lobby dayReport). */
 export interface PatrolReportView {
   report: DayReport;
@@ -192,7 +200,7 @@ export interface UiCallbacks {
   onFeedback: (message: string, email: string) => Promise<void>;
   /** The callsign a message would be sent with (signed in), for the form's disclosure. */
   feedbackSender?: () => string | null;
-  /** ui.lobby dayReport / creatorContact / updatesDot on this page (all off when absent). */
+  /** ui.lobby dayReport / creatorContact / updatesDot / creatorNote on this page (all off when absent). */
   dayFeatures?: () => DayUiFeatures;
   /** Whether a feature an upcoming What's new entry names is on for this page. */
   updateFeatureOn?: (feature: UpdateFeature) => boolean;
@@ -1030,7 +1038,12 @@ export class Ui {
 
   /** A form or card that sits over the result or lobby and takes the keyboard (Space and Enter must not fly). */
   modalOpen(): boolean {
-    return this.hasPatrolComplete() || !!document.getElementById("field-update-catcher") || !!this.root.querySelector(".feedback-overlay");
+    return (
+      this.hasPatrolComplete() ||
+      !!document.getElementById("field-update-catcher") ||
+      !!document.getElementById("creator-note-catcher") ||
+      !!this.root.querySelector(".feedback-overlay")
+    );
   }
 
   private isGoldFairness(override?: boolean): boolean {
@@ -1719,7 +1732,7 @@ export class Ui {
 
   /** ui.lobby dayReport / creatorContact / updatesDot on this page right now. */
   private dayUi(): DayUiFeatures {
-    return this.cb.dayFeatures?.() ?? { dayReport: false, creatorContact: false, updatesDot: false };
+    return this.cb.dayFeatures?.() ?? { dayReport: false, creatorContact: false, updatesDot: false, creatorNote: false };
   }
 
   private paintUpdatePill(): void {
@@ -1820,7 +1833,7 @@ export class Ui {
         }
         if (this.cb.launchPending()) return; // still unread: the bell has it, and the next lobby shows it
         // never over PATROL COMPLETE or another card: it stays unread for the next lobby
-        if (this.hasPatrolComplete() || document.getElementById("field-update-catcher")) return;
+        if (this.modalOpen()) return;
         this.showFieldUpdate(latest, { persistOnDismiss: true, clearPillNow: true });
       })
       .catch(() => {});
@@ -1872,6 +1885,47 @@ export class Ui {
     this.openOverlay({ el: catcher, dialog: card, onEscape: close });
   }
 
+  /**
+   * The note from Lucas (ui.lobby creatorNote), on the field update's card. Whether and when it opens is main.ts's.
+   * `challenge`: the pilot's own challenge link is ready to go out with today's best.
+   */
+  showCreatorNote(opts: { challenge: boolean }): void {
+    const contact = this.dayUi().creatorContact;
+    const catcher = this.el("div", "field-update-catcher", "");
+    catcher.id = "creator-note-catcher";
+    const card = this.el("div", "field-update-modal creator-note chamfer", "");
+    card.setAttribute("role", "dialog");
+    card.setAttribute("aria-modal", "true");
+    card.setAttribute("aria-label", "A note from Lucas");
+    const body = this.el("div", "creator-note-body", "");
+    body.id = "creator-note-body";
+    card.setAttribute("aria-describedby", body.id);
+    const mail = `<a class="creator-note-mail" href="mailto:${CREATOR_NOTE_EMAIL}">${CREATOR_NOTE_EMAIL}</a>`;
+    for (const line of creatorNoteLines(contact)) body.appendChild(this.el("p", "", escapeHtml(line).replace("{email}", mail)));
+    card.appendChild(body);
+    const close = (): void => this.closeOverlay(catcher);
+    if (contact) {
+      const talk = this.button(CREATOR_CONTACT_LABEL, true, () => {
+        close();
+        this.showFeedback(null);
+      });
+      talk.classList.add("chamfer");
+      card.appendChild(talk);
+    }
+    if (opts.challenge) {
+      const send = this.shareButton("Send a challenge link");
+      send.classList.add("small-btn");
+      send.addEventListener("click", () => card.focus({ preventScroll: true })); // a disabled button drops the focus
+      card.appendChild(send);
+    }
+    const quiet = this.el("button", "link-btn", "Close") as HTMLButtonElement;
+    quiet.type = "button";
+    quiet.addEventListener("click", close);
+    card.appendChild(quiet);
+    catcher.appendChild(card);
+    this.openOverlay({ el: catcher, dialog: card, onEscape: close });
+  }
+
   private appStoreBadge(): HTMLElement {
     const wrap = this.el("div", "lobby-app-store", "");
     const store = document.createElement("a");
@@ -1908,14 +1962,14 @@ export class Ui {
   }
 
   /** Share-result button with inline outcome feedback (Shared! / Copied!). */
-  private shareButton(): HTMLButtonElement {
-    const btn = this.button("Share result", false, () => {
+  private shareButton(label = "Share result"): HTMLButtonElement {
+    const btn = this.button(label, false, () => {
       btn.disabled = true;
       void this.cb.onShare().then((outcome) => {
         btn.disabled = false;
         btn.textContent =
           outcome === "copied" ? "Copied!" : outcome === "shared" ? "Shared!" : "Couldn't share";
-        setTimeout(() => (btn.textContent = "Share result"), 1600);
+        setTimeout(() => (btn.textContent = label), 1600);
       });
     });
     btn.classList.add("share-btn", "chamfer");

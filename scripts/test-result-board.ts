@@ -265,7 +265,7 @@ function boot(over: Env = {}, v2 = false, gates = false): { env: Env; call: Call
     runIsTraining: false, runIsFirstFlight: false, runIsDaily: true, runIsUnranked: false, runRefunded: false,
     patrolFlight: { launch: () => false, focusCount: () => null }, isAppBinary: () => false, // the Daily Patrol flight: off here (scripts/test-patrol-flight.ts covers it)
     // ui.lobby day report off here: nothing is measured (scripts/test-day-report*.ts cover it on)
-    dayFeatures: () => ({ dayReport: false, creatorContact: false, updatesDot: false }), reportFlight: null, dropDayMeasures: noop,
+    dayFeatures: () => ({ dayReport: false, creatorContact: false, updatesDot: false, creatorNote: false }), reportFlight: null, dropDayMeasures: noop,
     runGameMode: "classic", runMode: "desktop", activeRunToken: null, runPatrolDate: TODAY,
     PATROL_CLOSED_CODES: new Set(), dailyLateFinishOn: () => true, activeFlight: {}, pageDay: null, launchCheck: null, pageFlights: [], safeRetryOn: () => false,
     bestScore: 500, prevBestScore: 0, prevBestTime: 0, lastRunWasBest: false, lastRunWasBestTime: false,

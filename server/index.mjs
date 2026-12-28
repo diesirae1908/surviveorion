@@ -650,6 +650,21 @@ function lateFinishParams() {
   }
 }
 
+/**
+ * ui.lobby creatorNote: whether this pilot has flown enough patrol days to be shown the note from Lucas. Said only
+ * in the reply to their own ranked save. The page shows it once. Off, or unreadable: false, and nothing is counted.
+ */
+function creatorNoteDue(user) {
+  try {
+    const r = flags.resolveFlag("ui.lobby", patrolToday(), flags.rowsForKey("ui.lobby"));
+    if (r?.enabled !== true || r.params.creatorNote !== true) return false;
+    return store.countPatrolDaysFlown(user.id) >= (r.params.creatorNoteDays ?? 7);
+  } catch (e) {
+    console.error("creator note not checked:", e?.message ?? e);
+    return false;
+  }
+}
+
 /** GET /api/me additions; empty when the `orders` switch is off for today. */
 function meOrdersFields(user) {
   const today = patrolToday();
@@ -1650,6 +1665,7 @@ const routes = {
       newBadges,
       ...(ordersResult ? { orders: ordersResult } : {}),
       ...(daily ? { daily } : {}),
+      ...(dailyDate && creatorNoteDue(user) ? { creatorNote: true } : {}),
     });
   },
 

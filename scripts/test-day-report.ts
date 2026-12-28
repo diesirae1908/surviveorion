@@ -290,18 +290,21 @@ check("next patrol clock on the Pacific day, DST included", () => {
 });
 
 check("the switches: website only, explicit true only, rows from before read off", () => {
-  assert.deepEqual(dayUiFeatures(null, false), { dayReport: false, creatorContact: false, updatesDot: false });
+  assert.deepEqual(dayUiFeatures(null, false), { dayReport: false, creatorContact: false, updatesDot: false, creatorNote: false });
   const old = { tabBar: true, briefing: true, pilotTab: true };
-  assert.deepEqual(dayUiFeatures(old, false), { dayReport: false, creatorContact: false, updatesDot: false });
-  const on = { ...old, dayReport: true, creatorContact: true, updatesDot: true };
-  assert.deepEqual(dayUiFeatures(on, false), { dayReport: true, creatorContact: true, updatesDot: true });
-  assert.deepEqual(dayUiFeatures(on, true), { dayReport: false, creatorContact: false, updatesDot: false }, "never in an app build");
+  assert.deepEqual(dayUiFeatures(old, false), { dayReport: false, creatorContact: false, updatesDot: false, creatorNote: false });
+  const on = { ...old, dayReport: true, creatorContact: true, updatesDot: true, creatorNote: true };
+  assert.deepEqual(dayUiFeatures(on, false), { dayReport: true, creatorContact: true, updatesDot: true, creatorNote: true });
+  assert.deepEqual(dayUiFeatures(on, true), { dayReport: false, creatorContact: false, updatesDot: false, creatorNote: false }, "never in an app build");
   assert.equal(dayUiFeatures({ ...old, dayReport: "true" as unknown as boolean }, false).dayReport, false);
   const registry = JSON.parse(fs.readFileSync(path.join(ROOT, "server/flags-registry.json"), "utf8"));
   const params = registry.flags["ui.lobby"].default.params;
   assert.equal(params.dayReport, false);
   assert.equal(params.creatorContact, false);
   assert.equal(params.updatesDot, false);
+  assert.equal(params.creatorNote, false);
+  assert.equal(params.creatorNoteDays, 7);
+  assert.deepEqual(registry.flags["ui.lobby"].bounds, { creatorNoteDays: [1, 365] });
   assert.equal(registry.flags["ui.lobby"].kind, "client", "independent of the gameplay rows");
 });
 

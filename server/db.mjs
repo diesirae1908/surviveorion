@@ -993,6 +993,20 @@ export const countDailyScores = (userId, dailyDate) =>
     .prepare(`SELECT COUNT(*) AS c FROM scores WHERE user_id = ? AND daily_date = ?`)
     .get(userId, dailyDate).c;
 
+/**
+ * How many different patrol days a user has flown. A day counts once, and only if a run was filed around that day:
+ * from its UTC midnight (the evening before in Pacific time) to 9 h after the next one (its Pacific end, plus an hour
+ * or two for a late finish). So an archive replay filed later, or a rehearsal flown earlier, is no day played.
+ */
+export const countPatrolDaysFlown = (userId) =>
+  db
+    .prepare(
+      `SELECT COUNT(DISTINCT daily_date) AS c FROM scores WHERE user_id = ?
+         AND created_at >= unixepoch(daily_date) * 1000
+         AND created_at < (unixepoch(daily_date, '+1 day') + 9 * 3600) * 1000`,
+    )
+    .get(userId).c;
+
 /** The run a user filed when they had `before` scores on that date, or undefined. Same rows as countDailyScores. */
 export const getDailyScoreAt = (userId, dailyDate, before) =>
   db

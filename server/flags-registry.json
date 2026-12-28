@@ -164,12 +164,12 @@
     "ui.lobby": {
       "kind": "client",
       "area": "ui.lobby",
-      "description": "Web lobby v3: hero, board podium, flight log, bottom tab bar, mission briefing and pilot dossier. Web only, never in the App Store play view. dayReport, creatorContact and updatesDot (default off, website only, independent of gameplay): the day's best on Patrol Complete, Talk to the creator, and a What's new label with its unread dot.",
+      "description": "Web lobby v3: hero, board podium, flight log, bottom tab bar, mission briefing and pilot dossier. Web only, never in the App Store play view. dayReport, creatorContact and updatesDot (default off, website only, independent of gameplay): the day's best on Patrol Complete, Talk to the creator, and a What's new label with its unread dot. creatorNote (default off, website only): a note from Lucas, once per pilot and device, back in the lobby after a saved ranked run, for pilots who have flown creatorNoteDays different patrol days.",
       "default": {
         "enabled": false,
-        "params": { "tabBar": true, "briefing": true, "pilotTab": true, "dayReport": false, "creatorContact": false, "updatesDot": false }
+        "params": { "tabBar": true, "briefing": true, "pilotTab": true, "dayReport": false, "creatorContact": false, "updatesDot": false, "creatorNote": false, "creatorNoteDays": 7 }
       },
-      "bounds": {}
+      "bounds": { "creatorNoteDays": [1, 365] }
     },
     "ui.challenge": {
       "kind": "client",

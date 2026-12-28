@@ -37,6 +37,9 @@ const UPDATES = readFileSync(join(ROOT, "public/updates.json"), "utf8");
 const DAILY = "/api/scores/conditional";
 const CAPPED = "daily attempt limit reached, next patrol at midnight Pacific";
 const CARD = "#patrol-complete-catcher";
+const NOTE = "#creator-note-catcher";
+const NOTE_KEY = `creatorNoteShown:${JOINED}`;
+const LINK = "https://surviveorion.com/c/abc1234";
 /** The day's ranked flights on this device (DAILY_ATTEMPTS_KEY in src/save.ts). */
 const DAY_KEY = "orion.dailyAttempts";
 const NEWS = "#field-update-catcher";
@@ -67,6 +70,17 @@ interface Setup {
   feed?: object;
   /** ui.lobby updatesDot alone, with or without `ui`. */
   dot?: boolean;
+  /** ui.lobby creatorNote. The server says it is due unless `notDue`. */
+  note?: boolean;
+  notDue?: boolean;
+  /** ui.lobby creatorContact alone. */
+  contact?: boolean;
+  /** ui.challenge, with the pilot's own link. */
+  challenge?: boolean;
+  /** This many of the first Daily saves fail. */
+  savesDown?: number;
+  /** The page's query, inside the app. */
+  app?: string;
   /** Extra GET /api/me fields. */
   me?: object;
   /** GET /api/me fails: the sign-in is held, its pilot unknown. */
@@ -116,7 +130,7 @@ class Server {
     const { s } = this;
     switch (call.path) {
       case "/api/config": {
-        const lobby = { tabBar: true, briefing: false, pilotTab: true, ...(s.ui ? { dayReport: true, creatorContact: true, updatesDot: true } : {}), ...(s.dot ? { updatesDot: true } : {}) };
+        const lobby = { tabBar: true, briefing: false, pilotTab: true, ...(s.ui ? { dayReport: true, creatorContact: true, updatesDot: true } : {}), ...(s.dot ? { updatesDot: true } : {}), ...(s.contact ? { creatorContact: true } : {}), ...(s.note ? { creatorNote: true, creatorNoteDays: 7 } : {}) };
         return {
           body: {
             googleClientId: "test",
@@ -125,6 +139,8 @@ class Server {
               schema: 1,
               flags: {
                 "ui.lobby": flag(lobby),
+                ...(s.app ? { "app.shell": flag({ ...REGISTRY.flags["app.shell"].default.params }) } : {}),
+                ...(s.challenge ? { "ui.challenge": flag({ mint: true, lobbyBanner: true, paceTarget: true, resultLine: true, challengeBack: true, ogMeta: true }) } : {}),
                 "ui.result": flag({ deathMoment: true, resultV2: s.v2, freezeMs: 120, shareV2: false, stories: false }),
                 "ui.funnel": flag({ skipIntroGate: true, skipControlModalAfterFirst: true, skippableFirstFlight: true }),
                 "daily.fairness": flag({ rankedAttempts: 3, unrankedAfterCap: true, enforceForGold: true }, "gameplay"),
@@ -162,10 +178,13 @@ class Server {
         };
       case "/api/run-token":
         return { body: { token: `run-${this.to("/api/run-token").length}` } };
+      case "/api/challenge":
+        return { body: { active: true, patrolDate: this.today, code: "abc1234", url: LINK } };
       case "/api/feedback":
         return s.feedback ? s.feedback(call) : { body: { ok: true, newBadges: [] } };
       case DAILY: {
         if (!call.pilot) return { status: 401, body: { error: "not signed in" } };
+        if (this.to(DAILY).length <= (s.savesDown ?? 0)) return { status: 503, body: { error: "down" } };
         const day = call.body.dailyDate;
         const mine = this.scores(call.pilot, day);
         if (day < this.today && !s.lateFinish) {
@@ -177,7 +196,7 @@ class Server {
         }
         this.filed.push({ pilot: call.pilot, day, score: call.body.score });
         return {
-          body: { best: Math.max(...this.scores(call.pilot, day)), filed: mine.length + 1, dailyRank: 14, worldRank: null, countryRank: null, newBadges: [], daily: this.daily(call.pilot, day) },
+          body: { best: Math.max(...this.scores(call.pilot, day)), filed: mine.length + 1, dailyRank: 14, worldRank: null, countryRank: null, newBadges: [], daily: this.daily(call.pilot, day), ...(s.notDue ? {} : { creatorNote: true }) },
         };
       }
       default:
@@ -199,7 +218,7 @@ class Pilot {
     })) if (storage.getItem(k) === null) storage.setItem(k, v);
     let page!: Page;
     const server = new Server(s, () => page?.now ?? now);
-    page = await Page.open({ now, fetch: server.fetch, storage });
+    page = await Page.open({ now, fetch: server.fetch, storage, ...(s.app ? { search: s.app, native: () => {} } : {}) });
     await page.run(400);
     return new Pilot(page, server);
   }
@@ -1304,6 +1323,205 @@ await test("What's new when the feed is down: a card, never a blank press", asyn
   check("nothing marked read", p.page.storage.getItem("orion.lastSeenUpdateId") === "2026-12-06-patrol-readiness");
 });
 
+// ---------------------------------------------------------------- the note from Lucas (ui.lobby creatorNote)
+
+const HELLO = "Hey pilot, Lucas here. I make Orion, and I noticed you keep coming back. Thank you!";
+const SHARE = "And if you know someone who'd like it, send them a challenge link.";
+/** The note's words, a space between its paragraphs. */
+const noteText = (p: Pilot): string => (p.page.$(`${NOTE} .creator-note-body`)?.children ?? []).map((c) => c.textContent).join(" ");
+/** One ranked flight and back in the lobby, long enough for a card to open by itself. */
+async function flyHome(p: Pilot, score = 900): Promise<void> {
+  await p.launch();
+  await p.crash(score, 60);
+  await p.base();
+  await p.page.run(1_000);
+}
+
+for (const v2 of [true, false]) {
+  await test(`note, ${v2 ? "result v2" : "result v1"}: once, back in the lobby after a saved run, and final`, async () => {
+    const p = await Pilot.open({ ui: false, contact: true, note: true, v2 });
+    check("not on arrival", !p.page.$(NOTE));
+    await p.launch();
+    await p.crash(900, 60);
+    await p.page.run(3_000);
+    check("never over the result", !p.page.$(NOTE) && p.onResult);
+    const under = p.page.button(/^(base|main menu|back to base)$/i, ".gameover-actions")!;
+    under.click();
+    await p.page.run(300);
+    check("the lobby comes first", !p.page.$(NOTE) && !!p.page.$(".daily-lobby"));
+    await p.page.run(700);
+    check("Lucas's words", noteText(p) === `${HELLO} What would make it better? Write to me at praetorslab@gmail.com, or tap Talk to the creator. ${SHARE}`, noteText(p));
+    const card = p.page.$(`${NOTE} .creator-note`)!;
+    check("a named dialog that reads its words", card.getAttribute("role") === "dialog" && card.getAttribute("aria-modal") === "true" && !!card.getAttribute("aria-label") && !!p.page.$(`#${card.getAttribute("aria-describedby")}`));
+    check("the address is a mail link", p.page.$(`${NOTE} a`)!.getAttribute("href") === "mailto:praetorslab@gmail.com");
+    check("focus on the card, on no action", p.focused === card, p.at);
+    const flights = p.flights;
+    p.page.key("Space");
+    p.page.key("Enter", 3);
+    await settle();
+    check("Space and Enter do nothing there", !!p.page.$(NOTE) && p.flights === flights && p.hook.state === "menu");
+    check("Tab stays on it", p.tour().join() === "praetorslab@gmail.com,Talk to the creator,Close", p.tour());
+    check("the lobby under it is out of reach", !!p.page.$(".daily-lobby")!.closest("[inert]"));
+    const calls = p.server.calls.length;
+    p.escape();
+    await settle();
+    check("Escape closes it, the lobby is back", !p.page.$(NOTE) && p.inert === 0 && !!p.page.$(".launch"));
+    check("nothing is sent about it", p.server.calls.length === calls);
+    await flyHome(p);
+    check("not after the next run", !p.page.$(NOTE));
+    const again = await Pilot.open({ ui: false, contact: true, note: true, v2 }, p.page.storage, p.page.now);
+    await again.page.run(2_000);
+    check("not on a reload", !again.page.$(NOTE));
+    await flyHome(again);
+    check("nor after a run there", !again.page.$(NOTE));
+  });
+}
+
+await test("note: marked as shown the moment it opens, so a reload under it does not bring it back", async () => {
+  const p = await Pilot.open({ ui: false, note: true, v2: true });
+  await flyHome(p);
+  check("open, and marked", !!p.page.$(NOTE) && p.page.storage.getItem(NOTE_KEY) === "1");
+  const again = await Pilot.open({ ui: false, note: true, v2: true }, p.page.storage, p.page.now);
+  await flyHome(again);
+  check("not again", !again.page.$(NOTE));
+});
+
+await test("note: switch off, or not enough days: never", async () => {
+  for (const s of [{ note: false }, { note: true, notDue: true }]) {
+    const p = await Pilot.open({ ui: true, v2: true, ...s });
+    await flyHome(p);
+    check(`${JSON.stringify(s)}: nothing`, !p.page.$(NOTE) && p.page.storage.getItem(NOTE_KEY) === null);
+  }
+});
+
+await test("note: contact form off: no button for it, and the words without it", async () => {
+  const p = await Pilot.open({ ui: false, note: true, v2: true });
+  await flyHome(p);
+  check("the words", noteText(p) === `${HELLO} What would make it better? Write to me at praetorslab@gmail.com. ${SHARE}`, noteText(p));
+  check("the address and Close only", p.tour().join() === "praetorslab@gmail.com,Close", p.tour());
+  p.page.tap(/^Close$/, NOTE);
+  check("Close closes it", !p.page.$(NOTE) && p.inert === 0);
+});
+
+await test("note: Talk to the creator opens the existing form over the lobby", async () => {
+  const p = await Pilot.open({ ui: false, contact: true, note: true, v2: true });
+  await flyHome(p);
+  p.page.tap(/^Talk to the creator$/, NOTE);
+  await settle();
+  check("the form, without the note", !p.page.$(NOTE) && p.text(FORM).includes("TALK TO THE CREATOR"), p.text());
+  p.page.type(p.page.$("#creator-contact-message")!, "More patrols please");
+  p.page.tap(/^Send message$/, FORM);
+  await settle();
+  check("sent once", p.server.to("/api/feedback").length === 1 && p.server.to("/api/feedback")[0]!.body.message === "More patrols please");
+  p.page.tap(/^Back$/, FORM);
+  await p.page.run(300);
+  check("back in the lobby", !p.page.$(FORM) && !!p.page.$(".daily-lobby") && p.inert === 0);
+});
+
+await test("note: the challenge link goes out through the lobby's own share", async () => {
+  const p = await Pilot.open({ ui: false, note: true, challenge: true, v2: true });
+  await flyHome(p);
+  const copied = p.clipboard();
+  p.page.tap(/^Send a challenge link$/, NOTE);
+  check("the focus stays on the card meanwhile", p.focused.classList.contains("creator-note"), p.at);
+  await p.page.run(300);
+  check("the pilot's own link, once", copied.length === 1 && copied[0]!.includes(LINK), copied);
+  check("the note is still up", !!p.page.$(NOTE));
+});
+
+await test("note: not after a failed save, but after a later run that is saved", async () => {
+  const p = await Pilot.open({ ui: false, note: true, v2: true, savesDown: 1 });
+  await flyHome(p);
+  check("not saved: nothing, and not used up", p.server.filed.length === 0 && !p.page.$(NOTE) && p.page.storage.getItem(NOTE_KEY) === null, p.text());
+  await flyHome(p);
+  check("saved: there", p.server.filed.length === 1 && !!p.page.$(NOTE), p.server.filed);
+  // one run saved, the next one not: the first one's word is not used
+  const q = await Pilot.open({ ui: false, note: true, v2: true });
+  await q.launch();
+  await q.crash(900, 60);
+  (q.server.s as Setup).savesDown = 99;
+  await q.launch();
+  await q.crash(950, 60);
+  await q.base();
+  await q.page.run(1_000);
+  check("the last run is not saved: nothing", q.server.filed.length === 1 && !q.page.$(NOTE));
+});
+
+for (const ui of [true, false]) {
+  await test(`note, day report ${ui ? "on" : "off"}: never over PATROL COMPLETE, but once that is put away`, async () => {
+    const p = await Pilot.open({ ui, note: true, v2: true });
+    await flyDay(p, false);
+    await p.base();
+    await p.page.run(2_000);
+    check("PATROL COMPLETE alone", !!p.card && !p.page.$(NOTE));
+    p.escape();
+    await p.page.run(1_000);
+    check("then the note", !p.card && !!p.page.$(NOTE));
+  });
+}
+
+await test("note: whatever has the screen first keeps it, and a later run brings the note", async () => {
+  const p = await Pilot.open({ ui: true, note: true, v2: true });
+  const home = async (then: () => void): Promise<void> => {
+    await p.launch();
+    await p.crash(900, 60);
+    await p.base();
+    then();
+    await p.page.run(1_000);
+  };
+  await home(() => p.page.tap(/^What's new/, ".lobby-talk-row"));
+  check("another card", !!p.page.$(NEWS) && !p.page.$(NOTE) && p.page.storage.getItem(NOTE_KEY) === null);
+  p.escape();
+  await p.page.run(1_000);
+  check("nor right after it", !p.page.$(NOTE));
+  await home(() => p.page.$(".launch")!.click());
+  check("a launch pressed at once", !p.page.$(NOTE) && p.hook.state !== "menu", p.hook.state);
+  for (let i = 0; i < 60 && p.hook.state !== "playing"; i++) await p.page.run(100);
+  await p.page.run(1_000);
+  check("nor in flight", p.hook.state === "playing" && !p.page.$(NOTE));
+  await p.crash(900, 60);
+  await p.base();
+  p.escape(); // PATROL COMPLETE
+  await p.page.run(1_000);
+  check("the third run brings it", !!p.page.$(NOTE), p.text());
+});
+
+await test("note: another pilot on the page by then, or a session another tab replaced: nothing", async () => {
+  for (const how of ["signed out", "another tab"]) {
+    const p = await Pilot.open({ ui: false, note: true, v2: true });
+    await p.launch();
+    await p.crash(900, 60);
+    await p.base();
+    if (how === "signed out") p.page.window.__orionApi.signIn = {};
+    else p.page.storage.setItem("orion.session", "tok-other");
+    await p.page.run(1_000);
+    check(`${how}: nothing`, !p.page.$(NOTE) && p.page.storage.getItem(NOTE_KEY) === null);
+  }
+});
+
+await test("note: a device that cannot remember it never shows it", async () => {
+  const p = await Pilot.open({ ui: false, note: true, v2: true });
+  const set = p.page.storage.setItem.bind(p.page.storage);
+  p.page.storage.setItem = (k: string, v: string) => {
+    if (k === NOTE_KEY) throw new Error("full");
+    set(k, v);
+  };
+  await flyHome(p);
+  check("nothing", !p.page.$(NOTE) && !!p.page.$(".daily-lobby"));
+});
+
+await test("note: never in the app, on its play page or its web lobby", async () => {
+  const play = await Pilot.open({ ui: false, note: true, v2: true, app: "?nativePlay=daily&nativeAuto=stick" });
+  for (let i = 0; i < 60 && play.hook.state !== "playing"; i++) await play.page.run(100);
+  await play.crash(900, 60);
+  await play.page.run(3_000);
+  check("play page: saved, no note", play.server.filed.length === 1 && !play.page.$(NOTE), play.server.filed);
+  const shell = await Pilot.open({ ui: false, note: true, v2: true, app: "?shell=1&appv=1.2&sessions=1" });
+  check("web lobby in the app", !!shell.page.$(".daily-lobby"), shell.text());
+  await flyHome(shell);
+  check("web lobby: saved, no note", shell.server.filed.length === 1 && !!shell.page.$(".daily-lobby") && !shell.page.$(NOTE), shell.text());
+});
+
 {
   where = "source";
   const css = readFileSync(join(ROOT, "src/style.css"), "utf8");
@@ -1318,6 +1536,7 @@ await test("What's new when the feed is down: a card, never a blank press", asyn
   check("the contact layout never reaches the old debrief form", contactCss.length > 0 && contactCss.every((s) => s.includes(".feedback-screen.creator-contact")), contactCss.join(" | "));
   check("contact fields fill the screen's own padding, to a readable width", /\.creator-contact > :is\([^)]*\) \{\s*width: 100%;\s*max-width: 480px;/.test(css));
   check("the news card scrolls inside a short screen", /\.field-update-modal \{\s*max-height: calc\(100dvh - 24px\);\s*overflow-y: auto/.test(css));
+  check("reduced motion stops the note's pop", /prefers-reduced-motion: reduce\)\s*\{\s*\.creator-note\s*\{\s*animation: none/.test(css));
   check("the talk row is not hidden on phones", !/\.lobby-talk-row\s*\{[^}]*display:\s*none/.test(css));
 }
 

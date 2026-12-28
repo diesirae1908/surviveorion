@@ -458,6 +458,49 @@ try {
   await at(EVENING); // the switch can only be set from the day it is
   await safe(true);
 
+  // ---- ui.lobby creatorNote: the reply to a ranked save says when the note from Lucas is due ----
+  {
+    const lobby = (enabled, params = {}) => server.setFlag("ui.lobby", enabled, D, params);
+    /** A pilot with `days` earlier patrol days, two runs on each. */
+    const regular = async (days) => {
+      const p = await pilot();
+      const { id } = sql(`SELECT id FROM users WHERE callsign = ?`, p.callsign)[0];
+      for (let d = 1; d <= days; d++) {
+        const day = new Date(Date.parse(D) - d * DAY).toISOString().slice(0, 10);
+        for (const later of [0, 3600_000]) {
+          sql(
+            `INSERT INTO scores (user_id, score, time_survived, kills, max_multiplier, mode, game_mode, daily_date, created_at) VALUES (?, 500, 40, 5, 1, 'desktop', 'classic', ?, ?)`,
+            id, day, Date.parse(`${day}T20:00:00Z`) + later,
+          );
+        }
+      }
+      return p;
+    };
+    const saved = async (p, over) => send(p, await fly(p, over));
+    const plain = await saved(await regular(9));
+    check("note: no switch row, no word of it", plain.status === 200 && !("creatorNote" in plain.body), plain.body);
+    await lobby(true, { creatorContact: true });
+    const old = await saved(await regular(9));
+    check("note: lobby on, note off: the same reply", old.status === 200 && JSON.stringify(Object.keys(old.body)) === JSON.stringify(Object.keys(plain.body)), old.body);
+    await lobby(false, { creatorNote: true });
+    check("note: lobby off: off", !("creatorNote" in (await saved(await regular(9))).body));
+    await lobby(true, { creatorNote: true });
+    const six = await regular(5);
+    const sixth = [await saved(six), await saved(six)];
+    check("note: the sixth day, flown twice: not yet", sixth.every((r) => r.status === 200 && !("creatorNote" in r.body)), sixth);
+    const seven = await regular(6);
+    const seventh = await saved(seven);
+    check("note: the seventh day: due", seventh.status === 200 && seventh.body.creatorNote === true, seventh.body);
+    const classic = await saved(seven, { daily: false, dailyDate: undefined });
+    check("note: never with a run that is no Daily", classic.status === 200 && !("creatorNote" in classic.body), classic);
+    const me = await server.call("GET", "/api/me", undefined, seven.token);
+    const seen = await server.call("GET", `/api/players/${seven.callsign}`, undefined, six.token);
+    check("note: nothing in the pilot's own profile or in what others see", me.status === 200 && seen.status === 200 && !/creatorNote|daysFlown/i.test(JSON.stringify([me.body, seen.body])), [me, seen]);
+    await lobby(true, { creatorNote: true, creatorNoteDays: 2 });
+    check("note: the days are the switch's", !("creatorNote" in (await saved(await regular(0))).body) && (await saved(await regular(1))).body.creatorNote === true);
+    await lobby(false);
+  }
+
   // ---- midnight, and the end of a receipt ----
   for (const late of [false, true]) {
     for (const tokenless of [false, true]) {

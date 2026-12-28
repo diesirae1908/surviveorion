@@ -149,6 +149,7 @@ import {
   saveControlPrefs,
   saveKeyBindings,
   saveSettings,
+  consumeCreatorNote,
   consumePatrolCompletePopup,
   hasShownPatrolComplete,
   markPatrolCompleteShown,
@@ -1285,6 +1286,8 @@ let activeFlight: {
   counted?: { signIn: SignIn; date: string; used: number; best: number; sent: Set<object> };
   /** Its result, once a Daily reply confirmed it filed: the number it carries can still move (keepLaunchOrder). */
   confirmed?: FinishedRun;
+  /** ui.lobby creatorNote: its save said the note is due, for this sign-in. Cleared once it has been considered. */
+  creatorNote?: SignIn;
   /** A free loss: its attempt was handed back, whatever was launched since. */
   refunded?: boolean;
   /**
@@ -1433,7 +1436,7 @@ interface FinishedRun {
 const MIN_FILED_SECONDS = 3;
 /** The run whose result screen is up; null once the pilot leaves it. */
 let finishedRun: FinishedRun | null = null;
-/** ui.lobby dayReport: the last ranked result of this page, the flight it came from and the sign-in it ended under. */
+/** ui.lobby dayReport and creatorNote: the last ranked result of this page, the flight it came from and the sign-in it ended under. */
 let reportFlight: { finished: FinishedRun; flight: typeof activeFlight; signIn: SignIn | null } | null = null;
 /** ui.lobby dayReport: the signed-in account's server history as the lobby last read it, and the sign-in it was read under. */
 let reportHistory: { signIn: SignIn | null; entries: Array<{ date: string; best: number; runs?: number }> } | null = null;
@@ -2070,6 +2073,7 @@ function openMenu(extra: boolean): void {
     readLobby(extra);
     maybeShowPatrolComplete(false);
     maybeAskForReview();
+    maybeShowCreatorNote();
     return;
   }
   bestScore = loadBestScore(pendingGameMode);
@@ -3780,14 +3784,42 @@ function maybeShowPatrolComplete(fromGameOver: boolean): void {
     fairness: todayFairness()?.enforceForGold === true,
     unrankedOpen: unrankedDailyUnlocked(),
     showGoldOffer: goldOfferAvailable(),
-    onDismiss: () => maybeAskForReview(),
+    onDismiss: afterPatrolComplete,
     ...(reporting ? { report: todayReportView() } : {}),
   });
 }
 
-// --- ui.lobby day report, Talk to the creator, What's new (website only, independent of gameplay) ---
+/** PATROL COMPLETE was put away: what waited for the lobby to be calm. */
+function afterPatrolComplete(): void {
+  maybeAskForReview();
+  maybeShowCreatorNote();
+}
 
-/** The layer's three switches on this page now. Never in the app builds. */
+// --- ui.lobby day report, Talk to the creator, What's new, note from Lucas (website only, independent of gameplay) ---
+
+/** Let the lobby paint, and a quick launch go first, before a card opens by itself. */
+const CREATOR_NOTE_DELAY_MS = 700;
+
+/**
+ * ui.lobby creatorNote: the note from Lucas, once per pilot on this device, on the lobby after a ranked run whose
+ * save said it is due. Considered once per run: if anything else has the screen by then, a later run brings it.
+ */
+function maybeShowCreatorNote(): void {
+  if (ui.hasPatrolComplete()) return; // putting it away asks again
+  const last = reportFlight;
+  const signIn = last?.flight.creatorNote;
+  if (!last || !signIn) return;
+  last.flight.creatorNote = undefined;
+  window.setTimeout(() => {
+    if (!dayFeatures().creatorNote || PREVIEW_ACTIVE || reportFlight !== last || last.flight.capped) return;
+    if (state !== "menu" || launchCheck || briefingOpen || community.isOpen || !ui.lobbyInFront()) return;
+    if (api.signIn !== signIn || !api.signedIn || api.joinedAt === null || sessionElsewhere()) return;
+    if (!consumeCreatorNote(api.joinedAt)) return;
+    ui.showCreatorNote({ challenge: !!challengeShareExtras(null).challengeUrl && !!pilotDay()?.best });
+  }, CREATOR_NOTE_DELAY_MS);
+}
+
+/** The layer's switches on this page now. Never in the app builds. */
 function dayFeatures(): ReturnType<typeof dayUiFeatures> {
   return dayUiFeatures(clientFlagsSnapshot(PREVIEW_FLAGS).lobby, IS_NATIVE_PLAY || isAppBinary());
 }
@@ -3943,7 +3975,7 @@ function maybeShowClosedPatrol(): boolean {
     fairness: todayFairness(finished.day)?.enforceForGold === true,
     unrankedOpen: false,
     showGoldOffer: goldOfferAvailable(),
-    onDismiss: () => maybeAskForReview(),
+    onDismiss: afterPatrolComplete,
     report: {
       report: buildDayReport({
         date: finished.day,
@@ -4968,6 +5000,7 @@ function submitRun(finished: FinishedRun): void {
     }
     saved = true;
     noteCounted(result.daily);
+    if (result.creatorNote === true && finished.countsToday) flight.creatorNote = session;
     // The profile can be in while another tab's pilot had the stored day: this flight joins its own day before the reply is applied.
     if (flight.early && flight.early === earlyFlights() && api.joinedAt !== null) pilotDay();
     const early = finished.countsToday && finished === latestDailyResult ? flight.early : undefined;

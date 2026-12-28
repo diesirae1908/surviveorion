@@ -3145,6 +3145,52 @@ button.link-btn.creator-contact-link {
   padding-right: 16px;
 }
 
+/* ui.lobby creatorNote: the note from Lucas, on the same card. It opens over the lobby, and so does the contact form
+   from it: both go above the lobby's tab bar (z-index 20), which would cover their last buttons on a short screen. */
+#creator-note-catcher,
+.daily-lobby ~ .feedback-overlay {
+  z-index: 21;
+}
+
+.creator-note-body {
+  color: var(--orion-flare);
+  font-size: 16px;
+  line-height: 1.5;
+  letter-spacing: var(--orion-tracking-body);
+}
+
+.creator-note-body p {
+  margin: 0 0 10px;
+}
+
+.creator-note-body p:last-child {
+  margin-bottom: 0;
+}
+
+.creator-note-mail {
+  color: var(--orion-gold);
+  overflow-wrap: anywhere;
+}
+
+.creator-note .share-btn {
+  width: 100%;
+  min-width: 0;
+}
+
+@media (max-height: 520px) and (orientation: landscape) {
+  .creator-note {
+    width: min(620px, 94vw);
+    gap: 8px;
+    padding: 16px 24px 8px;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .creator-note {
+    animation: none;
+  }
+}
+
 @media (min-width: 900px) {
   .screen.menu.daily-lobby {
     display: grid;

@@ -4,6 +4,27 @@ Newest first. Every substantive change gets a dated entry here (what changed,
 why, commit hash, follow-ups), committed together with the work. See
 `AGENTS.md` -> "Recording your work".
 
+## 2026-12-27 PT | A one-time note from Lucas to regular pilots, off by default
+
+Not deployed, on `feat/orion-keep-pilot`, over the entry below. Website only. No game, score, billing or Swift change. Commit: the one that carries this entry.
+
+**Why.** Lucas wants regulars to write to him and to share the game. No player emails are stored.
+
+**What changed**
+- **Switch.** Two new `ui.lobby` params: `creatorNote` (default false) and `creatorNoteDays` (default 7, from 1 to 365). A row is stored whole, so a new row must repeat the params already on.
+- **Server.** With the switch on, the reply to a pilot's own ranked save carries `creatorNote: true` once they have flown that many different patrol days (`countPatrolDaysFlown`). Several runs on one patrol are one day. An archive replay or a rehearsal is none. With the switch off nothing is counted and the reply is unchanged. It is in no profile.
+- **Page.** The note opens back in the lobby, after a ranked run that was saved, and after PATROL COMPLETE is put away if that card shows. Never over the result, another card, a launch or a flight. If something else has the screen, a later run brings it.
+- **Once per pilot and device.** It is marked as shown before it opens. A browser that cannot store the mark never shows it.
+- **Actions.** The mail link, Talk to the creator (only with `creatorContact` on, and the words follow), the lobby's own share with the pilot's challenge link (only when that link is ready), and Close.
+- The note, and the contact form opened from it, sit above the lobby's tab bar.
+- Privacy page: one sentence on the days played and the mark.
+
+**Tests.** `test:day-report-page` (cases named `note`), `test:safe-retry-server` (the reply, over HTTP), `test:server-daily-history` (the count), `test:day-report` (defaults and bounds).
+
+**Follow-ups**
+- On a phone held sideways, the tab bar still covers the foot of the older cards (PATROL COMPLETE, What's new). Not changed here.
+- A pilot who plays on two devices can see the note once on each.
+
 ## 2026-12-27 PT | A guest keeps their pilot past 30 days
 
 Not deployed, over a8c7349, on `feat/orion-keep-pilot`. A bug fix, so no switch. No game, score, billing or Swift change. Commit: the one that carries this entry.
