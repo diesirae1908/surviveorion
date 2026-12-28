@@ -1,14 +1,15 @@
-import { DRONE, PICKUPS, SHIP, type PowerId } from "../config";
+import { DRONE, OPENING, PICKUPS, SHIP, SPAWNER, type PowerId } from "../config";
 import { ambientSpawnRate } from "../enemies";
 import { hashString } from "../math";
 import {
   mutatorAmbientRateScale,
   mutatorExtraPowerIds,
+  mutatorFormationsOnly,
   mutatorPickupHoldOne,
   mutatorPickupPairs,
   mutatorPowerWeights,
 } from "../mutators";
-import type { SpawnTelegraph, World } from "../types";
+import type { Drone, SpawnTelegraph, World } from "../types";
 import { chargerPostAt, lockTimeAt, spawnCharger, type Charger, type ChargerStats } from "./charger";
 import type { LabEvent, RhythmPhase } from "./events";
 import { CHARGER, RHYTHM } from "./tuning";
@@ -49,6 +50,10 @@ import { CHARGER, RHYTHM } from "./tuning";
  *   - a zero-ambient day (formation, creature and Flood days) gets no
  *     director drones and no extra ambient, and the extra ambient scales
  *     with the day's ambient rate;
+ *   - a formation-only day (`mutatorFormationsOnly`: GREAT WALL, YEAR OF THE
+ *     SERPENT) keeps its own formation clock from the start, since formations
+ *     are its only drones, and its first serpent train flies straight in. The
+ *     reliefs still hold that clock;
  *   - power placements (the opening orb, the 22.6 s drop, relief drops) only
  *     happen on a day whose drop table is the standard one, and their power
  *     and spot come from the date (`courseDrop`), never from what the pilot
@@ -277,6 +282,8 @@ export class Director {
   private seenTelegraphs = new WeakSet<object>();
   /** Drones that already took their pace (each one exactly once). */
   private paced = new WeakSet<object>();
+  /** The head of a formation-only day's first train, while it flies in; null once it has, undefined before. */
+  private firstTrain: Drone | null | undefined = undefined;
   phase: RhythmPhase = "launch";
   /** Patterns started this flight, for the recap and tests. */
   readonly log: { at: number; what: string; x?: number; y?: number }[] = [];
@@ -324,8 +331,10 @@ export class Director {
     if (w.phase !== "playing") return;
     if (this.shared) this.clearPops(dt);
     const t = w.time;
-    // the first engine formation waits for the learn window (never dropped)
-    if (t < RHYTHM.firstFormationAt) {
+    // the first engine formation waits for the learn window (never dropped),
+    // unless formations are all the day has
+    const ownClock = this.formationsOnly;
+    if (!ownClock && t < RHYTHM.firstFormationAt) {
       w.formationTimer = Math.min(w.formationTimer, w.nextFormationDelay - (RHYTHM.firstFormationAt - t));
     }
     if (arrivalsSuppressed(t)) {
@@ -341,7 +350,7 @@ export class Director {
     // minute (the clock alone: the course stays the same whatever the pilot does)
     const fk = formationScale(t);
     if (fk < 1) {
-      w.formationTimer -= (1 - fk) * dt;
+      if (!ownClock) w.formationTimer -= (1 - fk) * dt;
       w.assemblyTimer += (1 - fk) * dt;
     }
     if (this.recovering) {
@@ -411,6 +420,65 @@ export class Director {
     return !this.shared || mutatorAmbientRateScale() > 0;
   }
 
+  /** Shared mode on a day whose only drones are its formations. */
+  private get formationsOnly(): boolean {
+    return this.shared && mutatorFormationsOnly();
+  }
+
+  /**
+   * A formation-only day's first serpent train. A train starts far outside the
+   * view and wanders from its first step, so it could take 13 s to show up.
+   * This one starts just outside the view on its own line to the pilot, and its head holds
+   * that line until it is in view. Then it wanders like any other. No draw: the
+   * engine already spent the train's own.
+   */
+  private bringFirstTrain(): void {
+    const w = this.world;
+    if (this.firstTrain === undefined) {
+      if (!w.events.some((e) => e.type === "formation" && e.kind === "serpent")) return;
+      const train = w.drones.filter((d) => d.formation === "serpent");
+      this.firstTrain = train[0] ?? null;
+      if (this.firstTrain) this.lineUpTrain(train);
+    }
+    const head = this.firstTrain;
+    if (!head) return;
+    const outside = Math.abs(head.x) >= w.viewW / 2 || Math.abs(head.y) >= w.viewH / 2;
+    if (outside && head.alive && head.scriptMode) return;
+    head.scriptWander = SPAWNER.formations.serpent.wander;
+    this.firstTrain = null;
+  }
+
+  /**
+   * Put a train that just spawned in single file on its line to the pilot, the
+   * head RHYTHM.firstTrainApproach outside the view along it. A pilot beside the
+   * wall it would come through gets it from across the field instead.
+   */
+  private lineUpTrain(train: Drone[]): void {
+    const w = this.world;
+    const s = w.ship;
+    const head = train[0];
+    const dist = Math.hypot(head.x - s.x, head.y - s.y) || 1;
+    // how far from the pilot a line in direction (x, y) leaves the view
+    const edge = (x: number, y: number): number =>
+      Math.min(x === 0 ? Infinity : (Math.sign(x) * w.viewW / 2 - s.x) / x, y === 0 ? Infinity : (Math.sign(y) * w.viewH / 2 - s.y) / y);
+    let ux = (head.x - s.x) / dist;
+    let uy = (head.y - s.y) / dist;
+    const off = Math.hypot(s.x, s.y);
+    if (off > 0.5 && edge(ux, uy) + RHYTHM.firstTrainApproach < OPENING.telegraphMinDistance) {
+      ux = -s.x / off;
+      uy = -s.y / off;
+    }
+    const start = edge(ux, uy) + RHYTHM.firstTrainApproach;
+    train.forEach((d, i) => {
+      const at = start + SPAWNER.formations.serpent.spacing * i;
+      d.x = d.prevX = s.x + ux * at;
+      d.y = d.prevY = s.y + uy * at;
+    });
+    head.scriptDirX = -ux;
+    head.scriptDirY = -uy;
+    head.scriptWander = 0;
+  }
+
   /**
    * Shared mode: a director drone that pops this tick never lands on the
    * pilot. It moves straight out to SHARED_POP_CLEARANCE (inside the field),
@@ -478,6 +546,7 @@ export class Director {
   after(): void {
     const w = this.world;
     if (w.phase === "playing") this.spaceEngineTelegraphs();
+    if (this.firstTrain !== null && this.formationsOnly) this.bringFirstTrain();
     if (this.slow.length > 0) {
       for (const e of w.events) {
         if (e.type !== "droneSpawn") continue;

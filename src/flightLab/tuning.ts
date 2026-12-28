@@ -156,6 +156,11 @@ export const RHYTHM = {
   launchStandoff: 3.2,
   /** No engine formation before this flight time (the first one waits, it is not dropped). */
   firstFormationAt: 16,
+  /**
+   * The Daily on a formation-only day: the first serpent train starts this
+   * far outside the view along its line in (world units), about 3 s of flight.
+   */
+  firstTrainApproach: 3,
   /** Extra ambient spawns per second layered on the engine ramp. */
   learnExtra: 0,
   intenseExtra: 0.5,

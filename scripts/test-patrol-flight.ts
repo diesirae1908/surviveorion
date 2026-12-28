@@ -16,7 +16,7 @@ import { spawn } from "node:child_process";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
-import { DRONE, FIXED_DT, LIGHTHOUSE, PICKUPS, SHIP, SPAWNER } from "../src/config";
+import { DRONE, FIXED_DT, LIGHTHOUSE, OPENING, PICKUPS, SHIP, SPAWNER } from "../src/config";
 import { updateSpawner } from "../src/enemies";
 import { createWorld, tick } from "../src/gameState";
 import { rulesFromDefaults, dailyFlightRules, type RunRules } from "../src/flags";
@@ -28,7 +28,9 @@ import {
   clearActiveMutators,
   getMutatorsForDateStr,
   mutatorAmbientRateScale,
+  mutatorFloodSurgeActive,
   mutatorForceAssemblyKind,
+  mutatorFormationsOnly,
   mutatorMenagerieActive,
   mutatorPickupHoldOne,
   mutatorViewScale,
@@ -41,7 +43,7 @@ import { SHARED_CHARGER_KILL_SCALE, spawnCharger } from "../src/flightLab/charge
 import { SHARED_POP_CLEARANCE, labRng, standardDropDay } from "../src/flightLab/director";
 import { hostileScale } from "../src/flightLab/focus";
 import { FOCUS_CROWD, slowedCrowd } from "../src/flightLab/labView";
-import { FOCUS } from "../src/flightLab/tuning";
+import { FOCUS, RHYTHM } from "../src/flightLab/tuning";
 import type { InputState } from "../src/input";
 import type { SpawnTelegraph, World } from "../src/types";
 // @ts-expect-error plain JS server module, no types
@@ -517,6 +519,156 @@ check("pops: the clearance a shared pop keeps is wider than contact", SHARED_POP
   for (let i = 0; i < 600; i++) step(off, moveInput(1, 0));
   check("randomness: with the switch off the engine still draws the page's own, as before", draws > 0 && !off.w.flightCourse);
   Math.random = seedless;
+}
+
+// ---------------------------------------------------------------- the opening is never empty
+//
+// Dec 27, 2026: on a day whose only drones are its formations, the flight held
+// and slowed the formation clock, and the field stayed without a drone for 40 s
+// or more. Every day is flown on both fields. In view = inside the field's box.
+{
+  const FIRST_BY = { formationsOnly: 8, flood: 11, other: 3 };
+  const EMPTY_MAX = 10;
+  const SCHEDULE_FROM = "2026-12-27";
+  const SCHEDULE_DAYS = 80;
+  type Kind = keyof typeof FIRST_BY;
+  // read off the pool's own numbers, not the helper under test: a wrong helper must not move a day to another bound
+  const kindOf = (): Kind =>
+    mutatorFloodSurgeActive() ? "flood" : mutatorAmbientRateScale() === 0 && mutatorForceAssemblyKind() === null && !mutatorMenagerieActive() ? "formationsOnly" : "other";
+  const inView = (w: World, p: { x: number; y: number }): boolean => Math.abs(p.x) < w.viewW / 2 && Math.abs(p.y) < w.viewH / 2;
+  const pilots: Record<string, (w: World) => InputState> = {
+    still: () => moveInput(0, 0),
+    drifting: (w) => moveInput(Math.sin(w.time * 0.37) - w.ship.x * 0.05, Math.cos(w.time * 0.23) - w.ship.y * 0.05, 5),
+    "in a corner": () => moveInput(1, 1, 8),
+  };
+  interface Opening {
+    kind: Kind;
+    first: number;
+    empty: number;
+    /** Formation times in the first minute. */
+    formations: number[];
+  }
+  const open = (date: string, portrait: boolean, pilot: string, flight = true): Opening => {
+    const r = daily(date, flight ? withFlight() : plain(), AMBIENT, fakeFx(), portrait);
+    const o: Opening = { kind: kindOf(), first: Infinity, empty: 0, formations: [] };
+    let gap = 0;
+    for (let i = 0; i < Math.round(60 / FIXED_DT); i++) {
+      r.w.ship.shieldIFrames = 1e9;
+      step(r, pilots[pilot](r.w), (w) => {
+        for (const e of w.events) if (e.type === "formation") o.formations.push(w.time);
+      });
+      const drone = r.w.drones.some((d) => d.alive && !d.allied && inView(r.w, d));
+      if (drone && o.first === Infinity) o.first = r.w.time;
+      gap = drone || (r.pf.current?.chargers ?? []).some((c) => inView(r.w, c)) ? 0 : gap + FIXED_DT;
+      o.empty = Math.max(o.empty, gap);
+    }
+    return o;
+  };
+
+  // every real date of the schedule from Dec 27, as flown with the overlay
+  // entries off and on, then one day per pool entry
+  const from = Date.parse(SCHEDULE_FROM);
+  const real = Array.from({ length: SCHEDULE_DAYS }, (_, k) => new Date(from + k * 86400000).toISOString().slice(0, 10));
+  const flown: { date: string; overlay: boolean }[] = [];
+  for (const date of real) {
+    setOverlayGate(() => false);
+    const legacy = getMutatorsForDateStr(date).map((m) => m.id).join();
+    flown.push({ date, overlay: false });
+    setOverlayGate(() => true);
+    if (getMutatorsForDateStr(date).map((m) => m.id).join() !== legacy) flown.push({ date, overlay: true });
+  }
+  for (const d of dates) if (!real.includes(d.date)) flown.push({ date: d.date, overlay: true });
+  const late: string[] = [];
+  const empty: string[] = [];
+  const slow: string[] = [];
+  const worst: Record<Kind, { first: number; empty: number; days: number }> = {
+    formationsOnly: { first: 0, empty: 0, days: 0 },
+    flood: { first: 0, empty: 0, days: 0 },
+    other: { first: 0, empty: 0, days: 0 },
+  };
+  for (const { date, overlay } of flown) {
+    setOverlayGate(() => overlay);
+    const label = `${date} [${getMutatorsForDateStr(date).map((m) => m.id).join("+")}]`;
+    let kind: Kind = "other";
+    for (const portrait of [false, true]) {
+      const at = portrait ? "portrait" : "landscape";
+      for (const pilot of ["still", "drifting"]) {
+        const o = open(date, portrait, pilot);
+        kind = o.kind;
+        const w = worst[kind];
+        w.first = Math.max(w.first, o.first);
+        w.empty = Math.max(w.empty, o.empty);
+        if (o.first > FIRST_BY[kind]) late.push(`${label} ${at}, ${pilot}: ${o.first.toFixed(1)} s`);
+        if (o.empty > Math.max(EMPTY_MAX, FIRST_BY[kind])) empty.push(`${label} ${at}, ${pilot}: ${o.empty.toFixed(1)} s`);
+      }
+      if (kind !== "formationsOnly") continue;
+      // the day's own pace: as many formations as with the switch off, less what the reliefs hold back
+      const on = open(date, portrait, "in a corner");
+      const off = open(date, portrait, "in a corner", false);
+      if (on.first > FIRST_BY[kind]) late.push(`${label} ${at}, in a corner: ${on.first.toFixed(1)} s`);
+      const before = (o: Opening): number => o.formations.filter((t) => t < RHYTHM.lullFrom).length;
+      if (Math.abs(on.formations[0] - off.formations[0]) > 1e-6 || before(on) < before(off) - 2) slow.push(`${label} ${at}: first ${on.formations[0]?.toFixed(1)} / ${off.formations[0].toFixed(1)} s, ${before(on)} / ${before(off)} by ${RHYTHM.lullFrom} s`);
+    }
+    worst[kind].days++;
+  }
+  setOverlayGate(() => true);
+  const some = (l: string[]): string => `${l.length}: ${l.slice(0, 4).join("; ")}`;
+  check(`opening: a drone is in view by ${FIRST_BY.formationsOnly} s on a formation-only day, ${FIRST_BY.flood} s on a Flood day, ${FIRST_BY.other} s on any other (${flown.length} days from the schedule and the pool, both fields)`, late.length === 0, some(late));
+  check(`opening: the first minute never has ${EMPTY_MAX} s in a row with no enemy in view (Flood: ${FIRST_BY.flood} s)`, empty.length === 0, some(empty));
+  check("opening: a formation-only day keeps its own formation clock from the first formation on", slow.length === 0 && worst.formationsOnly.days >= 5, some(slow));
+  for (const [k, w] of Object.entries(worst)) note(`opening, ${k}: ${w.days} days, first drone by ${w.first.toFixed(1)} s, longest empty stretch ${w.empty.toFixed(1)} s`);
+
+  // the rule names days by what they fly, never by id or date
+  const only = MUTATOR_POOL.filter((m) => {
+    setActiveMutators([m], "2026-12-31");
+    return mutatorFormationsOnly();
+  }).map((m) => m.id);
+  const pick = (id: string): (typeof MUTATOR_POOL)[number] => MUTATOR_POOL.find((m) => m.id === id)!;
+  const pair = (a: string, b: string): boolean => {
+    setActiveMutators([pick(a), pick(b)], "2026-12-31");
+    return mutatorFormationsOnly();
+  };
+  check("opening: formation-only days are GREAT WALL and YEAR OF THE SERPENT, also with BLACKOUT, never beside a creature day", only.join() === "great-wall,year-of-the-serpent" && pair("blackout", "great-wall") && !pair("year-of-the-serpent", "demolition-day") && !pair("great-wall", "menagerie"), only);
+
+  // the first train, met by a pilot held anywhere, beside a wall and in a corner too
+  const bad: string[] = [];
+  let met = 0;
+  for (const date of ["2026-12-27", "2027-02-09", "2027-02-12"]) {
+    for (const portrait of [false, true]) {
+      for (const [fx, fy] of [[0, 0], [1, 0], [-1, 0], [0, 1], [0, -1], [1, 1], [-1, 1], [1, -1], [-1, -1]]) {
+        const r = daily(date, withFlight(), AMBIENT, fakeFx(), portrait);
+        const w = r.w;
+        const label = `${date} ${portrait ? "portrait" : "landscape"} ${fx},${fy}`;
+        const at = [fx * (w.viewW / 2 - 0.42), fy * (w.viewH / 2 - 0.42)];
+        let head: World["drones"][number] | undefined;
+        let heading = 0;
+        let seenAt = Infinity;
+        for (let i = 0; i < Math.round(9 / FIXED_DT) && seenAt === Infinity; i++) {
+          [w.ship.x, w.ship.y] = at;
+          w.ship.vx = w.ship.vy = 0;
+          w.ship.shieldIFrames = 1e9;
+          step(r, moveInput(0, 0));
+          if (!head && w.drones.length > 0) {
+            head = w.drones[0];
+            met++;
+            heading = Math.atan2(head.scriptDirY!, head.scriptDirX!);
+            if (w.drones.some((d) => inView(w, d))) bad.push(`${label}: pops up inside the view`);
+            const gap = Math.min(...w.drones.map((d) => Math.hypot(d.x - w.ship.x, d.y - w.ship.y)));
+            if (gap < OPENING.telegraphMinDistance - 1e-6) bad.push(`${label}: starts ${gap.toFixed(1)} from the pilot`);
+          }
+          if (!head) continue;
+          if (inView(w, head)) seenAt = w.time;
+          else if (Math.abs(Math.atan2(head.scriptDirY!, head.scriptDirX!) - heading) > 1e-9) bad.push(`${label}: turns before it is in view`);
+        }
+        if (seenAt > FIRST_BY.formationsOnly) bad.push(`${label}: in view at ${seenAt.toFixed(1)} s`);
+        const drawn = head ? Math.atan2(head.scriptDirY!, head.scriptDirX!) : 0;
+        for (let i = 0; i < 60; i++) step(r, moveInput(0, 0));
+        if (head && head.alive && head.scriptMode && Math.abs(Math.atan2(head.scriptDirY!, head.scriptDirX!) - drawn) < 1e-9) bad.push(`${label}: never wanders`);
+      }
+    }
+  }
+  check(`opening: the first train starts outside the view, flies straight in, in view by ${FIRST_BY.formationsOnly} s, is never set down within ${OPENING.telegraphMinDistance} of the pilot, then wanders (54 stands)`, bad.length === 0 && met === 54, some(bad));
+  clearActiveMutators();
 }
 
 // ---------------------------------------------------------------- bonus drops: same power, spot and time for everyone

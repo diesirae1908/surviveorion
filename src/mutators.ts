@@ -1707,6 +1707,22 @@ export function mutatorFormationsDisabled(): boolean {
   return firstOf((o) => o.formationsDisabled) === true;
 }
 
+/**
+ * True on a day with no ambient drones whose enemies are its formations (GREAT
+ * WALL, YEAR OF THE SERPENT, alone or in a Sunday pair, and any later day of
+ * that kind). Creature days and THE FLOOD bring their own enemies: false. The
+ * Daily Patrol flight reads it: slowing formations there empties the field.
+ */
+export function mutatorFormationsOnly(): boolean {
+  return (
+    mutatorAmbientRateScale() === 0 &&
+    !mutatorFormationsDisabled() &&
+    !mutatorFloodSurgeActive() &&
+    !mutatorMenagerieActive() &&
+    mutatorForceAssemblyKind() === null
+  );
+}
+
 /** THE FLOOD only: whether the metronome pops should be running. */
 export function mutatorFloodSurgeActive(): boolean {
   return active.some((m) => m.overrides.floodSurgeActive);

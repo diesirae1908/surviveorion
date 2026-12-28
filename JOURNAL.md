@@ -4,6 +4,33 @@ Newest first. Every substantive change gets a dated entry here (what changed,
 why, commit hash, follow-ups), committed together with the work. See
 `AGENTS.md` -> "Recording your work".
 
+## 2026-12-28 PT | Formation-only days: the patrol flight no longer opens on an empty field
+
+Not deployed, on `fix/orion-empty-opening`, over f0223f5, per Sam's brief. A bug fix, so no switch. No score, server, registry, schedule, ordinary-day or Swift change. Commit: the one that carries this entry.
+
+**Why.** On Dec 27 (YEAR OF THE SERPENT + BLACKOUT) Lucas flew 30 to 40 seconds with no enemy but one charger at a time. That day has no ambient drones. The flight held the first formation to 16 s and slowed the formation clock on top, so the first train came at 40.8 s instead of 4.0 s. GREAT WALL had the same fault.
+
+**What changed**
+- `mutatorFormationsOnly()` (`src/mutators.ts`): true when a day has no ambient drones and its enemies are its formations. It reads what the day flies, never an id or a date. Creature days and THE FLOOD are out, alone or in a pair.
+- `Director.before`: on such a day the formation clock runs at the day's own pace. Chargers, FOCUS, reliefs, the evolution clock and the first minute's drone speed are as before.
+- `Director.bringFirstTrain`: the first serpent train starts at most 3 units outside the view and its head flies straight in, then wanders. If the pilot is beside the wall it would come through, it comes from across the field. No seeded draw.
+
+**Result.** Flight on, drifting pilot, landscape / portrait, first drone in view: Dec 31 GREAT WALL 43.4 / 43.3 s before, 5.7 / 5.7 s now. Jan 10 SERPENT 52.2 / 49.8 s before, 7.1 / 7.1 s now. Over 400 days and four pilots it is never later than 7.1 s on such a day.
+
+**Unchanged, step for step.** 847 flights of 120 s compared with f0223f5, full precision: ordinary, creature and Flood days with the flight, every day with the switch off, archive days, Classic, Iron Rain, Training and First Flight. Only the 44 flights of formation-only days with the flight on differ.
+
+**Difficulty (autopilot, 12 steering styles, both fields, median survival).** SERPENT, 17 days: 33.5 s switch off, 114.5 s old flight, 47.1 s now. GREAT WALL, 15 days: 32.3 / 88.9 / 33.6 s. Close to or softer than the switch-off day overall, but single days move both ways. **Dec 31 in portrait is harsher for this pilot: 18.9 s now, 31.8 s switch off.** It is the same without the chargers, and with evolutions or drone speed at their own pace. Not tuned.
+
+**Generation and open tabs.** `ENGINE_GEN` stays 4: only a new switch param takes a new generation, and a live day was corrected the same way before (CLOAK, Nov 17). A tab or app build still on the old code flies the old, empty opening on the same board, with the same stamp, so the day report cannot tell them apart. Scores are accepted either way.
+
+**Tests.** `test:patrol-flight`, cases named `opening`: 80 real dates and one day per pool entry, both fields. A drone in view by 8 s (Flood 11 s, any other day 3 s), and never 10 s with no enemy in the first minute (Flood 11 s). Four of the five fail with the old director. 300 s sweep 454/0.
+
+**Limitations and follow-ups**
+- Ordinary days still get their first formation at 40.8 s. That pace was approved with ambient drones around.
+- THE FLOOD shows its first drone at 8 to 9 s with a pilot in the open, up to 13 s for one in a corner. Close to its opening without the flight. Not changed.
+- With the switch off, SERPENT trains still take up to 17 s to show up.
+- Not looked at in a browser or on a phone.
+
 ## 2026-12-27 PT | A one-time note from Lucas to regular pilots, off by default
 
 Not deployed, on `feat/orion-keep-pilot`, over the entry below. Website only. No game, score, billing or Swift change. Commit: the one that carries this entry.
