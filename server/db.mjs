@@ -691,6 +691,9 @@ export const isGuestUser = (user) => !user.pass_hash && !user.google_sub && !use
 
 /** A guest's session is extended at most this often: one write a day, however much they play. */
 const SESSION_EXTEND_EVERY_MS = 24 * 3600 * 1000;
+/** After a failed extension no session is extended for this long: a locked database makes each try wait for it. */
+const SESSION_EXTEND_BACKOFF_MS = 60_000;
+let sessionExtendFailedAt = -Infinity;
 
 /**
  * The user a live session belongs to, or null. A guest's session moves to 30 days from now while they
@@ -707,10 +710,12 @@ export function getSessionUser(token) {
     .get(token, now);
   if (!row) return null;
   const { session_expires_at: expiresAt, ...user } = row;
-  if (isGuestUser(user) && expiresAt <= now + SESSION_TTL_MS - SESSION_EXTEND_EVERY_MS) {
+  const due = expiresAt <= now + SESSION_TTL_MS - SESSION_EXTEND_EVERY_MS;
+  if (due && isGuestUser(user) && Math.abs(now - sessionExtendFailedAt) >= SESSION_EXTEND_BACKOFF_MS) {
     try {
       db.prepare(`UPDATE sessions SET expires_at = ? WHERE token = ? AND expires_at > ?`).run(now + SESSION_TTL_MS, token, now);
     } catch (e) {
+      sessionExtendFailedAt = Date.now();
       console.error("guest session not extended:", e?.message ?? e); // still valid: the request goes on
     }
   }

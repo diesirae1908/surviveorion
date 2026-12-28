@@ -11,6 +11,7 @@ import http from "node:http";
 import net from "node:net";
 import os from "node:os";
 import path from "node:path";
+import { DatabaseSync } from "node:sqlite";
 import { fileURLToPath } from "node:url";
 
 const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "orion-guest-"));
@@ -120,6 +121,37 @@ Date.now = realNow; // the pilots above are still signed in then
 store.db.prepare(`UPDATE sessions SET expires_at = ? WHERE token = ?`).run(T0 - 1, dailyToken);
 store.purgeExpiredSessions();
 check("session: and it is pruned as before", expiry(dailyToken) === undefined && expiry(idleToken) !== undefined);
+
+// a database locked by another process: each try waits for the lock, so after one failure none is made for a minute
+{
+  const [a, b] = [guest("LockedOne"), guest("LockedTwo")];
+  const minute = 1 / 1440;
+  at(5);
+  const lock = new DatabaseSync(dbPath);
+  lock.exec("BEGIN IMMEDIATE");
+  store.db.exec("PRAGMA busy_timeout = 20");
+  console.error = () => said++;
+  said = 0;
+  let known = 0;
+  for (let i = 0; i < 10; i++) for (const t of [a, b]) known += store.getSessionUser(t) ? 1 : 0;
+  check("session: with the database locked every request goes on, and one try is made for all of them", known === 20 && said === 1, [known, said]);
+  at(5 + 0.9 * minute);
+  store.getSessionUser(b);
+  check("session: none before a minute is over", said === 1, said);
+  at(5 + 1.1 * minute);
+  store.getSessionUser(b);
+  store.getSessionUser(a);
+  check("session: then one more", said === 2, said);
+  lock.exec("ROLLBACK");
+  lock.close();
+  at(5 + 2.2 * minute);
+  store.getSessionUser(a);
+  store.getSessionUser(b);
+  check("session: and once it is free both are extended", [a, b].every((t) => Math.abs(expiry(t) - (Date.now() + 30 * DAY_MS)) < 1000) && said === 2, said);
+  console.error = logged;
+  store.db.exec("PRAGMA busy_timeout = 5000");
+  Date.now = realNow;
+}
 
 for (const { token, u } of registered) {
   at(0);

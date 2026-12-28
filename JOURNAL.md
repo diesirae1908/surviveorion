@@ -32,10 +32,11 @@ Not deployed, over a8c7349, on `feat/orion-keep-pilot`. A bug fix, so no switch.
 **Why.** A guest was signed out exactly 30 days after creating a name, even when playing every day. The page then looked like a new visitor's, and many made a new name and lost their history.
 
 **What changed**
-- **Server (`getSessionUser` in `server/db.mjs`).** While a guest uses their session, its end moves to 30 days from now, with at most one write per session per day. An ended session stays ended. Registered pilots keep the end their session was created with. If the write fails, the request goes on.
+- **Server (`getSessionUser` in `server/db.mjs`).** While a guest uses their session, its end moves to 30 days from now, with at most one write per session per day. An ended session stays ended. Registered pilots keep the end their session was created with. If the write fails, the request goes on, and no session is extended for the next minute (one shared value), as each try on a locked database waits for the lock.
 - **Website (`src/api.ts`).** When the stored session is refused at startup, the page reopens that same guest through the existing reopen route, with the secret the device already holds. The callsign comes from a new device note, `orion.guestPilot`, written whenever a guest's profile loads and bound to that one session.
 - It tries once per page, for 3 seconds at most. The menu does not wait for it. A launch pressed in that time does.
-- It never runs after a sign-out, a deletion, a password upgrade, any sign-in made here or in another tab, or in the app. It asks for a reopen only, so it can never create a pilot. Any refusal, error or timeout ends in the sign-out there was before.
+- It never runs after a sign-out, a deletion, a password upgrade, any sign-in made here or in another tab, or in the app. It asks for a reopen only, so it can never create a pilot. Any refusal, error or timeout ends in the sign-out there was before, on that page.
+- **Only a clear no is final** (400, 409, or a reply for a new pilot). After a timeout, a lost or cut reply, a 429 or a 5xx, the note stays, marked `ended`, and the next page load tries once more. No session is stored for that: the last 12 characters of the old token stand in for it, in memory, until `/api/me` refuses them. Any sign-in, new pilot, sign-out, deletion or password upgrade since, here or in another tab, removes the note.
 - Runs launched while the session is in doubt go to the reopened pilot, or are held as before.
 
 **Tests.** `test:guest-reclaim` (session life, one write a day, no revival, registered pilots unchanged, reopen refusals) and `test:guest-save` (cases named `ended:`). The key ones fail on a8c7349.

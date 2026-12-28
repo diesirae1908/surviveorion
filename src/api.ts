@@ -271,7 +271,8 @@ const TOKEN_KEY = "orion.session";
 const GUEST_SECRET_KEY = "orion.guestSecret";
 /**
  * Whose guest session the device holds, so that the pilot can be reopened once it has ended (see
- * Api.renewGuest): `{ callsign, session }`, `session` being the end of that session's token. Website only.
+ * Api.renewGuest): `{ callsign, session }`, `session` being the end of that session's token. With `ended`, the
+ * session is gone and the reopening got no answer: the next page load asks again. Website only.
  */
 const GUEST_PILOT_KEY = "orion.guestPilot";
 /** How long a refused startup waits for its guest to be reopened before it goes on as signed out. */
@@ -280,23 +281,43 @@ const RENEW_LIMIT_MS = 3000;
 /** Enough of a token to tell it is the same one, and no use as a sign-in. */
 const tokenMark = (token: string): string => token.slice(-12);
 
-/** The guest noted for this very session, or null. Another session's note says nothing about it. */
-function notedGuest(token: string | null): string | null {
+function guestNote(): { callsign: string; session: string; ended: boolean } | null {
   try {
-    const note = JSON.parse(localStorage.getItem(GUEST_PILOT_KEY) ?? "null") as { callsign?: unknown; session?: unknown } | null;
-    return token && note?.session === tokenMark(token) && typeof note.callsign === "string" && note.callsign ? note.callsign : null;
+    const { callsign, session, ended } = JSON.parse(localStorage.getItem(GUEST_PILOT_KEY) ?? "{}") ?? {};
+    return callsign && typeof callsign === "string" && session && typeof session === "string" ? { callsign, session, ended: ended === true } : null;
   } catch {
     return null;
   }
 }
 
-/** This session is over, or no longer a guest's: its note goes, another session's stays. */
+/** The guest noted for this very session, or null. Another session's note says nothing about it. */
+function notedGuest(token: string | null): string | null {
+  const note = guestNote();
+  return token && note?.session === tokenMark(token) ? note.callsign : null;
+}
+
+/**
+ * This session is over by choice, refused for good, or no longer a guest's: its note goes, and so does one waiting
+ * for the next page load, as that wait is over with any sign-in or sign-out. Another live session's stays.
+ */
 function forgetGuest(token: string | null): void {
-  if (!notedGuest(token)) return;
+  if (!notedGuest(token) && !guestNote()?.ended) return;
   try {
     localStorage.removeItem(GUEST_PILOT_KEY);
   } catch {
     // storage unavailable: a note without its session is never used
+  }
+}
+
+/** The session was refused and nobody said its guest cannot be reopened: the next page load asks, if it has the key. */
+function retryGuest(token: string | null): void {
+  const callsign = notedGuest(token);
+  if (!callsign) return;
+  try {
+    if (!localStorage.getItem(GUEST_SECRET_KEY)) return forgetGuest(token);
+    localStorage.setItem(GUEST_PILOT_KEY, JSON.stringify({ callsign, session: tokenMark(token!), ended: true }));
+  } catch {
+    // storage unavailable: signed out for good, as before
   }
 }
 
@@ -336,7 +357,12 @@ export interface SignIn {
 export const sameSignIn = (now: SignIn, then: SignIn): boolean => now === then || now.renews === then;
 
 export class Api {
-  private token: string | null = localStorage.getItem(TOKEN_KEY);
+  /**
+   * No session is stored, but an earlier page left a guest to reopen. The end of their old token stands in for a
+   * session until /api/me has refused it, as it refused the token. Only this page holds it: none is stored.
+   */
+  private readonly endedGuest = isAppBinary() || !guestNote()?.ended ? null : guestNote()!.session;
+  private token: string | null = localStorage.getItem(TOKEN_KEY) ?? this.endedGuest;
   user: UserInfo | null = null;
   /** Replaced on sign-in and sign-out. */
   signIn: SignIn = {};
@@ -410,6 +436,7 @@ export class Api {
    */
   get sessionReplaced(): boolean {
     const stored = localStorage.getItem(TOKEN_KEY);
+    if (!stored && this.token && this.token === this.endedGuest) return false;
     return stored !== this.token && !(!this.token && !!stored && stored === this.deadToken);
   }
 
@@ -467,7 +494,8 @@ export class Api {
 
   /**
    * /api/me refused a token that never named an account on this page. If it was a guest's own, known to this
-   * device, their pilot is reopened, once per page. Anything else, or any failure of that, ends as it always did.
+   * device, their pilot is reopened, once per page. Anything else, or any failure of that, ends as it always did
+   * here. Only a clear no is final: after any other failure the next page load tries once more (see dropRefused).
    */
   private async endRefused(signIn: SignIn, e: unknown): Promise<void> {
     if (signIn === this.signIn && e instanceof ApiError && e.status === 401) {
@@ -491,8 +519,12 @@ export class Api {
     }
   }
 
-  /** Never throws. A reply after the limit, or after any choice of the pilot's, signs nobody in (see guestSignup). */
+  /**
+   * Never throws. A reply after the limit, or after any choice of the pilot's, signs nobody in (see guestSignup).
+   * The note gone meanwhile is such a choice too: another tab has signed in or out. A clear no ends it for good.
+   */
   private async renewGuest(signIn: SignIn, callsign: string): Promise<void> {
+    const { token } = this;
     let waiting = true;
     let timer: ReturnType<typeof setTimeout> | undefined;
     const limit = new Promise<void>((resolve) => {
@@ -501,7 +533,12 @@ export class Api {
         resolve();
       }, RENEW_LIMIT_MS);
     });
-    const asked = this.guestSignup(callsign, "", "renew", () => waiting && this.choice === this.unchosen).then(() => {}, () => {});
+    const asked = this.guestSignup(callsign, "", "renew", () => waiting && this.choice === this.unchosen && notedGuest(token) === callsign).then(
+      () => {},
+      (e: unknown) => {
+        if (e instanceof ApiError && (e.status === 400 || e.status === 409) && e.code !== "PILOT_CHANGED") forgetGuest(token);
+      },
+    );
     await Promise.race([asked, limit]);
     clearTimeout(timer);
     if (this.signIn.renews === signIn) await asked; // reopened: its profile is part of the startup, as any session's
@@ -577,6 +614,7 @@ export class Api {
 
   private setSession(token: string, user: UserInfo, choice?: object): void {
     this.deadToken = null;
+    forgetGuest(this.token);
     this.signIn = { ...this.nextSignIn(), choice };
     this.token = token;
     this.user = user;
@@ -587,7 +625,8 @@ export class Api {
 
   /**
    * /api/me refused a token that never named an account on this page. Nobody was signed in, so a
-   * flight launched meanwhile is a guest's, unless another session has taken this one's place.
+   * flight launched meanwhile is a guest's, unless another session has taken this one's place. A guest not
+   * refused by name is left to the next page load.
    */
   private dropRefused(signIn: SignIn, e: unknown): void {
     if (signIn !== this.signIn || !(e instanceof ApiError) || e.status !== 401) return;
@@ -595,7 +634,7 @@ export class Api {
     const guest = !this.user && !replaced;
     if (guest) signIn.refused = true;
     this.signIn = guest ? { ...signIn } : {};
-    forgetGuest(this.token);
+    if (!replaced) retryGuest(this.token);
     this.token = null;
     if (!replaced) localStorage.removeItem(TOKEN_KEY);
     try {
