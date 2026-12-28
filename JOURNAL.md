@@ -17,6 +17,7 @@ Not deployed, on `feat/orion-keep-pilot`, over the entry below. Website only. No
 - **Once per pilot and device.** It is marked as shown before it opens. A browser that cannot store the mark never shows it.
 - **Actions.** The mail link, Talk to the creator (only with `creatorContact` on, and the words follow), the lobby's own share with the pilot's challenge link (only when that link is ready), and Close.
 - The note, and the contact form opened from it, sit above the lobby's tab bar.
+- That form has a solid background over the lobby: on staging, its labels sat on the lobby's own words.
 - **Ships whatever the switch says:** a contact form that opens over the lobby goes above the tab bar, and the What's new card does not open by itself over a contact form.
 - Privacy page: one sentence on the days played and the mark.
 

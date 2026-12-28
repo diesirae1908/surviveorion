@@ -3152,6 +3152,11 @@ button.link-btn.creator-contact-link {
   z-index: 21;
 }
 
+/* .screen is see-through: over the lobby, the form's labels would sit on the lobby's own words. */
+.daily-lobby ~ .feedback-overlay {
+  background-color: var(--orion-void);
+}
+
 .creator-note-body {
   color: var(--orion-flare);
   font-size: 16px;
