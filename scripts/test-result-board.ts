@@ -2975,7 +2975,7 @@ async function flightOwners(): Promise<void> {
       shouldSkipFirstFlightForChallenge: () => false, shouldStartFirstFlight: () => false, shouldShowControlModal: () => false,
       TiltControl: { supported: () => false }, controls: {}, briefingOpen: false, buildBriefingContext: () => ({}), briefing: { shouldShow: () => false },
       refreshPreviewActive: noop, flagsNeedWait: () => false, tutorial: null, PHONE_LANDING: false, isAppBinary: () => false, shellState: { on: false },
-      challengeRecheck: null, currentChallengeBanner: () => null, prefetchChallengeMint: noop, maybeShowPatrolComplete: noop, maybeAskForReview: noop,
+      challengeRecheck: null, currentChallengeBanner: () => null, prefetchChallengeMint: noop, maybeShowPatrolComplete: noop, maybeAskForReview: noop, maybeShowCreatorNote: noop,
       exportNativeSession: noop, applyCreatorAccess: noop, medalThresholdsFor: () => ({ copper: 100, silver: 400, gold: 550 }),
       todayFairness: () => ({ unrankedAfterCap: true, enforceForGold: true }),
       flights: 0, doLaunchAfterBriefing: () => (t.env.flights++, t.call.startRun()), toasts: [] as string[], painted: null, stats: null,

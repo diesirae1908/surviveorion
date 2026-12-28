@@ -225,7 +225,7 @@ function page(o: Opts = {}) {
     newcomer: false, shouldStartFirstFlight: () => env.newcomer, loadRunCount: () => 5, loadFirstFlightDone: () => true, saveGameMode: noop,
     ensureSessionRecording: noop, refreshPreviewActive: noop, flagsNeedWait: () => false, briefing: { shouldShow: () => false }, buildBriefingContext: () => ({}),
     recheckChallengeViewer: async () => {}, currentChallengeBanner: () => null, challengeRecheck: null, prefetchChallengeMint: noop, dailyLobbyInfo: () => ({}),
-    fillDailyBoard: noop, fillLobbyWeek: noop, maybeShowPatrolComplete: noop, maybeAskForReview: noop,
+    fillDailyBoard: noop, fillLobbyWeek: noop, maybeShowPatrolComplete: noop, maybeAskForReview: noop, maybeShowCreatorNote: noop,
     // merged state: the menu in front and its pilot, the briefing shown and the preview choice
     menuFront: false, lobbyPilot: null, lobbyReadFor: null, briefed: null, pendingPreview: false,
     syncPreview: noop, dropOutdatedBriefing: noop, nativeGold: () => false, menuCommunity: () => ({}),

@@ -2072,8 +2072,8 @@ function openMenu(extra: boolean): void {
     if (auth) auth.screen = ui.baseScreen();
     readLobby(extra);
     maybeShowPatrolComplete(false);
-    maybeAskForReview();
     maybeShowCreatorNote();
+    maybeAskForReview();
     return;
   }
   bestScore = loadBestScore(pendingGameMode);

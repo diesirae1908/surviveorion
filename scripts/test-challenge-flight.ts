@@ -258,7 +258,7 @@ function boot(over: Env = {}, v2 = false): Tab {
     goldOfferAvailable: () => false, shouldShowGoldPatrolOnResult: () => false, recordReviewCandidate: noop, isTouchDevice: () => false,
     effectiveEffects: () => "lite", closestCallLabel: () => null, traceToPath: () => null, appendDeathPoint: () => null, causeText: () => "",
     guessCountry: () => "CA", badgeInfo: () => null, community: { showAuth: (done: () => void) => (env.authDone = done) }, authDone: null,
-    dailyLobbyInfo: () => ({}), fillDailyBoard: noop, fillLobbyWeek: noop, maybeShowPatrolComplete: noop, maybeAskForReview: noop,
+    dailyLobbyInfo: () => ({}), fillDailyBoard: noop, fillLobbyWeek: noop, maybeShowPatrolComplete: noop, maybeAskForReview: noop, maybeShowCreatorNote: noop,
     // ui.lobby day report off here (scripts/test-day-report*.ts cover it on)
     dayFeatures: () => ({ dayReport: false, creatorContact: false, updatesDot: false, creatorNote: false }), reportFlight: null, dropDayMeasures: () => {},
     applyCreatorAccess: noop, firstFlightHint: () => "", skipFirstFlight: noop, launchDailyAfterFirstFlight: noop, exportNativeSession: noop,
