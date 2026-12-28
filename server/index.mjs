@@ -1172,7 +1172,7 @@ const routes = {
       pendingFriends: store.pendingFriendCount(user.id),
       // guest accounts have no password yet — the profile screen offers to set one
       hasPassword: !!user.pass_hash,
-      guest: !user.pass_hash && !user.google_sub && !user.clerk_sub && !user.apple_sub,
+      guest: store.isGuestUser(user),
       appAccountToken: store.ensureAppleAccountToken(user.id),
       // patrol history calendar: bounds how far back "missed" can honestly
       // apply for this account (see src/dailyHistory.ts).

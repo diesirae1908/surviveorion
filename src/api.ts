@@ -267,6 +267,36 @@ const TOKEN_KEY = "orion.session";
  * this device instead of being open honor-system handles.
  */
 const GUEST_SECRET_KEY = "orion.guestSecret";
+/**
+ * Whose guest session the device holds, so that the pilot can be reopened once it has ended (see
+ * Api.renewGuest): `{ callsign, session }`, `session` being the end of that session's token. Website only.
+ */
+const GUEST_PILOT_KEY = "orion.guestPilot";
+/** How long a refused startup waits for its guest to be reopened before it goes on as signed out. */
+const RENEW_LIMIT_MS = 3000;
+
+/** Enough of a token to tell it is the same one, and no use as a sign-in. */
+const tokenMark = (token: string): string => token.slice(-12);
+
+/** The guest noted for this very session, or null. Another session's note says nothing about it. */
+function notedGuest(token: string | null): string | null {
+  try {
+    const note = JSON.parse(localStorage.getItem(GUEST_PILOT_KEY) ?? "null") as { callsign?: unknown; session?: unknown } | null;
+    return token && note?.session === tokenMark(token) && typeof note.callsign === "string" && note.callsign ? note.callsign : null;
+  } catch {
+    return null;
+  }
+}
+
+/** This session is over, or no longer a guest's: its note goes, another session's stays. */
+function forgetGuest(token: string | null): void {
+  if (!notedGuest(token)) return;
+  try {
+    localStorage.removeItem(GUEST_PILOT_KEY);
+  } catch {
+    // storage unavailable: a note without its session is never used
+  }
+}
 
 /**
  * Take `value` off the device if it is still the one stored. What cannot be read or removed stays:
@@ -284,7 +314,7 @@ function dropStored(name: string, value: string | null): boolean {
 
 /** One sign-in on this page, in memory only. Compare by identity. A callsign can change hands. */
 export interface SignIn {
-  /** The account /api/me confirmed while this sign-in was current. A flight can still read it after the session has gone. */
+  /** The account /api/me confirmed for this sign-in, or for the one that renewed it. A flight can still read it after the session has gone. */
   account?: { callsign: string; country: string; joinedAt: number; guest: boolean };
   /** The server refused the token before any account was confirmed, and nothing had replaced it: nobody was signed in. */
   refused?: boolean;
@@ -294,7 +324,7 @@ export interface SignIn {
   choice?: object;
   /** Its choice was still the latest once its profile had been asked for, so the page went on with this pilot. */
   settled?: boolean;
-  /** The startup repair of a guest's secret renewed this earlier sign-in: the same pilot, nobody's choice. */
+  /** The page itself renewed this earlier sign-in, to repair a guest's secret or reopen one whose session had ended: the same pilot, nobody's choice. */
   renews?: SignIn;
   /** The server has deleted its account. */
   deleted?: boolean;
@@ -315,6 +345,10 @@ export class Api {
    * refreshes, a refused token) is no choice, so `signIn` can change without it.
    */
   choice: object = {};
+  /** `choice` until the pilot makes one here. */
+  private readonly unchosen = this.choice;
+  /** The page's one try at reopening the guest whose stored session has ended, and the sign-in it was for. */
+  private renewal: { signIn: SignIn; done: Promise<void> } | null = null;
   /** The last choice sent from a login form, until its reply and its profile have come. */
   private entering: object | null = null;
   /** The sign-in whose token the server last refused: it is over, so the app clearing it is nobody's choice. */
@@ -412,7 +446,63 @@ export class Api {
   /** Apply a GET /api/me the caller checked is for this sign-in. A reply cut short names no pilot and proves nothing. */
   private applyProfile(me: Parameters<Api["applyMeFields"]>[0] & { user?: UserInfo }): void {
     this.applyMeFields(me);
-    if (me.user) this.profiled = this.signIn;
+    if (!me.user) return;
+    this.profiled = this.signIn;
+    this.noteGuest();
+  }
+
+  /** Keep the device's note of whose guest session it holds in step with this page's, while that is still the device's. */
+  private noteGuest(): void {
+    if (isAppBinary()) return; // the app keeps its own session
+    try {
+      if (!this.token || !this.user || this.sessionReplaced) return;
+      if (this.isGuest) localStorage.setItem(GUEST_PILOT_KEY, JSON.stringify({ callsign: this.user.callsign, session: tokenMark(this.token) }));
+      else forgetGuest(this.token);
+    } catch {
+      // storage unavailable
+    }
+  }
+
+  /**
+   * /api/me refused a token that never named an account on this page. If it was a guest's own, known to this
+   * device, their pilot is reopened, once per page. Anything else, or any failure of that, ends as it always did.
+   */
+  private async endRefused(signIn: SignIn, e: unknown): Promise<void> {
+    if (signIn === this.signIn && e instanceof ApiError && e.status === 401) {
+      const callsign = this.renewal ? null : this.lapsedGuest();
+      if (callsign) this.renewal = { signIn, done: this.renewGuest(signIn, callsign) };
+      if (this.renewal?.signIn === signIn) await this.renewal.done;
+    }
+    this.dropRefused(signIn, e);
+  }
+
+  /**
+   * The guest whose session was just refused, if this page may reopen them: on the website, with their secret
+   * still here, and with no choice made since the page opened, in this tab or another.
+   */
+  private lapsedGuest(): string | null {
+    try {
+      if (isAppBinary() || this.choice !== this.unchosen || this.sessionReplaced || !localStorage.getItem(GUEST_SECRET_KEY)) return null;
+      return notedGuest(this.token);
+    } catch {
+      return null; // storage unavailable
+    }
+  }
+
+  /** Never throws. A reply after the limit, or after any choice of the pilot's, signs nobody in (see guestSignup). */
+  private async renewGuest(signIn: SignIn, callsign: string): Promise<void> {
+    let waiting = true;
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    const limit = new Promise<void>((resolve) => {
+      timer = setTimeout(() => {
+        waiting = false;
+        resolve();
+      }, RENEW_LIMIT_MS);
+    });
+    const asked = this.guestSignup(callsign, "", "renew", () => waiting && this.choice === this.unchosen).then(() => {}, () => {});
+    await Promise.race([asked, limit]);
+    clearTimeout(timer);
+    if (this.signIn.renews === signIn) await asked; // reopened: its profile is part of the startup, as any session's
   }
 
   /**
@@ -503,6 +593,7 @@ export class Api {
     const guest = !this.user && !replaced;
     if (guest) signIn.refused = true;
     this.signIn = guest ? { ...signIn } : {};
+    forgetGuest(this.token);
     this.token = null;
     if (!replaced) localStorage.removeItem(TOKEN_KEY);
     try {
@@ -546,6 +637,7 @@ export class Api {
     if (this.user && this.joinedAt !== null) {
       const { callsign, country } = this.user;
       this.signIn.account = { callsign, country, joinedAt: this.joinedAt, guest: this.isGuest };
+      if (this.signIn.renews) this.signIn.renews.account ??= this.signIn.account;
     }
     this.clipInbox = !!me.clipInbox;
     // Switch registry creator preview: only the allowlisted account ever gets one.
@@ -694,7 +786,7 @@ export class Api {
           }
         }
       } catch (e) {
-        this.dropRefused(signIn, e);
+        await this.endRefused(signIn, e);
       }
     }
   }
@@ -741,6 +833,8 @@ export class Api {
    * A name owned by another device rejects with a 409. "repair" is the startup load
    * getting a missing secret for the guest already signed in: nobody's choice. It only
    * reopens that existing guest with its session, so a renamed or deleted one gets a refusal.
+   * "renew" is the page reopening the guest whose stored session has ended, with the secret (see
+   * endRefused): nobody's choice either, and a failure says nothing about the server being reachable.
    * The reply can carry the only copy of the secret, so it is kept while a newer
    * sign-in is still waiting. The caller then gets PILOT_CHANGED and files nothing.
    * A repair that ends after the guest has signed out signs nobody in, but its secret is
@@ -751,11 +845,12 @@ export class Api {
   async guestSignup(
     callsign: string,
     country: string,
-    mode: "save" | "reopen" | "repair" = "save",
+    mode: "save" | "reopen" | "repair" | "renew" = "save",
     wanted: () => boolean = () => true,
   ): Promise<boolean> {
     const repair = mode === "repair";
-    const choice = repair ? undefined : (this.choice = {});
+    const renew = mode === "renew";
+    const choice = repair || renew ? undefined : (this.choice = {});
     const viewer = this.signIn;
     // what the device held when the request left, for the reply to compare
     const sent = { session: localStorage.getItem(TOKEN_KEY), key: localStorage.getItem(GUEST_SECRET_KEY) };
@@ -765,10 +860,10 @@ export class Api {
       existing?: boolean;
       guestSecret?: unknown;
     }>("POST", "/api/auth/guest", repair ? { reopenCallsign: callsign, country } : {
-      ...(mode === "reopen" ? { reopenCallsign: callsign } : { callsign }),
+      ...(mode === "save" ? { callsign } : { reopenCallsign: callsign }),
       country,
       guestSecret: sent.key ?? undefined,
-    }, false, true);
+    }, renew, true);
     // Nothing is stored until the reply is checked: one cut short is a lost reply.
     const r = reply ?? {};
     const existing = r.existing === true;
@@ -803,13 +898,15 @@ export class Api {
       throw new ApiError("could not reopen this guest pilot", 409);
     }
     this.setSession(r.token, { callsign: name, country: typeof r.user?.country === "string" ? r.user.country : "" }, choice);
-    if (mode === "repair") this.signIn.renews = viewer;
+    if (repair || renew) this.signIn.renews = viewer;
+    // flights launched while the ended session was still being checked are this same pilot's
+    if (renew && viewer.early) this.signIn.early = viewer.early;
     const guestSession = this.signIn;
     for (const d of ending) Object.assign(d, { signIn: guestSession, token: r.token });
     if (key) localStorage.setItem(GUEST_SECRET_KEY, key);
     this.hasPassword = false;
     this.isGuest = true;
-    await this.profileFor(choice);
+    await (renew ? this.refreshAccount() : this.profileFor(choice));
     if (guestSession !== this.signIn || (choice && choice !== this.choice)) {
       throw new ApiError("pilot changed while saving", 409, "PILOT_CHANGED");
     }
@@ -837,6 +934,7 @@ export class Api {
   private clearLocalSession(stored = true): void {
     // Closing native Settings without signing in keeps the current guest form valid.
     if (this.token || this.user) this.signIn = {};
+    forgetGuest(this.token);
     this.token = null;
     this.user = null;
     this.clipInbox = false;
@@ -889,6 +987,7 @@ export class Api {
     const ended = choice === this.choice || sameSignIn(this.signIn, signIn);
     // each on its own: storage that fails on one keeps neither the other nor the page signed in
     const dropped = dropStored(TOKEN_KEY, token);
+    forgetGuest(token);
     dropStored(GUEST_SECRET_KEY, key);
     if (ended) {
       if (!dropped) this.deadToken = token; // the guest left here still flies on this device's day
@@ -924,7 +1023,7 @@ export class Api {
       this.applyProfile(me);
     } catch (e) {
       // a confirmed account keeps its session; one never confirmed is dropped, as at startup
-      if (!this.user) this.dropRefused(signIn, e);
+      if (!this.user) await this.endRefused(signIn, e);
     }
   }
 
@@ -1051,6 +1150,7 @@ export class Api {
       this.hasPassword = true;
       this.isGuest = false;
     }
+    this.noteGuest(); // a new callsign, or no longer a guest
   }
 
   /**

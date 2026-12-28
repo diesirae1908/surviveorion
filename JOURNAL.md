@@ -4,6 +4,25 @@ Newest first. Every substantive change gets a dated entry here (what changed,
 why, commit hash, follow-ups), committed together with the work. See
 `AGENTS.md` -> "Recording your work".
 
+## 2026-12-27 PT | A guest keeps their pilot past 30 days
+
+Not deployed, over a8c7349, on `feat/orion-keep-pilot`. A bug fix, so no switch. No game, score, billing or Swift change. Commit: the one that carries this entry.
+
+**Why.** A guest was signed out exactly 30 days after creating a name, even when playing every day. The page then looked like a new visitor's, and many made a new name and lost their history.
+
+**What changed**
+- **Server (`getSessionUser` in `server/db.mjs`).** While a guest uses their session, its end moves to 30 days from now, with at most one write per session per day. An ended session stays ended. Registered pilots keep the end their session was created with. If the write fails, the request goes on.
+- **Website (`src/api.ts`).** When the stored session is refused at startup, the page reopens that same guest through the existing reopen route, with the secret the device already holds. The callsign comes from a new device note, `orion.guestPilot`, written whenever a guest's profile loads and bound to that one session.
+- It tries once per page, for 3 seconds at most. The menu does not wait for it. A launch pressed in that time does.
+- It never runs after a sign-out, a deletion, a password upgrade, any sign-in made here or in another tab, or in the app. It asks for a reopen only, so it can never create a pilot. Any refusal, error or timeout ends in the sign-out there was before.
+- Runs launched while the session is in doubt go to the reopened pilot, or are held as before.
+
+**Tests.** `test:guest-reclaim` (session life, one write a day, no revival, registered pilots unchanged, reopen refusals) and `test:guest-save` (cases named `ended:`). The key ones fail on a8c7349.
+
+**Limitations**
+- A guest gets the website part after loading this version once while still signed in. One already signed out before that is not helped.
+- The iPhone app gets the server part. On a refused session it still signs out: it would need to keep the callsign next to the secret and call the same reopen route.
+
 ## 2026-12-23 PT | The kill cap check takes seven runs near the cap, and big titles stay whole
 
 Staging only, over 7f8afb9, on `fix/wheelhouse-bounds`. No game, score, server, limit, switch or registry change. Commit: the one that carries this entry.

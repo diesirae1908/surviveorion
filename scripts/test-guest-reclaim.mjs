@@ -1,6 +1,7 @@
 /**
  * ORION-SEC-02: pre-lock guest reclaim needs a matching session.
  * A startup repair (`reopenCallsign` with a country and no key) only binds that same guest, never creates one.
+ * A guest's session moves on while they play; an expired one, or a registered pilot's, never does.
  * Run: node scripts/test-guest-reclaim.mjs
  */
 import { spawn } from "node:child_process";
@@ -59,6 +60,83 @@ const registeredToken = signedIn(store.createUser({ callsign: "RegisteredPilot",
 const removed = store.createUser({ callsign: "RemovedPilot", country: "CA" });
 const removedToken = signedIn(removed);
 store.deleteUser(removed.id); // gone before the server starts
+
+// --- a guest who keeps playing keeps their session ---
+const DAY_MS = 24 * 3600 * 1000;
+const realNow = Date.now;
+const T0 = realNow();
+const at = (days) => (Date.now = () => T0 + days * DAY_MS);
+const expiry = (token) => store.db.prepare(`SELECT expires_at AS e FROM sessions WHERE token = ?`).get(token)?.e;
+const written = () => store.db.prepare(`SELECT total_changes() AS n`).get().n;
+const linked = (n, how) => store.createUser({ callsign: `Linked${n}`, country: "CA", ...how });
+at(0);
+const daily = store.createUser({ callsign: "DailyGuest", country: "CA", guestSecretHash: sha256("daily") });
+const dailyToken = signedIn(daily);
+const idleToken = guest("IdleGuest");
+const registered = [
+  linked("Password", { passSalt: "x", passHash: "x" }),
+  linked("Google", { googleSub: "g-1" }),
+  linked("Apple", { appleSub: "a-1" }),
+  linked("Clerk", { clerkSub: "c-1" }),
+].map((u) => ({ token: signedIn(u), u }));
+
+at(29);
+const user29 = store.getSessionUser(dailyToken);
+check("session: a guest on day 29 is signed in", user29?.id === daily.id);
+check("session: the user row carries nothing of the session", !!user29 && !("session_expires_at" in user29) && !("expires_at" in user29));
+check("session: it now runs 30 days from that use", expiry(dailyToken) === T0 + 59 * DAY_MS, expiry(dailyToken) - T0);
+at(45);
+check("session: used on day 29, still good on day 45", store.getSessionUser(dailyToken)?.id === daily.id);
+check("session: an unused one is over after 30 days", !store.getSessionUser(idleToken) && expiry(idleToken) === T0 + 30 * DAY_MS);
+
+let before = written();
+for (let h = 0; h < 24; h++) {
+  at(45 + h / 24);
+  store.getSessionUser(dailyToken);
+}
+check("session: a day of requests writes nothing more", written() === before && expiry(dailyToken) === T0 + 75 * DAY_MS, written() - before);
+at(46);
+for (let i = 0; i < 20; i++) store.getSessionUser(dailyToken);
+check("session: the next day writes once", written() === before + 1 && expiry(dailyToken) === T0 + 76 * DAY_MS, written() - before);
+
+at(75.999);
+store.db.exec(`CREATE TRIGGER no_extension BEFORE UPDATE ON sessions BEGIN SELECT RAISE(ABORT, 'simulated: disk full'); END`);
+const logged = console.error;
+let said = 0;
+console.error = () => said++;
+let survived = null;
+try {
+  survived = store.getSessionUser(dailyToken);
+} catch {
+  // reported below
+}
+console.error = logged;
+store.db.exec(`DROP TRIGGER no_extension`);
+check("session: an extension that fails is logged and fails no request", survived?.id === daily.id && said === 1 && expiry(dailyToken) === T0 + 76 * DAY_MS);
+
+at(76);
+check("session: at its end it is over, and use never revives it", !store.getSessionUser(dailyToken) && !store.getSessionUser(dailyToken) && expiry(dailyToken) === T0 + 76 * DAY_MS);
+Date.now = realNow; // the pilots above are still signed in then
+store.db.prepare(`UPDATE sessions SET expires_at = ? WHERE token = ?`).run(T0 - 1, dailyToken);
+store.purgeExpiredSessions();
+check("session: and it is pruned as before", expiry(dailyToken) === undefined && expiry(idleToken) !== undefined);
+
+for (const { token, u } of registered) {
+  at(0);
+  store.createSession(u.id, `${token}-new`);
+  before = written();
+  at(29);
+  const known = store.getSessionUser(`${token}-new`)?.id === u.id;
+  const kept = written() === before && expiry(`${token}-new`) === T0 + 30 * DAY_MS;
+  at(30);
+  check(`session: ${u.callsign} keeps the end it was given`, known && kept && !store.getSessionUser(`${token}-new`));
+}
+Date.now = realNow;
+// over HTTP: a session created 29 days ago, used once below, and one that ended yesterday
+const oldToken = guest("OldGuest");
+const overToken = guest("OverGuest");
+store.db.prepare(`UPDATE sessions SET expires_at = ? WHERE token = ?`).run(T0 + DAY_MS, oldToken);
+store.db.prepare(`UPDATE sessions SET expires_at = ? WHERE token = ?`).run(T0 - DAY_MS, overToken);
 
 store.db.close();
 
@@ -314,7 +392,16 @@ try {
       row("LockedPilot").guest_secret_hash === lockedHash,
     `status ${reopened.status}`,
   );
+  await refused("a reopen with another device's secret", 409, { reopenCallsign: "LockedPilot", country: "", guestSecret: "f".repeat(64) });
+  await refused("a reopen of a name nobody has", 409, { reopenCallsign: "NobodyPilot", country: "", guestSecret: lockedSecret });
+  await refused("a reopen of a registered pilot", 409, { reopenCallsign: "RegisteredPilot", country: "", guestSecret: lockedSecret });
+  check("reopen: none of those was created or changed", !row("NobodyPilot") && row("LockedPilot").guest_secret_hash === lockedHash);
   await refused("a secret alone", 400, { guestSecret: lockedSecret });
+
+  const me = async (token) => (await fetch(`${origin}/api/me`, { headers: { Authorization: `Bearer ${token}` } })).status;
+  const ends = (token) => fixture.prepare(`SELECT expires_at AS e FROM sessions WHERE token = ?`).get(token)?.e;
+  check("session over HTTP: a guest's last day moves on by use", (await me(oldToken)) === 200 && ends(oldToken) > Date.now() + 29.9 * DAY_MS);
+  check("session over HTTP: one that ended stays ended", (await me(overToken)) === 401 && !(ends(overToken) > Date.now()));
   check("repair: no mixed name was created", !row("MixedPilot"));
 
   // refused repairs count toward the same limit as signups

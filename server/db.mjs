@@ -686,14 +686,35 @@ export function createSession(userId, token) {
   );
 }
 
+/** A pilot with no password and no linked sign-in: this device's sign-in is the only way in. */
+export const isGuestUser = (user) => !user.pass_hash && !user.google_sub && !user.clerk_sub && !user.apple_sub;
+
+/** A guest's session is extended at most this often: one write a day, however much they play. */
+const SESSION_EXTEND_EVERY_MS = 24 * 3600 * 1000;
+
+/**
+ * The user a live session belongs to, or null. A guest's session moves to 30 days from now while they
+ * use it, as they have no password to sign back in with. An expired one is never revived, and a
+ * registered pilot's keeps the end it was created with.
+ */
 export function getSessionUser(token) {
+  const now = Date.now();
   const row = db
     .prepare(
-      `SELECT u.* FROM sessions s JOIN users u ON u.id = s.user_id
+      `SELECT u.*, s.expires_at AS session_expires_at FROM sessions s JOIN users u ON u.id = s.user_id
        WHERE s.token = ? AND s.expires_at > ?`,
     )
-    .get(token, Date.now());
-  return row ?? null;
+    .get(token, now);
+  if (!row) return null;
+  const { session_expires_at: expiresAt, ...user } = row;
+  if (isGuestUser(user) && expiresAt <= now + SESSION_TTL_MS - SESSION_EXTEND_EVERY_MS) {
+    try {
+      db.prepare(`UPDATE sessions SET expires_at = ? WHERE token = ? AND expires_at > ?`).run(now + SESSION_TTL_MS, token, now);
+    } catch (e) {
+      console.error("guest session not extended:", e?.message ?? e); // still valid: the request goes on
+    }
+  }
+  return user;
 }
 
 export const deleteSession = (token) => db.prepare(`DELETE FROM sessions WHERE token = ?`).run(token);

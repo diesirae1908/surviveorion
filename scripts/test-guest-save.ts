@@ -276,6 +276,10 @@ class Server {
           // is signed in as, never a new pilot. The server refuses everything else with a 409.
           if (body.callsign !== undefined) return { status: 400, body: { error: "a reopen takes no signup callsign" } };
           const name = body.reopenCallsign === null ? pilot : String(body.reopenCallsign);
+          // An explicit reopen carries the key: that guest again, whoever asks.
+          if (body.guestSecret !== undefined && !this.pilots.has(name) && this.guests.get(name) === body.guestSecret) {
+            return { body: { token: this.session(name), user: { callsign: name, country: "CA" }, existing: true } };
+          }
           if (!pilot || pilot !== name || this.pilots.has(name) || this.guests.has(name)) return { status: 409, body: { error: TAKEN } };
           this.guests.set(name, `key-${name}`);
           return { body: { token: this.session(name), user: { callsign: name, country: "CA" }, existing: true, guestSecret: `key-${name}` } };
@@ -4488,6 +4492,280 @@ const cases: Record<string, Case> = {
       check("password step: back on the paywall, nothing bought", !!p.page.$(".paywall-plan") && !s.to("/api/billing/checkout").length, p.page.text());
     }
   },
+
+  // --- 12. a guest whose stored session has ended ---
+  async "ended: a guest who already plays today is reopened as the same pilot"(s, open) {
+    current(s);
+    s.prior("NovaQA", 700);
+    // signed in under an earlier version: a session and a key, and nothing that names the pilot
+    const storage = new FakeStorage();
+    const first = "0123456789abcdef".repeat(4); // as long as a real one
+    s.sessions.set(first, "NovaQA");
+    s.guests.set("NovaQA", "key-NovaQA");
+    storage.setItem("orion.session", first);
+    storage.setItem("orion.guestSecret", "key-NovaQA");
+    await open(storage);
+    check("one visit while signed in is enough", noted(storage) === "NovaQA" && !storage.getItem("orion.guestPilot")!.includes(first), storage.getItem("orion.guestPilot"));
+
+    s.sessions.delete(first);
+    s.calls = [];
+    const p = await open(storage);
+    const asked = s.to("/api/auth/guest");
+    check(
+      "asked once, to reopen and never to sign up",
+      asked.length === 1 && same(asked[0]!.body, { reopenCallsign: "NovaQA", country: "", guestSecret: "key-NovaQA" }),
+      asked.map((c) => c.body),
+    );
+    const now = read(storage, "session")!;
+    check("signed in as the same pilot, same key", s.sessions.get(now) === "NovaQA" && now !== first && read(storage, "guestSecret") === "key-NovaQA");
+    check("noted for the next time", noted(storage) === "NovaQA" && storage.getItem("orion.guestPilot")!.includes(now.slice(-12)));
+    check("the lobby is theirs, with today's count", p.hook.state === "menu" && p.day.owner === "novaqa" && p.day.used === 1 && p.left === 2, [p.day, p.left]);
+    await p.fly(800);
+    check("and so is the next score", s.filed.length === 2 && s.filed[1]!.pilot === "NovaQA" && s.filed[1]!.score === 800, s.filed);
+
+    // and again a month later: the note moved to the new session
+    s.sessions.clear();
+    await open(storage);
+    check("the next end is reopened too", s.sessions.get(read(storage, "session") ?? "") === "NovaQA" && s.to("/api/auth/guest").length === 2);
+  },
+  async "ended: nothing is reopened that this device does not know as its guest"(s, open) {
+    current(s);
+    const ended = async (tag: string, storage: FakeStorage, at: At = {}): Promise<Pilot> => {
+      s.sessions.clear();
+      s.calls = [];
+      const p = await open(storage, NOON, at);
+      check(`${tag}: nothing asked`, s.to("/api/auth/guest").length === 0, s.to("/api/auth/guest").map((c) => c.body));
+      check(`${tag}: signed out`, !read(storage, "session") && !p.page.window.__orionApi.holdsSession, read(storage, "session"));
+      return p;
+    };
+    {
+      const storage = new FakeStorage();
+      storage.setItem("orion.session", "from-before");
+      storage.setItem("orion.guestSecret", "key-NovaQA");
+      s.guests.set("NovaQA", "key-NovaQA");
+      await ended("never seen by this version", storage);
+      check("never seen by this version: the key stays", read(storage, "guestSecret") === "key-NovaQA");
+    }
+    {
+      const { page: { storage } } = await lapse(s, open);
+      storage.removeItem("orion.guestSecret");
+      await ended("no key", storage);
+    }
+    {
+      const p = await lapse(s, open);
+      const { storage } = p.page;
+      await openProfile(p);
+      p.page.tap(/^Sign out$/);
+      await settle();
+      check("signed out: the note is gone, the key stays", !storage.getItem("orion.guestPilot") && !!read(storage, "guestSecret"));
+      await ended("signed out", storage);
+      // a password pilot's session on the same device ends, with that guest's key still here
+      storage.setItem("orion.session", s.session("OrbitQA"));
+      await open(storage);
+      check("registered: no note", !storage.getItem("orion.guestPilot"));
+      await ended("registered", storage);
+    }
+    {
+      // an earlier version's tab signed OrbitQA in: it left the guest's note as it was
+      const { page: { storage } } = await lapse(s, open);
+      storage.setItem("orion.session", s.session("OrbitQA"));
+      check("another session: the note is still the guest's", noted(storage) === "NovaQA");
+      await ended("another session", storage);
+    }
+    {
+      const p = await lapse(s, open);
+      const { storage } = p.page;
+      await openProfile(p);
+      await pressDelete(p, s).reply();
+      check("deleted: note and key gone", !storage.getItem("orion.guestPilot") && !read(storage, "guestSecret"));
+      storage.setItem("orion.guestSecret", "key-NovaQA");
+      await ended("deleted", storage);
+    }
+    {
+      const p = await lapse(s, open);
+      s.on("/api/me", () => ({ body: { user: { callsign: "NovaQA", country: "CA" } } }));
+      await p.page.window.__orionApi.updateProfile({ password: "fixture-only" });
+      check("given a password: no note", !p.page.storage.getItem("orion.guestPilot"));
+      await ended("given a password", p.page.storage);
+    }
+    {
+      const { page: { storage } } = await lapse(s, open);
+      s.shell = true;
+      await ended("in the app", storage, { search: "?shell=1&appv=1.2&sessions=1", native: () => {} });
+      await ended("on the app's play page", storage, { search: "?nativePlay=daily", native: () => {} });
+      const app = new FakeStorage();
+      app.setItem("orion.session", s.session("NovaQA"));
+      app.setItem("orion.guestSecret", "key-NovaQA");
+      await open(app, NOON, { search: "?shell=1&appv=1.2&sessions=1", native: () => {} });
+      check("in the app: nothing is noted", !app.getItem("orion.guestPilot"));
+    }
+  },
+  async "ended: a renamed guest comes back under the new name, or not at all"(s, open) {
+    current(s);
+    const p = await lapse(s, open);
+    const { storage } = p.page;
+    const old = storage.getItem("orion.guestPilot")!;
+    s.on("/api/me", () => ({ body: { user: { callsign: "RenamedQA", country: "CA" } } }));
+    await p.page.window.__orionApi.updateProfile({ callsign: "RenamedQA" });
+    check("the note follows the name", noted(storage) === "RenamedQA");
+    s.guests.set("RenamedQA", s.guests.get("NovaQA")!);
+    s.guests.delete("NovaQA");
+    s.guests.set("NovaQA", "key-of-a-stranger");
+    s.sessions.clear();
+    const kept = new FakeStorage();
+    for (const [k, v] of storage.map) kept.setItem(k, v);
+    await open(storage);
+    check("reopened under the new name", s.sessions.get(read(storage, "session") ?? "") === "RenamedQA");
+    // renamed where the note could not follow, and the old name is someone else's by now
+    kept.setItem("orion.guestPilot", old);
+    s.sessions.clear();
+    await open(kept);
+    check("the stranger's pilot is not opened", !read(kept, "session") && s.sessions.size === 0 && s.guests.size === 2, [...s.sessions]);
+  },
+  async "ended: a sign-in or a sign-out made meanwhile stands"(s, open) {
+    current(s);
+    for (const when of ["profile", "reopening"] as const) {
+      for (const then of ["another pilot", "same pilot", "signed out"] as const) {
+        const tag = `${then} in another tab, during the ${when}`;
+        const { page: { storage } } = await lapse(s, open);
+        s.sessions.clear();
+        s.calls = [];
+        const release = s.hold(when === "profile" ? "/api/me" : "/api/auth/guest");
+        const p = await open(storage);
+        const theirs = then === "signed out" ? null : s.session(then === "same pilot" ? "NovaQA" : "VegaQA");
+        if (theirs) storage.setItem("orion.session", theirs);
+        else storage.removeItem("orion.session");
+        await release();
+        check(`${tag}: kept`, read(storage, "session") === theirs, read(storage, "session"));
+        check(`${tag}: this page is signed out`, !p.page.window.__orionApi.holdsSession);
+        check(`${tag}: asked at most once`, s.to("/api/auth/guest").length === (when === "profile" ? 0 : 1));
+      }
+      for (const first of ["the login", "the reopening"]) {
+        const tag = `login here during the ${when}, ${first} answered first`;
+        const { page: { storage } } = await lapse(s, open);
+        s.sessions.clear();
+        const release = s.hold(when === "profile" ? "/api/me" : "/api/auth/guest");
+        const p = await open(storage);
+        const login = s.hold("/api/auth/login");
+        await openProfile(p);
+        p.submitLogin("VegaQA", "password2");
+        await settle();
+        await (first === "the login" ? login : release)();
+        if (first !== "the login") check(`${tag}: nobody is signed in over the wait`, !p.page.window.__orionApi.signedIn);
+        await (first === "the login" ? release : login)();
+        check(`${tag}: the login wins`, s.sessions.get(read(storage, "session") ?? "") === "VegaQA" && p.page.window.__orionApi.user?.callsign === "VegaQA", read(storage, "session"));
+      }
+    }
+    // the page's own way out, pressed while the pilot is being reopened
+    const { page: { storage } } = await lapse(s, open);
+    s.sessions.clear();
+    const release = s.hold("/api/auth/guest");
+    const p = await open(storage);
+    void p.page.window.__orionApi.logout();
+    await release();
+    check("signed out here meanwhile: still signed out", !read(storage, "session") && !p.page.window.__orionApi.holdsSession);
+  },
+  async "ended: any failure is the sign-out it always was, once"(s, open) {
+    current(s);
+    const failures: Record<string, Handler> = {
+      "409": () => ({ status: 409, body: { error: "could not reopen this guest pilot" } }),
+      "an older server": () => ({ status: 400, body: { error: "callsign must be 3-20 letters, digits, - or _" } }),
+      "busy": () => ({ status: 429, body: { error: "slow down" } }),
+      "broken": () => ({ status: 500, body: {} }),
+      "offline": () => ({ lost: true }),
+      "a reply cut off": () => ({ cut: true }),
+      "a new pilot, which it must never take": () => ({ body: { token: "t-new", user: { callsign: "NovaQA", country: "" }, existing: false, guestSecret: "key-new" } }),
+      "no answer": () => new Promise<Reply>(() => {}),
+    };
+    for (const [tag, fail] of Object.entries(failures)) {
+      const { page: { storage } } = await lapse(s, open);
+      const day = read(storage, "dailyAttempts");
+      s.sessions.clear();
+      s.calls = [];
+      s.on("/api/auth/guest", fail);
+      const p = await open(storage);
+      if (tag === "no answer") {
+        check(`${tag}: the lobby is up meanwhile`, p.hook.state === "menu" && !!p.page.$(".launch"));
+        await p.page.run(3000);
+      }
+      const { __orionApi: api } = p.page.window;
+      check(`${tag}: signed out, still online`, !read(storage, "session") && !api.holdsSession && api.online === true, [read(storage, "session"), api.online]);
+      check(`${tag}: key and day kept, note gone`, read(storage, "guestSecret") === "key-NovaQA" && read(storage, "dailyAttempts") === day && !storage.getItem("orion.guestPilot"));
+      await api.confirmAccount();
+      await api.refreshAccount();
+      await p.fly(640);
+      check(`${tag}: the flight asks for a name, as before`, p.live, p.slot);
+      check(`${tag}: one try in all`, s.to("/api/auth/guest").length === 1, s.to("/api/auth/guest").length);
+      const before = s.filed.length;
+      await p.saveAs("NovaQA");
+      check(`${tag}: which still brings the pilot back`, s.sessions.get(read(storage, "session") ?? "") === "NovaQA" && s.filed.length === before + 1, p.slot);
+      s.filed = [];
+    }
+  },
+  async "ended: a launch pressed meanwhile flies, for the right pilot"(s, open) {
+    current(s);
+    {
+      s.filed = [];
+      const { page: { storage } } = await lapse(s, open);
+      s.sessions.clear();
+      const release = s.hold("/api/auth/guest");
+      const p = await open(storage);
+      p.page.$(".launch")!.click();
+      await p.page.run(400);
+      check("reopened: the press waits for the count", p.hook.state === "menu" && !p.flights, p.hook.state);
+      await release();
+      await p.airborne();
+      await p.crash(910);
+      check("reopened: filed once, for that pilot", s.filed.length === 1 && s.filed[0]!.pilot === "NovaQA" && s.filed[0]!.score === 910, s.filed);
+      check("reopened: on that pilot's day", p.day.owner === "novaqa" && p.day.used === 1 && p.day.best?.score === 910, p.day);
+    }
+    {
+      // a launch still nobody's while the session was in doubt is counted on the reopened pilot's day
+      s.filed = [];
+      const { page: { storage } } = await lapse(s, open);
+      s.sessions.clear();
+      const release = s.hold("/api/auth/guest");
+      const p = await open(storage);
+      p.page.window.__orionApi.signIn.early = { date: DAY, used: 1, best: { score: 555, time: 42, maxMultiplier: 1, rank: null, attempt: 1 } };
+      await release();
+      check("an early flight is on the reopened pilot's day, once", p.day.owner === "novaqa" && p.day.used === 1 && p.day.best?.score === 555 && p.left === 2, [p.day, p.left]);
+    }
+    {
+      s.filed = [];
+      const { page: { storage } } = await lapse(s, open);
+      s.sessions.clear();
+      const release = s.hold("/api/auth/guest");
+      const p = await open(storage);
+      const guests = s.guests.size;
+      p.page.$(".launch")!.click();
+      await p.page.run(3000);
+      await p.airborne();
+      check("no answer in three seconds: it flies as signed out", !p.page.window.__orionApi.holdsSession);
+      await release();
+      check("a late answer signs nobody in under the flight", !read(storage, "session") && p.hook.state === "playing");
+      await p.crash(920);
+      check("its result is held for a name", p.live && !s.filed.length, p.slot);
+      await p.saveAs("NovaQA");
+      check("and saved by that pilot, with no new one", s.filed.length === 1 && s.filed[0]!.pilot === "NovaQA" && s.guests.size === guests, s.filed);
+    }
+  },
+  async "ended: a flight already up when the session is refused goes to its pilot"(s, open) {
+    current(s);
+    const { page: { storage } } = await lapse(s, open);
+    s.filed = [];
+    // up before the session ended: only its score finds that out
+    const p = await open(storage);
+    await p.launch();
+    const flying = read(storage, "session")!;
+    s.sessions.delete(flying);
+    const other = await open(storage); // another tab finds it first and has the pilot reopened
+    check("the other tab reopened them", s.sessions.get(read(storage, "session") ?? "") === "NovaQA" && other.page.window.__orionApi.signedIn);
+    await p.crash(930);
+    check("nothing is filed for anyone else, and the score is not lost", !s.filed.length && /Score not saved/.test(p.slot) && /Sign back in/.test(p.slot), p.slot);
+    p.page.tap(/^Sign back in$/, "#rank-line");
+    await settle();
+    check("signed back in, it is filed once", s.filed.length === 1 && s.filed[0]!.pilot === "NovaQA" && s.filed[0]!.score === 930, [s.filed, p.slot]);
+  },
 };
 
 /** The pilot's own profile, or the login screen when nobody is signed in. */
@@ -4505,6 +4783,21 @@ async function guest(s: Server, open: Open): Promise<Pilot> {
   await p.page.run(300);
   const { storage } = p.page;
   if (s.sessions.get(read(storage, "session") ?? "") !== "NovaQA" || !read(storage, "guestSecret")) throw new Error(`no guest: ${p.page.text()}`);
+  return p;
+}
+
+/** The guest this device has noted for its session. */
+const noted = (f: FakeStorage): unknown => JSON.parse(f.getItem("orion.guestPilot") ?? "null")?.callsign;
+
+/** NovaQA, a guest of an earlier day on a device of their own, signed in at the menu. End `s.sessions` and open it again. */
+async function lapse(s: Server, open: Open): Promise<Pilot> {
+  const storage = new FakeStorage();
+  s.guests.clear();
+  s.guests.set("NovaQA", "key-NovaQA");
+  storage.setItem("orion.session", s.session("NovaQA"));
+  storage.setItem("orion.guestSecret", "key-NovaQA");
+  const p = await open(storage);
+  if (noted(storage) !== "NovaQA") throw new Error(`no guest noted: ${p.page.text()}`);
   return p;
 }
 
