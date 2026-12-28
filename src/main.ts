@@ -3811,8 +3811,8 @@ function maybeShowCreatorNote(): void {
   if (!last || !signIn) return;
   last.flight.creatorNote = undefined;
   window.setTimeout(() => {
-    if (!dayFeatures().creatorNote || PREVIEW_ACTIVE || reportFlight !== last || last.flight.capped) return;
-    if (state !== "menu" || launchCheck || briefingOpen || community.isOpen || !ui.lobbyInFront()) return;
+    if (!dayFeatures().creatorNote || PREVIEW_ACTIVE || reportFlight !== last) return;
+    if (state !== "menu" || launchCheck || briefingOpen || !ui.lobbyInFront()) return;
     if (api.signIn !== signIn || !api.signedIn || api.joinedAt === null || sessionElsewhere()) return;
     if (!consumeCreatorNote(api.joinedAt)) return;
     ui.showCreatorNote({ challenge: !!challengeShareExtras(null).challengeUrl && !!pilotDay()?.best });

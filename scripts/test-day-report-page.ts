@@ -1486,6 +1486,29 @@ await test("note: whatever has the screen first keeps it, and a later run brings
   check("the third run brings it", !!p.page.$(NOTE), p.text());
 });
 
+await test("note: a community screen opened first keeps the screen", async () => {
+  const p = await Pilot.open({ ui: false, note: true, v2: true });
+  await p.launch();
+  await p.crash(900, 60);
+  await p.base();
+  p.page.$(".v3-id")!.click();
+  await p.page.run(1_000);
+  check("the profile, without the note", !p.page.$(".daily-lobby") && !p.page.$(NOTE) && p.page.storage.getItem(NOTE_KEY) === null, p.text());
+});
+
+await test("note: a crew preview that arrives by then: nothing", async () => {
+  const p = await Pilot.open({ ui: false, note: true, v2: true });
+  await p.launch();
+  await p.crash(900, 60);
+  await p.base();
+  // the preview says the note is on too: only its being a preview keeps the note away
+  const lobby = { enabled: true, params: { tabBar: true, briefing: false, pilotTab: true, creatorNote: true, creatorNoteDays: 7 } };
+  (p.server.s as Setup).me = { clipInbox: true, creatorPreview: { flags: { "ui.lobby": lobby }, expiresAt: p.page.now + 3600_000 } };
+  await p.page.window.__orionApi.refreshAccount();
+  await p.page.run(1_000);
+  check("the lobby, without the note", !!p.page.$(".daily-lobby") && !p.page.$(NOTE) && p.page.storage.getItem(NOTE_KEY) === null, p.text());
+});
+
 await test("note: another pilot on the page by then, or a session another tab replaced: nothing", async () => {
   for (const how of ["signed out", "another tab"]) {
     const p = await Pilot.open({ ui: false, note: true, v2: true });
