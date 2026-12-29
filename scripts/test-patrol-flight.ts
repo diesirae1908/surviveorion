@@ -461,7 +461,8 @@ if (SHARD) {
   dates.forEach((d, i) => {
     if (i % SHARD[1] === SHARD[0]) sweepDay(d);
   });
-  console.log(RESULT + JSON.stringify({ passes, failures, totals }));
+  // leave only once the parent has it all: it may be busy flying, and an exit now would drop what it has not read
+  await new Promise<void>((sent) => process.stdout.write(`${RESULT}${JSON.stringify({ passes, failures, totals })}\n`, () => sent()));
   process.exit(0);
 }
 const t0 = Date.now();

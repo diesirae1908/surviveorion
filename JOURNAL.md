@@ -23,7 +23,7 @@ Not deployed, on `fix/orion-empty-opening`, over f0223f5, per Sam's brief. A bug
 
 **Generation and open tabs.** `ENGINE_GEN` stays 4: only a new switch param takes a new generation, and a live day was corrected the same way before (CLOAK, Nov 17). A tab or app build still on the old code flies the old, empty opening on the same board, with the same stamp, so the day report cannot tell them apart. Scores are accepted either way.
 
-**Tests.** `test:patrol-flight`, cases named `opening`: 80 real dates and one day per pool entry, both fields. A drone in view by 8 s (Flood 11 s, any other day 3 s), and never 10 s with no enemy in the first minute (Flood 11 s). Four of the five fail with the old director.
+**Tests.** `test:patrol-flight`, cases named `opening`: 80 real dates and one day per pool entry, both fields. A drone in view by 8 s (Flood 11 s, any other day 3 s), and never 10 s with no enemy in the first minute (Flood 11 s). Four of the five fail with the old director. The sweep's child processes now wait until the parent has read their result before they exit: GitHub's first run on 1aef047 lost both results while the parent was busy with the new cases.
 
 **Limitations and follow-ups**
 - Ordinary days still get their first formation at 40.8 s. That pace was approved with ambient drones around.
