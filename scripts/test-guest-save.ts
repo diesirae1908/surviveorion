@@ -4962,6 +4962,47 @@ const cases: Record<string, Case> = {
     await settle();
     check("signed back in, it is filed once", s.filed.length === 1 && s.filed[0]!.pilot === "NovaQA" && s.filed[0]!.score === 930, [s.filed, p.slot]);
   },
+  async "ended: the app reopens the guest and the page inside it follows"(s, open) {
+    current(s);
+    s.shell = true;
+    // what scripts/test-native-guest.swift proves the app sends, run in the real page
+    const swift = readFileSync(new URL("../ios/App/App/WebPlay.swift", import.meta.url), "utf8");
+    const script = swift.split("func resumeSession(after refused: String) {")[1]?.match(/"""\n([\s\S]*?)"""/)?.[1];
+    if (!script) throw new Error("WebPlay.swift no longer has resumeSession()");
+    for (const when of ["the page signed itself out first", "a guest's flight is up by then", "a flight was up before the session ended"]) {
+      s.filed = [];
+      s.calls = [];
+      s.guests.clear();
+      s.guests.set("NovaQA", "key-NovaQA");
+      const storage = new FakeStorage();
+      const old = s.session("NovaQA");
+      storage.setItem("orion.session", old);
+      storage.setItem("orion.guestSecret", "key-NovaQA");
+      const before = when.startsWith("a flight was up");
+      if (!before) s.sessions.clear();
+      const posted: any[] = [];
+      const p = await open(storage, NOON, { search: "?shell=1&appv=1.3&sessions=1", native: (m) => posted.push(m) });
+      if (before) {
+        await p.launch();
+        s.sessions.clear();
+      } else {
+        check(`${when}: signed out and reported once, nothing reopened by the page`,
+          !read(storage, "session") && posted.filter((m) => m.type === "signedOut").length === 1 && !s.to("/api/auth/guest").length, posted);
+        if (when.startsWith("a guest's")) await p.launch();
+      }
+      const next = s.session("NovaQA");
+      const js = script.replace("\\(Self.jsLiteral(refused))", JSON.stringify(old.slice(-12))).replace("\\(Self.jsLiteral(token))", JSON.stringify(next));
+      new Function("localStorage", "window", "CustomEvent", js)(storage, p.page.window, p.page.window.CustomEvent);
+      await settle();
+      check(`${when}: the pilot is back`, read(storage, "session") === next && p.page.window.__orionApi.user?.callsign === "NovaQA" && p.page.window.__orionApi.isGuest);
+      if (p.hook.state === "playing") await p.crash(930);
+      else await p.fly(930);
+      if (!s.filed.length) await p.saveAs("NovaQA"); // flown as nobody: it asks, and never files by itself
+      check(`${when}: the flight is filed once, for them`, s.filed.length === 1 && s.filed[0]!.pilot === "NovaQA" && s.filed[0]!.score === 930, [s.filed, p.slot]);
+      check(`${when}: one attempt on their day`, p.day.owner === "novaqa" && p.day.used === 1 && p.day.best?.score === 930, p.day);
+      check(`${when}: still the same guest, same key`, s.guests.size === 1 && read(storage, "guestSecret") === "key-NovaQA" && !s.to("/api/auth/guest").length, s.to("/api/auth/guest").map((c) => c.body));
+    }
+  },
 };
 
 /** The pilot's own profile, or the login screen when nobody is signed in. */

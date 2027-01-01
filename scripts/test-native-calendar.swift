@@ -20,6 +20,7 @@ import JavaScriptCore
 #endif
 
 // LIFT api
+// LIFT guest-pilot
 // LIFT launch
 // LIFT calendar-models
 
@@ -28,7 +29,8 @@ enum AccountTier: String { case free, premium, admin }
 @MainActor enum KeychainStore {
     static var token: String?
     static var guestSecret: String?
-    static func clearSession() { token = nil; guestSecret = nil }
+    static var guestPilot: GuestPilot?
+    static func clearSession() { token = nil; guestSecret = nil; guestPilot = nil }
 }
 
 /// Same shape as SwiftUI's State, so the lifted view code runs unchanged.
@@ -93,6 +95,8 @@ enum AccountTier: String { case free, premium, admin }
     }
     func googleSignIn(idToken: String, country: String) async throws -> LoginResponse { fatalError() }
     func appleSignIn(identityToken: String, name: String?, country: String) async throws -> LoginResponse { fatalError() }
+    /// No guest is noted here: scripts/test-native-guest.swift covers reopening one.
+    func reopenGuest(callsign: String, secret: String) async throws -> LoginResponse { fatalError() }
     func logout() async {}
     func deleteAccount() async throws {}
 }
@@ -108,9 +112,9 @@ enum AccountTier: String { case free, premium, admin }
     var pendingQaDayDetail = false, pendingQaDayLaunch = false
     var sessionEpoch = 0
     #if os(macOS)
-    let sessionExpired = PassthroughSubject<String, Never>()
+    let sessionExpired = PassthroughSubject<String, Never>(), sessionReopened = PassthroughSubject<String, Never>()
     #else
-    let sessionExpired = ExpiryObserver()
+    let sessionExpired = ExpiryObserver(), sessionReopened = ExpiryObserver()
     #endif
     let appVersion = "1.2"
     var isPremium = false

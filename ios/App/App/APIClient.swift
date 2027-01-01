@@ -2,14 +2,15 @@ import Foundation
 
 enum APIError: LocalizedError {
     case offline
-    case server(String)
+    /// `status` is 0 when no reply carried one.
+    case server(String, status: Int = 0)
     case unauthorized
     case forbidden(String)
 
     var errorDescription: String? {
         switch self {
         case .offline: return "Can't reach patrol command."
-        case .server(let m): return m
+        case .server(let m, _): return m
         case .unauthorized: return "Sign in to continue."
         case .forbidden(let m): return m
         }
@@ -49,6 +50,8 @@ struct DailyBoard: Codable {
 struct MeResponse: Codable {
     var user: UserInfo
     var hasPassword: Bool?
+    /// No password and no linked sign-in: only this phone's secret gets back in.
+    var guest: Bool?
     var pendingFriends: Int?
     var joinedAt: Double?
     var clipInbox: Bool?
@@ -69,6 +72,8 @@ struct LoginResponse: Codable {
     var token: String
     var user: UserInfo
     var isNew: Bool?
+    /// A guest reply only: false for a pilot just created.
+    var existing: Bool?
 }
 
 struct AppConfig: Codable {
@@ -170,6 +175,16 @@ actor APIClient {
         try await request("POST", "/api/auth/login", json: [
             "callsign": callsign,
             "password": password,
+        ])
+    }
+
+    /// Reopens the guest that `secret` belongs to, as `guestSignup` does in src/api.ts. The server never creates a
+    /// pilot for `reopenCallsign`.
+    func reopenGuest(callsign: String, secret: String) async throws -> LoginResponse {
+        try await request("POST", "/api/auth/guest", json: [
+            "reopenCallsign": callsign,
+            "country": "",
+            "guestSecret": secret,
         ])
     }
 
@@ -324,7 +339,7 @@ actor APIClient {
             }
             if code >= 400 {
                 let err = (try? JSONDecoder().decode([String: String].self, from: data))?["error"]
-                throw APIError.server(err ?? "request failed (\(code))")
+                throw APIError.server(err ?? "request failed (\(code))", status: code)
             }
             return data
         } catch let e as APIError {
