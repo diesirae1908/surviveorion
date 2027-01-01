@@ -5701,15 +5701,20 @@ async function bootShellHost(): Promise<void> {
     if (signedIn === null) return;
     if (signedIn) shellSignedOutPosted = false;
     // a late expiry notice does not answer a sign-in still open; shellSettingsClosed ends that one
-    const pending = signedIn && !pendingNativeAuth?.answered ? pendingNativeAuth : null;
+    const waiting = pendingNativeAuth;
+    const pending = signedIn && !waiting?.answered ? waiting : null;
     if (pending) pending.answered = true;
     const adopted = api.adoptStoredSession(); // the session changes at once, its account comes later
     if (pending) pending.signIn = api.signIn;
     else if (pendingNativeAuth?.answered && answerReplaced(pendingNativeAuth)) pendingNativeAuth = null;
     void adopted.then(() => {
       applyCreatorAccess(api.clipInbox);
-      if (pending) settleNativeAuth(pending);
-      else shellRepaint();
+      if (pending) return settleNativeAuth(pending);
+      shellRepaint();
+      // The app brought a pilot back under a guest's result: its name form is for nobody now, so they are asked and
+      // nothing is filed. Not over a sign-in asked for here, even one this session replaced, nor a name on its way.
+      if (waiting || state !== "gameover") return;
+      if (!finishedRun?.save && guestClaim?.from !== finishedRun) finishedRun?.signedIn?.();
     });
   });
   window.addEventListener("shellSettingsClosed", () => {

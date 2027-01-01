@@ -4965,10 +4965,6 @@ const cases: Record<string, Case> = {
   async "ended: the app reopens the guest and the page inside it follows"(s, open) {
     current(s);
     s.shell = true;
-    // what scripts/test-native-guest.swift proves the app sends, run in the real page
-    const swift = readFileSync(new URL("../ios/App/App/WebPlay.swift", import.meta.url), "utf8");
-    const script = swift.split("func resumeSession(after refused: String) {")[1]?.match(/"""\n([\s\S]*?)"""/)?.[1];
-    if (!script) throw new Error("WebPlay.swift no longer has resumeSession()");
     for (const when of ["the page signed itself out first", "a guest's flight is up by then", "a flight was up before the session ended"]) {
       s.filed = [];
       s.calls = [];
@@ -4991,9 +4987,7 @@ const cases: Record<string, Case> = {
         if (when.startsWith("a guest's")) await p.launch();
       }
       const next = s.session("NovaQA");
-      const js = script.replace("\\(Self.jsLiteral(refused))", JSON.stringify(old.slice(-12))).replace("\\(Self.jsLiteral(token))", JSON.stringify(next));
-      new Function("localStorage", "window", "CustomEvent", js)(storage, p.page.window, p.page.window.CustomEvent);
-      await settle();
+      await resume(p, old, next);
       check(`${when}: the pilot is back`, read(storage, "session") === next && p.page.window.__orionApi.user?.callsign === "NovaQA" && p.page.window.__orionApi.isGuest);
       if (p.hook.state === "playing") await p.crash(930);
       else await p.fly(930);
@@ -5003,7 +4997,94 @@ const cases: Record<string, Case> = {
       check(`${when}: still the same guest, same key`, s.guests.size === 1 && read(storage, "guestSecret") === "key-NovaQA" && !s.to("/api/auth/guest").length, s.to("/api/auth/guest").map((c) => c.body));
     }
   },
+  async "ended: the app reopens the guest while their result asks for a name"(s, open) {
+    current(s);
+    s.shell = true;
+    /** Signed out in the app, a flight of 930 on screen, and the session the app then gets for NovaQA. */
+    const asked = async () => {
+      s.filed = [];
+      s.calls = [];
+      s.guests.clear();
+      s.guests.set("NovaQA", "key-NovaQA");
+      const storage = new FakeStorage();
+      const old = s.session("NovaQA");
+      storage.setItem("orion.session", old);
+      storage.setItem("orion.guestSecret", "key-NovaQA");
+      s.sessions.clear();
+      const p = await open(storage, NOON, { search: "?shell=1&appv=1.3&sessions=1", native: () => {} });
+      await p.fly(930);
+      if (!p.live) throw new Error(`no name form: ${p.slot}`);
+      return { p, old, next: s.session("NovaQA") };
+    };
+    const question = /Save this score as NovaQA\?/;
+    {
+      const { p, old, next } = await asked();
+      p.page.type(p.name!, "Nova");
+      await resume(p, old, next);
+      check("the pilot is asked, in place of the name form", question.test(p.slot) && !p.name, p.slot);
+      check("nothing is filed by itself", !s.to(DAILY).length && !s.to("/api/auth/guest").length, s.calls.map((c) => c.path));
+      await p.tell("orion-native-session", { signedIn: true });
+      check("the same session again changes nothing", question.test(p.slot) && !s.to(DAILY).length, p.slot);
+      p.page.tap(/Save score/, "#rank-line");
+      await settle();
+      check("one Save files it once, for them", s.filed.length === 1 && s.filed[0]!.pilot === "NovaQA" && s.filed[0]!.score === 930, [s.filed, p.slot]);
+      check("one attempt on their day", p.day.owner === "novaqa" && p.day.used === 1 && p.day.best?.score === 930, p.day);
+      await p.tell("orion-native-session", { signedIn: true });
+      check("a saved result asks nothing more", !question.test(p.slot) && s.filed.length === 1, p.slot);
+    }
+    {
+      // the name is on its way when the session comes: no question that the refused signup would paint over
+      const { p, old, next } = await asked();
+      const signup = s.hold("/api/auth/guest");
+      p.page.type(p.name!, "Nova");
+      p.page.key("Enter");
+      await settle();
+      await resume(p, old, next);
+      check("a name on its way: no question", !question.test(p.slot), p.slot);
+      await signup();
+      check("a name on its way: said not saved, nothing filed", /pilot changed during signup/.test(p.slot) && !s.filed.length && read(p.page.storage, "session") === next, p.slot);
+    }
+    {
+      // a sign-in asked for from this result is still loading: it files the score itself, as before
+      const { p, old, next } = await asked();
+      p.page.tap(/Already a pilot/, "#rank-line");
+      const profile = s.hold("/api/me");
+      await resume(p, old, next);
+      await p.tell("orion-native-session", { signedIn: true });
+      check("a sign-in still loading: no question", !question.test(p.slot) && !s.filed.length, p.slot);
+      await profile();
+      check("a sign-in still loading: it files the score once", s.filed.length === 1 && s.filed[0]!.pilot === "NovaQA", [s.filed, p.slot]);
+    }
+    for (const then of ["closed again", "another pilot signs in"]) {
+      // Settings opened from the result while the reopened pilot's account was on its way
+      const tag = `Settings opened meanwhile, ${then}`;
+      const { p, old, next } = await asked();
+      const profile = s.hold("/api/me");
+      await resume(p, old, next);
+      p.page.tap(/Already a pilot/, "#rank-line");
+      await profile();
+      check(`${tag}: nothing filed by itself`, !s.filed.length, p.slot);
+      if (then === "closed again") {
+        await p.tell("shellSettingsClosed", {});
+        check(`${tag}: the pilot is asked`, question.test(p.slot), p.slot);
+        continue;
+      }
+      p.page.window.localStorage.setItem("orion.session", s.session("Bravo"));
+      await p.tell("orion-native-session", { signedIn: true });
+      check(`${tag}: filed once, for the one who signed in`, s.filed.length === 1 && s.filed[0]!.pilot === "Bravo", [s.filed, p.slot]);
+    }
+  },
 };
+
+/** Runs in the page what the app sends it after a reopening (scripts/test-native-guest.swift proves when it does). */
+async function resume(p: Pilot, refused: string, next: string): Promise<void> {
+  const swift = readFileSync(new URL("../ios/App/App/WebPlay.swift", import.meta.url), "utf8");
+  const script = swift.split("func resumeSession(after refused: String) {")[1]?.match(/"""\n([\s\S]*?)"""/)?.[1];
+  if (!script) throw new Error("WebPlay.swift no longer has resumeSession()");
+  const js = script.replace("\\(Self.jsLiteral(refused))", JSON.stringify(refused.slice(-12))).replace("\\(Self.jsLiteral(token))", JSON.stringify(next));
+  new Function("localStorage", "window", "CustomEvent", js)(p.page.storage, p.page.window, p.page.window.CustomEvent);
+  await settle();
+}
 
 /** The pilot's own profile, or the login screen when nobody is signed in. */
 async function openProfile(p: Pilot): Promise<void> {

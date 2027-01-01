@@ -241,7 +241,8 @@ final class AppModel: ObservableObject {
     }
 
     /// Only a guest that `/api/me` named for this very session, with the secret still here. The server checks that the
-    /// two belong together. Only a clear no is final: after any other failure the note stays for the next refresh.
+    /// two belong together. Only a clear no is final (409, or a new pilot): after any other
+    /// failure the note stays for the next refresh. So also after a 400, the server's answer to an error of its own.
     private func askToReopen() async -> Bool {
         let session = KeychainStore.token
         guard let guest = KeychainStore.guestPilot, guest.names(session),
@@ -263,7 +264,7 @@ final class AppModel: ObservableObject {
             callsign = r.user.callsign
             isSignedIn = true
             return true
-        } catch APIError.server(_, let status) where status == 400 || status == 409 {
+        } catch APIError.server(_, let status) where status == 409 {
             if KeychainStore.guestPilot == guest { KeychainStore.guestPilot = nil }
         } catch {}
         return false

@@ -314,7 +314,7 @@ final class Wire: URLProtocol, @unchecked Sendable {
         check("a reopening behind Settings reaches the page on close", behind.isEmpty && phone.page.token == KeychainStore.token && phone.page.events == ["true"])
 
         // No clear answer: signed out for now, and asked again once by each later refresh
-        for (name, fault) in [("offline", Server.Fault.lost), ("a cut reply", .cut), ("429", .status(429)), ("500", .status(500)), ("503", .status(503))] {
+        for (name, fault) in [("offline", Server.Fault.lost), ("a cut reply", .cut), ("400", .status(400)), ("429", .status(429)), ("500", .status(500)), ("503", .status(503))] {
             (phone, old) = await Phone.lapsed()
             Server.faults[guest] = [fault, fault]
             await phone.model.refresh()
@@ -337,7 +337,7 @@ final class Wire: URLProtocol, @unchecked Sendable {
         }
 
         // A clear no is final
-        for (name, fault) in [("400", Server.Fault.status(400)), ("409", .status(409)), ("a new pilot", .newPilot)] {
+        for (name, fault) in [("409", Server.Fault.status(409)), ("a new pilot", .newPilot)] {
             (phone, old) = await Phone.lapsed()
             Server.faults[guest] = [fault]
             await phone.model.refresh()
