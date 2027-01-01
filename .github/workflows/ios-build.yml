@@ -1,0 +1,82 @@
+name: iOS build (unsigned)
+
+# Compiles the iPhone app on a free GitHub Mac (standard runner, public repo). No signing and
+# no secrets here: the output is unsigned. Sam's mini downloads it, sets the version, signs and
+# uploads it to TestFlight (sam repo, scripts/orion/ios-release-mini.py).
+# Off switch: disable this workflow in the Actions tab. Nothing else depends on it.
+
+on:
+  workflow_dispatch:
+  push:
+    branches:
+      - 'ios-build/**'
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ios-build-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  archive:
+    # Xcode 26.6, the version the simulator QA used. Move both together.
+    runs-on: macos-26
+    timeout-minutes: 45
+    env:
+      DEVELOPER_DIR: /Applications/Xcode_26.6.app/Contents/Developer
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+
+      - name: Install dependencies
+        run: npm ci --no-audit --no-fund
+
+      - name: Build the web game (dist/)
+        run: npm run build
+
+      # Linux CI skips the Swift halves of these. Here they must run in full.
+      - name: Swift checks
+        run: |
+          set -euo pipefail
+          npm run test:patrol-date-swift
+          npm run test:native-practice
+          npm run test:native-calendar | tee "$RUNNER_TEMP/calendar.log"
+          if grep -q '^SKIP ' "$RUNNER_TEMP/calendar.log" || ! grep -q '^PASS  swift calendar checks' "$RUNNER_TEMP/calendar.log"; then
+            echo 'The Swift calendar checks did not run in full'
+            exit 1
+          fi
+
+      - name: Archive without signing
+        run: |
+          set -euo pipefail
+          xcodebuild -version
+          xcodebuild -project ios/App/App.xcodeproj -scheme App -configuration Release \
+            -destination 'generic/platform=iOS' -archivePath "$RUNNER_TEMP/ORION.xcarchive" \
+            CODE_SIGNING_ALLOWED=NO archive -quiet
+          cp ios/App/App/App.entitlements "$RUNNER_TEMP/App.entitlements"
+          echo "$GITHUB_SHA" > "$RUNNER_TEMP/commit.txt"
+          # ditto keeps the bundle's permissions, which upload-artifact drops.
+          cd "$RUNNER_TEMP"
+          ditto -c -k --keepParent ORION.xcarchive ORION.xcarchive.zip
+
+      - name: Keep the unsigned app
+        uses: actions/upload-artifact@v4
+        with:
+          name: orion-ios-unsigned
+          path: |
+            ${{ runner.temp }}/ORION.xcarchive.zip
+            ${{ runner.temp }}/App.entitlements
+            ${{ runner.temp }}/commit.txt
+          if-no-files-found: error
+          compression-level: 0
+          retention-days: 30
