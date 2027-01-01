@@ -50,9 +50,10 @@ jobs:
           set -euo pipefail
           npm run test:patrol-date-swift
           npm run test:native-practice
-          npm run test:native-calendar | tee "$RUNNER_TEMP/calendar.log"
-          if grep -q '^SKIP ' "$RUNNER_TEMP/calendar.log" || ! grep -q '^PASS  swift calendar checks' "$RUNNER_TEMP/calendar.log"; then
-            echo 'The Swift calendar checks did not run in full'
+          npm run test:native-calendar | tee "$RUNNER_TEMP/swift.log"
+          npm run test:native-guest | tee -a "$RUNNER_TEMP/swift.log"
+          if grep -q '^SKIP ' "$RUNNER_TEMP/swift.log" || ! grep -q '^PASS  swift calendar checks' "$RUNNER_TEMP/swift.log"; then
+            echo 'The Swift checks did not run in full'
             exit 1
           fi
 
