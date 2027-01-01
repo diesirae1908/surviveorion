@@ -69,6 +69,7 @@ if (spawnSync("swiftc", ["--version"]).status !== 0) {
 } else {
   const parts: Record<string, string> = {
     api: ["enum APIError:", "struct UserInfo:"].map((s, i) => lift(read(app("APIClient")), s, i ? "actor APIClient {" : "struct UserInfo:")).join(""),
+    "guest-pilot": lift(read(app("KeychainStore")), "struct GuestPilot:", "enum KeychainStore"),
     launch: lift(model, "enum PremiumContext:", "@MainActor") + lift(model, "enum PlayMode:", "\n}\n") + "\n}",
     "calendar-models": lift(calendar, "enum CalendarDayKind", "/// Weekly list of past patrols"),
     "calendar-state": lift(calendar, "@State private var year", "var onPlay:"),

@@ -114,6 +114,7 @@ private struct RootView: View {
             PremiumSheet(context: ctx) { premium = nil }
         }
         .onReceive(model.sessionExpired) { channel.expireSession($0) }
+        .onReceive(model.sessionReopened) { channel.resumeSession(after: $0) }
         .onChange(of: model.isPremium) { _, gold in
             channel.pushTier(gold)
         }

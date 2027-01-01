@@ -85,6 +85,9 @@ final class AppModel: ObservableObject {
     /// The token `/api/me` just refused, sent once its account is cleared. A sign-in, a
     /// sign-out or a failed connection never sends. An event, so the token is not kept.
     let sessionExpired = PassthroughSubject<String, Never>()
+    /// This guest's session was reopened and `/api/me` accepts it: the mark of the refused one it replaced. Sent on
+    /// every refresh, as the page can sign itself out after the first.
+    let sessionReopened = PassthroughSubject<String, Never>()
     @Published var clipInbox = false
     @Published var premiumToast = false
     @Published var qaPremium = false
@@ -219,7 +222,66 @@ final class AppModel: ObservableObject {
         sessionEpoch += 1
     }
 
-    func refresh() async {
+    /// The reopening in flight, shared by refreshes that run together.
+    private var reopening: Task<Bool, Never>?
+
+    /// True once the guest whose session has ended is signed in again. One that joins a reopening in flight gets
+    /// false: the token tells it how that went.
+    private func reopenGuest() async -> Bool {
+        guard KeychainStore.guestPilot?.names(KeychainStore.token) == true else { return false }
+        if let reopening {
+            _ = await reopening.value
+            return false
+        }
+        // Its own task: leaving a screen must not turn the answer into a failure.
+        let task = Task { await askToReopen() }
+        reopening = task
+        defer { reopening = nil }
+        return await task.value
+    }
+
+    /// Only a guest that `/api/me` named for this very session, with the secret still here. The server checks that the
+    /// two belong together. Only a clear no is final: after any other failure the note stays for the next refresh.
+    private func askToReopen() async -> Bool {
+        let session = KeychainStore.token
+        guard let guest = KeychainStore.guestPilot, guest.names(session),
+              let secret = KeychainStore.guestSecret, !secret.isEmpty else { return false }
+        do {
+            let r = try await APIClient.shared.reopenGuest(callsign: guest.callsign, secret: secret)
+            // A sign-in, sign-out or deletion made meanwhile stands.
+            guard KeychainStore.token == session, KeychainStore.guestPilot == guest else { return false }
+            guard r.existing == true else {
+                KeychainStore.guestPilot = nil
+                return false
+            }
+            guard !r.token.isEmpty, !r.user.callsign.isEmpty else { return false }
+            clearPilotBoard()
+            KeychainStore.token = r.token
+            KeychainStore.guestPilot = GuestPilot(
+                callsign: r.user.callsign, session: GuestPilot.mark(r.token), refused: guest.session ?? guest.refused
+            )
+            callsign = r.user.callsign
+            isSignedIn = true
+            return true
+        } catch APIError.server(_, let status) where status == 400 || status == 409 {
+            if KeychainStore.guestPilot == guest { KeychainStore.guestPilot = nil }
+        } catch {}
+        return false
+    }
+
+    /// `/api/me` says whether this session is a guest's. Anyone else's leaves no note.
+    private func noteGuest(_ me: MeResponse, session: String) {
+        let held = KeychainStore.guestPilot
+        let refused = held?.names(session) == true ? held?.refused : nil
+        let guest = me.guest == true
+            ? GuestPilot(callsign: me.user.callsign, session: GuestPilot.mark(session), refused: refused) : nil
+        if guest != held { KeychainStore.guestPilot = guest }
+        if guest != nil, let refused { sessionReopened.send(refused) }
+    }
+
+    func refresh() async { await refresh(mayReopen: true) }
+
+    private func refresh(mayReopen: Bool) async {
         syncAttempts()
         let session = KeychainStore.token
         isSignedIn = session != nil
@@ -235,10 +297,11 @@ final class AppModel: ObservableObject {
             board = nextBoard
             online = true
             lastError = nil
-            if session != nil {
+            if let session {
                 do {
                     let me = try await APIClient.shared.me()
                     guard KeychainStore.token == session else { return }
+                    noteGuest(me, session: session)
                     callsign = me.user.callsign
                     serverDaily = me.dailyToday
                     serverDailySince = me.joinedAt
@@ -258,6 +321,12 @@ final class AppModel: ObservableObject {
                     }
                 } catch APIError.unauthorized {
                     guard KeychainStore.token == session else { return }
+                    if mayReopen, await reopenGuest() { return await refresh(mayReopen: false) }
+                    guard KeychainStore.token == session else { return }
+                    if let guest = KeychainStore.guestPilot {
+                        KeychainStore.guestPilot = guest.names(session)
+                            ? GuestPilot(callsign: guest.callsign, session: nil, refused: guest.session) : nil
+                    }
                     KeychainStore.token = nil
                     clearPilotBoard()
                     callsign = nil
@@ -267,9 +336,11 @@ final class AppModel: ObservableObject {
                     pendingFriends = 0
                     premiumSource = nil
                     appAccountToken = nil
-                    if let session { sessionExpired.send(session) }
+                    sessionExpired.send(session)
                 }
             } else {
+                if mayReopen, await reopenGuest() { return await refresh(mayReopen: false) }
+                guard KeychainStore.token == session else { return }
                 serverTier = .free
                 clipInbox = false
                 pendingFriends = 0
@@ -311,6 +382,7 @@ final class AppModel: ObservableObject {
 
     private func applyLogin(_ r: LoginResponse) {
         clearPilotBoard()
+        KeychainStore.guestPilot = nil
         KeychainStore.token = r.token
         callsign = r.user.callsign
         isSignedIn = true
@@ -321,7 +393,10 @@ final class AppModel: ObservableObject {
     }
 
     func signOut() async {
+        // Before the wait, so that nothing reopens the guest who leaves, and after it, as a refresh can note them again.
+        KeychainStore.guestPilot = nil
         await APIClient.shared.logout()
+        KeychainStore.guestPilot = nil
         KeychainStore.token = nil
         clearPilotBoard()
         callsign = nil
@@ -387,7 +462,8 @@ final class AppModel: ObservableObject {
 
     func applyBridgeSession(token: String?, guestSecret: String?, dailyAttempts: String?) {
         let previous = KeychainStore.token
-        if let token, !token.isEmpty { KeychainStore.token = token }
+        // A page can still hold the session its guest was reopened from: never back to that one.
+        if let token, !token.isEmpty, GuestPilot.mark(token) != KeychainStore.guestPilot?.refused { KeychainStore.token = token }
         if let guestSecret, !guestSecret.isEmpty { KeychainStore.guestSecret = guestSecret }
         PreferencesStore.applyWebAttemptsJSON(dailyAttempts)
         // The next account can have the same callsign, so `callsign` alone would keep this count.
@@ -395,6 +471,7 @@ final class AppModel: ObservableObject {
         syncAttempts()
         isSignedIn = KeychainStore.token != nil
         if KeychainStore.token != previous {
+            KeychainStore.guestPilot = nil // the last session's: `/api/me` notes this one
             // Account changed under us: never keep the old account's purchase token.
             appAccountToken = nil
             Task { await refresh() }

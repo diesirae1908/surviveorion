@@ -4,6 +4,26 @@ Newest first. Every substantive change gets a dated entry here (what changed,
 why, commit hash, follow-ups), committed together with the work. See
 `AGENTS.md` -> "Recording your work".
 
+## 2026-12-31 PT | iPhone app: a guest whose session ended gets their pilot back
+
+For app 1.3, not pushed, on `feat/ios-guest-reopen`, over b0dabe6. A bug fix, so no switch. No server, website, game, score or billing change. Commit: the one that carries this entry.
+
+**Why.** The Dec 27 fix reopens an ended guest on the website only. The app cleared the session and the callsign on a 401, with the guest's secret still in the Keychain.
+
+**What changed**
+- **Note (`GuestPilot` in `KeychainStore.swift`).** The guest's callsign sits next to the secret, bound to one session by the last 12 characters of its token. It is written only when `/api/me` says `guest: true` for the session held. That proves a guest, not that the secret is theirs: the server checks the pair at the reopening, so a wrong one is refused and never opens another pilot.
+- **Reopening (`AppModel.refresh`).** On a 401, one `POST /api/auth/guest` with the website's body (`reopenCallsign`, `country`, `guestSecret`). Refreshes that run together share it. Then the board and profile are read again. It never creates a pilot.
+- **Only a clear no is final** (400, 409, or a reply for a new pilot). Offline, a cut reply, 429 or 5xx signs out on screen and keeps the note and secret. Each later refresh asks once more.
+- A password, Google or Apple sign-in, a sign-out, a deletion or another session from the page removes the note. One made while the answer is out stands.
+- **Page (`resumeSession` in `WebPlay.swift`).** In the app the page never reopens at startup. The new session goes to it once `/api/me` has accepted it, and only if the page is signed out or still holds the refused session. The refused session sent back by a page is ignored.
+
+**Tests.** New `test:native-guest`: the real session code, client and bridge against a server in memory. Its Swift half needs a Mac, CI skips it and says so. `test:guest-save`, case "ended: the app reopens": the same script in the real page.
+
+**Limitations and follow-ups**
+- A phone needs one refresh on 1.3 while still signed in. A guest whose session ended before that is not helped.
+- A launch pressed in the page just before the reopened session arrives can need a second tap (read in the code, not tried).
+- The whole app was not compiled here (no iOS SDK), and nothing was tried on a phone.
+
 ## 2026-12-28 PT | Formation-only days: the patrol flight no longer opens on an empty field
 
 Not deployed, on `fix/orion-empty-opening`, over f0223f5, per Sam's brief. A bug fix, so no switch. No score, server, registry, schedule, ordinary-day or Swift change. Commit: the one that carries this entry.

@@ -464,6 +464,23 @@ final class PlayWebController: UIViewController, WKScriptMessageHandler, WKNavig
         send(js)
     }
 
+    /// Gives the page its guest's reopened session, only while it is signed out or still holds the refused one
+    /// (`GuestPilot.mark`). Any other session there is newer and reaches the Keychain later.
+    func resumeSession(after refused: String) {
+        guard let token = KeychainStore.token else { return }
+        let js = """
+        (function(){
+          try {
+            var s = localStorage.getItem('orion.session');
+            if (s && s.slice(-12) !== \(Self.jsLiteral(refused))) return;
+            localStorage.setItem('orion.session', \(Self.jsLiteral(token)));
+          } catch (e) { return; }
+          window.dispatchEvent(new CustomEvent('orion-native-session', {detail:{signedIn: true}}));
+        })();
+        """
+        send(js)
+    }
+
     /// Tells the web shell that native Settings closed so cancelled auth callbacks clear cleanly.
     func notifySettingsClosed() {
         send("window.dispatchEvent(new Event('shellSettingsClosed'))")
@@ -773,6 +790,9 @@ final class ShellChannel: ObservableObject {
     func pushSession() { controller?.pushSession() }
     func expireSession(_ token: String) {
         if !settingsOpen { controller?.expireSession(token) }
+    }
+    func resumeSession(after refused: String) {
+        if !settingsOpen { controller?.resumeSession(after: refused) }
     }
     func notifySettingsClosed() { controller?.notifySettingsClosed() }
     func isPresenting() -> Bool { controller?.presentedViewController != nil }

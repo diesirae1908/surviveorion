@@ -126,7 +126,7 @@ final class StoreKitManager: ObservableObject {
         do {
             _ = try await APIClient.shared.reportPremium(signedTransaction: jws)
             return true
-        } catch APIError.server(let message) where message == APIClient.accountMismatchMessage {
+        } catch APIError.server(let message, _) where message == APIClient.accountMismatchMessage {
             lastError = message
             return false
         } catch {
