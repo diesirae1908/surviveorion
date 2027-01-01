@@ -6,23 +6,24 @@ why, commit hash, follow-ups), committed together with the work. See
 
 ## 2026-12-31 PT | iPhone app: a guest whose session ended gets their pilot back
 
-For app 1.3, not pushed, on `feat/ios-guest-reopen`, over b0dabe6. A bug fix, so no switch. No server, website, game, score or billing change. Commit: the one that carries this entry.
+For app 1.3, not pushed, on `feat/ios-guest-reopen`, over b0dabe6. A bug fix, so no switch. No server, game, score or billing change, and nothing new on the website. Commits: 61566c9 and the one after it, from its review.
 
 **Why.** The Dec 27 fix reopens an ended guest on the website only. The app cleared the session and the callsign on a 401, with the guest's secret still in the Keychain.
 
 **What changed**
 - **Note (`GuestPilot` in `KeychainStore.swift`).** The guest's callsign sits next to the secret, bound to one session by the last 12 characters of its token. It is written only when `/api/me` says `guest: true` for the session held. That proves a guest, not that the secret is theirs: the server checks the pair at the reopening, so a wrong one is refused and never opens another pilot.
 - **Reopening (`AppModel.refresh`).** On a 401, one `POST /api/auth/guest` with the website's body (`reopenCallsign`, `country`, `guestSecret`). Refreshes that run together share it. Then the board and profile are read again. It never creates a pilot.
-- **Only a clear no is final** (400, 409, or a reply for a new pilot). Offline, a cut reply, 429 or 5xx signs out on screen and keeps the note and secret. Each later refresh asks once more.
+- **Only a clear no is final** (409, or a reply for a new pilot). Offline, a cut reply, 400, 429 or 5xx signs out on screen and keeps the note and secret. Each later refresh asks once more. A 400 is not a no: the server answers it to any unexpected error of its own, and refuses a reopening with a 409. The website still takes a 400 as final.
 - A password, Google or Apple sign-in, a sign-out, a deletion or another session from the page removes the note. One made while the answer is out stands.
 - **Page (`resumeSession` in `WebPlay.swift`).** In the app the page never reopens at startup. The new session goes to it once `/api/me` has accepted it, and only if the page is signed out or still holds the refused session. The refused session sent back by a page is ignored.
+- **A result with its name form up (`bootShellHost` in `src/main.ts`, app only).** When the reopened session arrives under it, the form becomes "Save this score as NovaQA?". Before, Save there ended in "The pilot changed during signup". Nothing is filed by itself. A sign-in asked for from the page, or a name already on its way, is left alone.
 
-**Tests.** New `test:native-guest`: the real session code, client and bridge against a server in memory. Its Swift half needs a Mac, CI skips it and says so. `test:guest-save`, case "ended: the app reopens": the same script in the real page.
+**Tests.** New `test:native-guest`: the real session code, client and bridge against a server in memory. Its Swift half needs a Mac, CI skips it and says so. `test:guest-save`, cases "ended: the app reopens": the same script in the real page.
 
 **Limitations and follow-ups**
 - A phone needs one refresh on 1.3 while still signed in. A guest whose session ended before that is not helped.
 - A launch pressed in the page just before the reopened session arrives can need a second tap (read in the code, not tried).
-- The whole app was not compiled here (no iOS SDK), and nothing was tried on a phone.
+- 61566c9 compiled whole on a GitHub Mac (Sam). Nothing was tried on a phone.
 
 ## 2026-12-28 PT | Formation-only days: the patrol flight no longer opens on an empty field
 
